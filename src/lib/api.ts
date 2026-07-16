@@ -1,0 +1,114 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type AppInfo = {
+  name: string;
+  version: string;
+};
+
+export type SshHost = {
+  alias: string;
+  source: string;
+};
+
+export type ConnectResult = {
+  connectionId: string;
+  hostAlias: string;
+  rootPath: string;
+};
+
+export type ConnectAttemptResult = {
+  attemptId: string;
+};
+
+export type ConnectAttemptFinished = {
+  attemptId: string;
+  hostAlias: string;
+  status: "connected" | "failed" | "canceled";
+  connectionId: string | null;
+  rootPath: string | null;
+  error: string | null;
+};
+
+export type RemoteFileKind = "file" | "directory" | "symlink" | "other";
+
+export type RemoteMetadata = {
+  kind: RemoteFileKind;
+  size: number;
+  mtimeMs: number | null;
+  permissions: number | null;
+  uid: number | null;
+  gid: number | null;
+};
+
+export type RemoteEntry = {
+  path: string;
+  name: string;
+  metadata: RemoteMetadata;
+};
+
+export type TextEncoding = "utf8" | "utf8Bom" | { other: { label: string } };
+
+export type LineEnding = "lf" | "crlf" | "cr" | "mixed";
+
+export type ConflictPolicy = "stop" | "overwrite";
+
+export type OpenFileResult = {
+  path: string;
+  text: string;
+  metadata: RemoteMetadata;
+  encoding: TextEncoding;
+  lineEnding: LineEnding;
+};
+
+export type SaveRequest = {
+  path: { raw: string };
+  text: string;
+  expectedMetadata: RemoteMetadata;
+  encoding: TextEncoding;
+  lineEnding: LineEnding;
+  conflictPolicy: ConflictPolicy;
+};
+
+export type SaveResult = {
+  metadata: RemoteMetadata;
+};
+
+export async function getAppInfo(): Promise<AppInfo> {
+  return invoke<AppInfo>("app_info");
+}
+
+export async function listSshHosts(): Promise<SshHost[]> {
+  return invoke<SshHost[]>("list_ssh_hosts");
+}
+
+export async function connectHost(hostAlias: string): Promise<ConnectResult> {
+  return invoke<ConnectResult>("connect_host", { hostAlias });
+}
+
+export async function startConnectHost(hostAlias: string): Promise<ConnectAttemptResult> {
+  return invoke<ConnectAttemptResult>("start_connect_host", { hostAlias });
+}
+
+export async function runConnectHost(attemptId: string): Promise<ConnectAttemptFinished> {
+  return invoke<ConnectAttemptFinished>("run_connect_host", { attemptId });
+}
+
+export async function cancelConnectHost(attemptId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_connect_host", { attemptId });
+}
+
+export async function disconnectHost(connectionId: string): Promise<boolean> {
+  return invoke<boolean>("disconnect_host", { connectionId });
+}
+
+export async function listDir(connectionId: string, path: string): Promise<RemoteEntry[]> {
+  return invoke<RemoteEntry[]>("list_dir", { connectionId, path });
+}
+
+export async function openFile(connectionId: string, path: string): Promise<OpenFileResult> {
+  return invoke<OpenFileResult>("open_file", { connectionId, path });
+}
+
+export async function saveFile(connectionId: string, request: SaveRequest): Promise<SaveResult> {
+  return invoke<SaveResult>("save_file", { connectionId, request });
+}

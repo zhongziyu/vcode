@@ -1,0 +1,333 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use futures_util::pin_mut;
+use futures_util::StreamExt;
+use openssh_sftp_client::metadata::{MetaData, Permissions};
+use openssh_sftp_client::Sftp;
+
+use crate::app::errors::CommandError;
+use crate::remote_fs::types::{
+    ConflictPolicy, LineEnding, OpenFileResult, RemoteEntry, RemoteFileKind, RemoteMetadata,
+    SaveRequest, SaveResult, TextEncoding,
+};
+
+const MAX_TEXT_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const BINARY_SAMPLE_BYTES: usize = 8 * 1024;
+
+pub async fn list_dir(sftp: &Arc<Sftp>, path: &str) -> Result<Vec<RemoteEntry>, CommandError> {
+    let mut fs = sftp.fs();
+    let dir = fs.open_dir(Path::new(path)).await?;
+    let read_dir = dir.read_dir();
+    pin_mut!(read_dir);
+    let mut entries = Vec::new();
+
+    while let Some(entry) = read_dir.next().await {
+        let entry = entry?;
+        let name = entry.filename().to_string_lossy().to_string();
+
+        if name == "." || name == ".." {
+            continue;
+        }
+
+        entries.push(RemoteEntry {
+            path: join_remote_path(path, &name),
+            name,
+            metadata: metadata_to_remote(entry.metadata()),
+        });
+    }
+
+    entries.sort_by(|left, right| {
+        let left_is_dir = matches!(left.metadata.kind, RemoteFileKind::Directory);
+        let right_is_dir = matches!(right.metadata.kind, RemoteFileKind::Directory);
+
+        right_is_dir
+            .cmp(&left_is_dir)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+
+    Ok(entries)
+}
+
+pub async fn open_file(sftp: &Arc<Sftp>, path: &str) -> Result<OpenFileResult, CommandError> {
+    let mut fs = sftp.fs();
+    let metadata = metadata_to_remote(fs.metadata(Path::new(path)).await?);
+
+    if !matches!(metadata.kind, RemoteFileKind::File) {
+        return Err(remote_fs_error(format!("{path} is not a regular file")));
+    }
+
+    if metadata.size > MAX_TEXT_FILE_BYTES {
+        return Err(remote_fs_error(format!(
+            "{path} is too large to open safely: {} bytes, limit is {} bytes",
+            metadata.size, MAX_TEXT_FILE_BYTES
+        )));
+    }
+
+    let bytes = fs.read(Path::new(path)).await?.to_vec();
+
+    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
+        return Err(remote_fs_error(format!(
+            "{path} grew while opening and is now larger than {} bytes",
+            MAX_TEXT_FILE_BYTES
+        )));
+    }
+
+    if looks_binary(&bytes) {
+        return Err(remote_fs_error(format!(
+            "{path} looks like a binary file; vcode MVP only opens UTF-8 text"
+        )));
+    }
+
+    let (encoding, text_bytes) = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        (TextEncoding::Utf8Bom, &bytes[3..])
+    } else {
+        (TextEncoding::Utf8, bytes.as_slice())
+    };
+
+    let text = String::from_utf8(text_bytes.to_vec()).map_err(|_| {
+        remote_fs_error(format!(
+            "{path} is not valid UTF-8; vcode MVP will not guess encodings"
+        ))
+    })?;
+    let line_ending = detect_line_ending(&text);
+
+    Ok(OpenFileResult {
+        path: path.to_string(),
+        text,
+        metadata,
+        encoding,
+        line_ending,
+    })
+}
+
+pub async fn save_file(sftp: &Arc<Sftp>, request: SaveRequest) -> Result<SaveResult, CommandError> {
+    let path = request.path.raw;
+    let mut fs = sftp.fs();
+    let current_metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
+
+    if !matches!(current_metadata.kind, RemoteFileKind::File) {
+        return Err(remote_fs_error(format!("{path} is not a regular file")));
+    }
+
+    if matches!(request.conflict_policy, ConflictPolicy::Stop)
+        && metadata_changed(&current_metadata, &request.expected_metadata)
+    {
+        return Err(remote_fs_error(format!(
+            "{path} changed on the remote host; reload before saving"
+        )));
+    }
+
+    let bytes = encode_text(&request.text, &request.encoding, &request.line_ending)?;
+    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
+        return Err(remote_fs_error(format!(
+            "{path} is too large to save safely: {} bytes, limit is {} bytes",
+            bytes.len(),
+            MAX_TEXT_FILE_BYTES
+        )));
+    }
+
+    let temp_path = temporary_path_for(&path)?;
+    if let Err(error) = fs.write(temp_path.as_path(), &bytes).await {
+        let _ = fs.remove_file(temp_path.as_path()).await;
+        return Err(error.into());
+    }
+
+    if let Some(permissions) = request.expected_metadata.permissions {
+        if let Err(error) = fs
+            .set_permissions(
+                temp_path.as_path(),
+                Permissions::from((permissions & 0o7777) as u16),
+            )
+            .await
+        {
+            let _ = fs.remove_file(temp_path.as_path()).await;
+            return Err(error.into());
+        }
+    }
+
+    if let Err(error) = fs.rename(temp_path.as_path(), Path::new(&path)).await {
+        let _ = fs.remove_file(temp_path.as_path()).await;
+        return Err(error.into());
+    }
+
+    let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
+    Ok(SaveResult { metadata })
+}
+
+fn join_remote_path(parent: &str, name: &str) -> String {
+    if parent.is_empty() || parent == "." {
+        name.to_string()
+    } else {
+        PathBuf::from(parent)
+            .join(name)
+            .to_string_lossy()
+            .to_string()
+    }
+}
+
+pub(crate) fn metadata_to_remote(metadata: MetaData) -> RemoteMetadata {
+    RemoteMetadata {
+        kind: metadata
+            .file_type()
+            .map(|file_type| {
+                if file_type.is_dir() {
+                    RemoteFileKind::Directory
+                } else if file_type.is_file() {
+                    RemoteFileKind::File
+                } else if file_type.is_symlink() {
+                    RemoteFileKind::Symlink
+                } else {
+                    RemoteFileKind::Other
+                }
+            })
+            .unwrap_or(RemoteFileKind::Other),
+        size: metadata.len().unwrap_or(0),
+        mtime_ms: metadata
+            .modified()
+            .map(|modified| i64::from(modified.into_raw()) * 1000),
+        permissions: metadata
+            .permissions()
+            .map(|permissions| permissions.as_raw().bits()),
+        uid: metadata.uid(),
+        gid: metadata.gid(),
+    }
+}
+
+fn metadata_changed(current: &RemoteMetadata, expected: &RemoteMetadata) -> bool {
+    current.size != expected.size
+        || expected
+            .mtime_ms
+            .is_some_and(|expected_mtime| current.mtime_ms != Some(expected_mtime))
+}
+
+fn looks_binary(bytes: &[u8]) -> bool {
+    let sample = &bytes[..bytes.len().min(BINARY_SAMPLE_BYTES)];
+
+    if sample.contains(&0) {
+        return true;
+    }
+
+    let suspicious_control_bytes = sample
+        .iter()
+        .filter(
+            |byte| matches!(**byte, 0x01..=0x08 | 0x0B | 0x0C | 0x0E..=0x1A | 0x1C..=0x1F | 0x7F),
+        )
+        .count();
+
+    !sample.is_empty() && suspicious_control_bytes > sample.len() / 10
+}
+
+fn detect_line_ending(text: &str) -> LineEnding {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut has_lf = false;
+    let mut has_crlf = false;
+    let mut has_cr = false;
+
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' if bytes.get(index + 1) == Some(&b'\n') => {
+                has_crlf = true;
+                index += 2;
+            }
+            b'\r' => {
+                has_cr = true;
+                index += 1;
+            }
+            b'\n' => {
+                has_lf = true;
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+
+    match [has_lf, has_crlf, has_cr]
+        .iter()
+        .filter(|present| **present)
+        .count()
+    {
+        0 => LineEnding::Lf,
+        1 if has_crlf => LineEnding::Crlf,
+        1 if has_cr => LineEnding::Cr,
+        1 => LineEnding::Lf,
+        _ => LineEnding::Mixed,
+    }
+}
+
+fn encode_text(
+    text: &str,
+    encoding: &TextEncoding,
+    line_ending: &LineEnding,
+) -> Result<Vec<u8>, CommandError> {
+    let text = match line_ending {
+        LineEnding::Lf => normalize_to_lf(text),
+        LineEnding::Crlf => normalize_to_lf(text).replace('\n', "\r\n"),
+        LineEnding::Cr => normalize_to_lf(text).replace('\n', "\r"),
+        LineEnding::Mixed => text.to_string(),
+    };
+
+    let mut bytes = Vec::with_capacity(text.len() + 3);
+    match encoding {
+        TextEncoding::Utf8 => {}
+        TextEncoding::Utf8Bom => bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]),
+        TextEncoding::Other { label } => {
+            return Err(remote_fs_error(format!(
+                "saving {label} encoded files is not supported in the MVP"
+            )));
+        }
+    }
+    bytes.extend_from_slice(text.as_bytes());
+    Ok(bytes)
+}
+
+fn normalize_to_lf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn temporary_path_for(path: &str) -> Result<PathBuf, CommandError> {
+    let path = Path::new(path);
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            remote_fs_error("cannot save a path without a valid file name".to_string())
+        })?;
+    let temp_name = format!(".{file_name}.vcode-{}.tmp", uuid::Uuid::new_v4().simple());
+
+    Ok(match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(temp_name),
+        _ => PathBuf::from(temp_name),
+    })
+}
+
+fn remote_fs_error(message: String) -> CommandError {
+    CommandError::RemoteFs { message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{detect_line_ending, looks_binary, normalize_to_lf};
+    use crate::remote_fs::types::LineEnding;
+
+    #[test]
+    fn detects_line_endings() {
+        assert!(matches!(detect_line_ending("a\nb\n"), LineEnding::Lf));
+        assert!(matches!(detect_line_ending("a\r\nb\r\n"), LineEnding::Crlf));
+        assert!(matches!(detect_line_ending("a\rb\r"), LineEnding::Cr));
+        assert!(matches!(detect_line_ending("a\r\nb\n"), LineEnding::Mixed));
+        assert!(matches!(detect_line_ending("abc"), LineEnding::Lf));
+    }
+
+    #[test]
+    fn normalizes_to_lf() {
+        assert_eq!(normalize_to_lf("a\r\nb\rc\n"), "a\nb\nc\n");
+    }
+
+    #[test]
+    fn detects_nul_binary_sample() {
+        assert!(looks_binary(b"abc\0def"));
+        assert!(!looks_binary(b"hello\tworld\n"));
+    }
+}

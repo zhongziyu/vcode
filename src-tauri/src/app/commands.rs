@@ -1,0 +1,235 @@
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
+
+use crate::app::errors::CommandError;
+use crate::app::state::AppState;
+use crate::remote_fs::types::{OpenFileResult, RemoteEntry, SaveRequest, SaveResult};
+use crate::ssh::config::{read_ssh_hosts, SshHost};
+use crate::ssh::session::connect_sftp;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub name: &'static str,
+    pub version: &'static str,
+}
+
+#[tauri::command]
+pub fn app_info() -> AppInfo {
+    AppInfo {
+        name: "vcode",
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
+#[tauri::command]
+pub fn list_ssh_hosts() -> Result<Vec<SshHost>, CommandError> {
+    read_ssh_hosts().map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn start_connect_host(
+    host_alias: String,
+    state: State<'_, AppState>,
+) -> Result<ConnectAttemptResult, CommandError> {
+    let attempt_id = uuid::Uuid::new_v4().to_string();
+
+    state
+        .create_connect_attempt(attempt_id.clone(), host_alias)
+        .await;
+    Ok(ConnectAttemptResult { attempt_id })
+}
+
+#[tauri::command]
+pub async fn run_connect_host(
+    attempt_id: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<ConnectAttemptFinished, CommandError> {
+    let Some(host_alias) = state.connect_attempt_host(&attempt_id).await else {
+        return Ok(ConnectAttemptFinished::canceled(attempt_id, String::new()));
+    };
+
+    let task_attempt_id = attempt_id.clone();
+    let task_host_alias = host_alias.clone();
+    let app_handle = app.clone();
+    let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
+    let (result_tx, result_rx) = tokio::sync::oneshot::channel::<ConnectAttemptFinished>();
+    let handle = tauri::async_runtime::spawn(async move {
+        if start_rx.await.is_err() {
+            return;
+        }
+
+        let payload = match connect_sftp(&task_host_alias).await {
+            Ok(sftp) => {
+                let connection_id = uuid::Uuid::new_v4().to_string();
+                let state = app_handle.state::<AppState>();
+                if !state.remove_connect_attempt(&task_attempt_id).await {
+                    return;
+                }
+
+                state
+                    .insert_connection(connection_id.clone(), task_host_alias.clone(), sftp)
+                    .await;
+
+                ConnectAttemptFinished {
+                    attempt_id: task_attempt_id.clone(),
+                    host_alias: task_host_alias.clone(),
+                    status: ConnectAttemptStatus::Connected,
+                    connection_id: Some(connection_id),
+                    root_path: Some(".".to_string()),
+                    error: None,
+                }
+            }
+            Err(error) => {
+                let state = app_handle.state::<AppState>();
+                if !state.remove_connect_attempt(&task_attempt_id).await {
+                    return;
+                }
+
+                ConnectAttemptFinished {
+                    attempt_id: task_attempt_id.clone(),
+                    host_alias: task_host_alias.clone(),
+                    status: ConnectAttemptStatus::Failed,
+                    connection_id: None,
+                    root_path: None,
+                    error: Some(error.to_string()),
+                }
+            }
+        };
+
+        let _ = result_tx.send(payload);
+    });
+
+    if state.start_connect_attempt(&attempt_id, handle).await {
+        let _ = start_tx.send(());
+        Ok(result_rx
+            .await
+            .unwrap_or_else(|_| ConnectAttemptFinished::canceled(attempt_id, host_alias)))
+    } else {
+        Ok(ConnectAttemptFinished::canceled(attempt_id, host_alias))
+    }
+}
+
+#[tauri::command]
+pub async fn cancel_connect_host(
+    attempt_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, CommandError> {
+    Ok(state.cancel_connect_attempt(&attempt_id).await)
+}
+
+#[tauri::command]
+pub async fn connect_host(
+    host_alias: String,
+    state: State<'_, AppState>,
+) -> Result<ConnectResult, CommandError> {
+    let sftp = connect_sftp(&host_alias).await?;
+    let connection_id = uuid::Uuid::new_v4().to_string();
+
+    state
+        .insert_connection(connection_id.clone(), host_alias.clone(), sftp)
+        .await;
+
+    Ok(ConnectResult {
+        connection_id,
+        host_alias,
+        root_path: ".".to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn disconnect_host(
+    connection_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, CommandError> {
+    Ok(state.remove_connection(&connection_id).await)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectResult {
+    pub connection_id: String,
+    pub host_alias: String,
+    pub root_path: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectAttemptResult {
+    pub attempt_id: String,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub enum ConnectAttemptStatus {
+    Connected,
+    Failed,
+    Canceled,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectAttemptFinished {
+    pub attempt_id: String,
+    pub host_alias: String,
+    pub status: ConnectAttemptStatus,
+    pub connection_id: Option<String>,
+    pub root_path: Option<String>,
+    pub error: Option<String>,
+}
+
+impl ConnectAttemptFinished {
+    fn canceled(attempt_id: String, host_alias: String) -> Self {
+        Self {
+            attempt_id,
+            host_alias,
+            status: ConnectAttemptStatus::Canceled,
+            connection_id: None,
+            root_path: None,
+            error: None,
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn list_dir(
+    connection_id: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<RemoteEntry>, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+
+    crate::remote_fs::openssh_backend::list_dir(&sftp, &path).await
+}
+
+#[tauri::command]
+pub async fn open_file(
+    connection_id: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<OpenFileResult, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+
+    crate::remote_fs::openssh_backend::open_file(&sftp, &path).await
+}
+
+#[tauri::command]
+pub async fn save_file(
+    connection_id: String,
+    request: SaveRequest,
+    state: State<'_, AppState>,
+) -> Result<SaveResult, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+
+    crate::remote_fs::openssh_backend::save_file(&sftp, request).await
+}

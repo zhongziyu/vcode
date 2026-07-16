@@ -1,0 +1,8 @@
+/node_modules/
+/dist/
+/src-tauri/target/
+/.svelte-kit/
+/.DS_Store
+*.log
+*.tmp
+

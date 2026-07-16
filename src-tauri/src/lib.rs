@@ -1,0 +1,39 @@
+mod app;
+mod platform;
+mod remote_fs;
+mod ssh;
+
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            platform::prepare_webview_runtime();
+
+            if let Some(window_config) = app.config().app.windows.first() {
+                let window =
+                    tauri::WebviewWindowBuilder::from_config(app, window_config)?.build()?;
+                platform::prepare_webview_window(&window)?;
+
+                #[cfg(dev)]
+                if let Some(dev_url) = app.config().build.dev_url.clone() {
+                    window.navigate(dev_url)?;
+                }
+            }
+
+            Ok(())
+        })
+        .manage(app::state::AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            app::commands::app_info,
+            app::commands::list_ssh_hosts,
+            app::commands::start_connect_host,
+            app::commands::run_connect_host,
+            app::commands::cancel_connect_host,
+            app::commands::connect_host,
+            app::commands::disconnect_host,
+            app::commands::list_dir,
+            app::commands::open_file,
+            app::commands::save_file,
+        ])
+        .run(tauri::generate_context!())
+        .expect("failed to run vcode");
+}
