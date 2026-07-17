@@ -1,8 +1,20 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import { ArrowUp, Folder, Power, RefreshCw, Save, Server, Settings, Square, X } from "lucide-svelte";
-  import { FilePlus, FolderPlus } from "lucide-svelte";
+  import {
+    ArrowUp,
+    FilePlus,
+    Folder,
+    FolderPlus,
+    Pencil,
+    Power,
+    RefreshCw,
+    Save,
+    Server,
+    Settings,
+    Square,
+    X,
+  } from "lucide-svelte";
   import Editor from "./lib/Editor.svelte";
   import {
     cancelConnectHost,
@@ -13,6 +25,7 @@
     listDir,
     listSshHosts,
     openFile,
+    renameEntry,
     runConnectHost,
     saveFile,
     startConnectHost,
@@ -65,6 +78,10 @@
   let createEntryName = "";
   let createEntryError = "";
   let createEntryInput: HTMLInputElement | null = null;
+  let renameEntryTarget: RemoteEntry | null = null;
+  let renameEntryName = "";
+  let renameEntryError = "";
+  let renameEntryInput: HTMLInputElement | null = null;
 
   onMount(() => {
     const handleKeydown = (event: KeyboardEvent) => {
@@ -329,6 +346,78 @@
     }
   }
 
+  async function openRenameEntryPrompt(entry: RemoteEntry) {
+    if (!connectionId || busy) {
+      return;
+    }
+
+    if (!(await resolveDirtyBeforeRenaming(entry))) {
+      return;
+    }
+
+    renameEntryTarget = entry;
+    renameEntryName = entry.name;
+    renameEntryError = "";
+    await tick();
+    renameEntryInput?.focus();
+    renameEntryInput?.select();
+  }
+
+  function closeRenameEntryPrompt() {
+    if (busy) {
+      return;
+    }
+
+    renameEntryTarget = null;
+    renameEntryName = "";
+    renameEntryError = "";
+  }
+
+  async function submitRenameEntry(event?: SubmitEvent) {
+    event?.preventDefault();
+
+    if (!connectionId || !renameEntryTarget || busy) {
+      return;
+    }
+
+    const nameError = validateEntryName(renameEntryName);
+    if (nameError) {
+      renameEntryError = nameError;
+      return;
+    }
+
+    if (renameEntryName === renameEntryTarget.name) {
+      renameEntryError = "Name is unchanged";
+      return;
+    }
+
+    const target = renameEntryTarget;
+    const oldPath = target.path;
+    const newName = renameEntryName;
+
+    if (!(await resolveDirtyBeforeRenaming(target))) {
+      return;
+    }
+
+    busy = true;
+    renameEntryError = "";
+    status = `Renaming ${target.name}`;
+
+    try {
+      const renamed = await renameEntry(connectionId, oldPath, newName);
+      entries = await listDir(connectionId, currentPath);
+      applyRenamedActivePath(oldPath, renamed);
+      renameEntryTarget = null;
+      renameEntryName = "";
+      status = `Renamed ${target.name} to ${renamed.name}`;
+    } catch (error) {
+      renameEntryError = errorMessage(error);
+      status = renameEntryError;
+    } finally {
+      busy = false;
+    }
+  }
+
   async function loadParentDirectory() {
     if (!canNavigateUp()) {
       return;
@@ -499,6 +588,29 @@
     return saveActiveFile();
   }
 
+  async function resolveDirtyBeforeRenaming(entry: RemoteEntry) {
+    if (!dirty || entry.path !== activePath) {
+      return true;
+    }
+
+    if (busy) {
+      status = "Wait for the current operation";
+      return false;
+    }
+
+    const choice = await requestDirtyChoice("renaming the file");
+    if (choice === "cancel") {
+      status = "Unsaved changes kept";
+      return false;
+    }
+
+    if (choice === "discard") {
+      return reloadActiveFile();
+    }
+
+    return saveActiveFile();
+  }
+
   function requestDirtyChoice(actionLabel: string) {
     if (dirtyPromptPromise) {
       return dirtyPromptPromise;
@@ -569,6 +681,23 @@
     }
   }
 
+  function applyRenamedActivePath(oldPath: string, renamed: RemoteEntry) {
+    if (!activePath) {
+      return;
+    }
+
+    if (activePath === oldPath) {
+      activePath = renamed.path;
+      activeMetadata = renamed.metadata;
+      dirty = false;
+      return;
+    }
+
+    if (isRemotePathInside(activePath, oldPath)) {
+      activePath = `${renamed.path}${activePath.slice(oldPath.length)}`;
+    }
+  }
+
   function resetConnection() {
     connectionId = "";
     currentPath = ".";
@@ -613,6 +742,11 @@
     }
 
     return normalized.slice(0, slashIndex);
+  }
+
+  function isRemotePathInside(path: string, possibleParent: string) {
+    const parent = possibleParent.endsWith("/") ? possibleParent : `${possibleParent}/`;
+    return path.startsWith(parent);
   }
 
   function formatEncoding(encoding: TextEncoding) {
@@ -766,17 +900,28 @@
           <div class="empty-tree">No entries</div>
         {:else}
           {#each entries as entry}
-          <button
-            class="tree-row"
-            class:file-row={entry.metadata.kind === "file"}
-            style="--depth: 0"
-            type="button"
-            onclick={() =>
-              entry.metadata.kind === "directory" ? loadDirectory(entry.path) : selectFile(entry.path)}
-          >
-            <span class="tree-kind">{entry.metadata.kind === "directory" ? "/" : ""}</span>
-            <span class="tree-name">{entry.name}</span>
-          </button>
+            <div class="tree-row" class:file-row={entry.metadata.kind === "file"} style="--depth: 0">
+              <button
+                class="tree-entry-button"
+                type="button"
+                disabled={busy}
+                onclick={() =>
+                  entry.metadata.kind === "directory" ? loadDirectory(entry.path) : selectFile(entry.path)}
+              >
+                <span class="tree-kind">{entry.metadata.kind === "directory" ? "/" : ""}</span>
+                <span class="tree-name">{entry.name}</span>
+              </button>
+              <button
+                class="tree-row-action"
+                type="button"
+                title="Rename"
+                aria-label={`Rename ${entry.name}`}
+                disabled={busy}
+                onclick={() => openRenameEntryPrompt(entry)}
+              >
+                <Pencil size={13} />
+              </button>
+            </div>
           {/each}
         {/if}
       </div>
@@ -891,6 +1036,32 @@
             </button>
             <button class="dialog-button primary" type="submit" disabled={busy}>
               Create
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+  {/if}
+
+  {#if renameEntryTarget}
+    <section class="modal-backdrop" aria-label="Rename entry dialog">
+      <div class="dirty-dialog" role="dialog" aria-modal="true" aria-labelledby="rename-dialog-title">
+        <form onsubmit={submitRenameEntry}>
+          <h2 id="rename-dialog-title">Rename</h2>
+          <p>Rename <span>{renameEntryTarget.path}</span></p>
+          <label class="dialog-field">
+            <span>Name</span>
+            <input bind:this={renameEntryInput} bind:value={renameEntryName} disabled={busy} autocomplete="off" />
+          </label>
+          {#if renameEntryError}
+            <p class="dialog-error">{renameEntryError}</p>
+          {/if}
+          <div class="dialog-actions">
+            <button class="dialog-button" type="button" disabled={busy} onclick={closeRenameEntryPrompt}>
+              Cancel
+            </button>
+            <button class="dialog-button primary" type="submit" disabled={busy}>
+              Rename
             </button>
           </div>
         </form>

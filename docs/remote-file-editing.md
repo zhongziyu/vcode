@@ -22,6 +22,7 @@ Implemented now:
 - shows encoding, line ending style, and file size in the status bar
 - warns before discarding unsaved changes when switching files or connections
 - shows a save conflict dialog with reload, overwrite, and cancel choices
+- creates files/directories and renames remote entries from the file tree
 
 Not implemented yet:
 

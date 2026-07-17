@@ -33,6 +33,7 @@ pub fn run() {
             app::commands::list_dir,
             app::commands::create_file,
             app::commands::create_dir,
+            app::commands::rename_entry,
             app::commands::open_file,
             app::commands::save_file,
         ])

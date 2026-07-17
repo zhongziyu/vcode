@@ -58,7 +58,6 @@ Add workflow features after v0.1 is stable:
 
 - multiple editor tabs
 - dirty state and unsaved close confirmation
-- rename
 - delete with confirmation
 - recent connections
 - recent directories
@@ -72,6 +71,7 @@ Already implemented from this group:
 
 - create file
 - create directory
+- rename
 
 ## v0.3: Efficient Navigation
 

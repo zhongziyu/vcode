@@ -91,6 +91,39 @@ pub async fn create_dir(
     })
 }
 
+pub async fn rename_entry(
+    sftp: &Arc<Sftp>,
+    path: &str,
+    new_name: &str,
+) -> Result<RemoteEntry, CommandError> {
+    validate_child_name(new_name)?;
+    let (parent, old_name) = split_remote_child_path(path)?;
+    let new_path = join_remote_path(&parent, new_name);
+    let mut fs = sftp.fs();
+
+    if old_name == new_name {
+        let metadata = metadata_to_remote(fs.metadata(Path::new(path)).await?);
+        return Ok(RemoteEntry {
+            path: path.to_string(),
+            name: old_name,
+            metadata,
+        });
+    }
+
+    if fs.metadata(Path::new(&new_path)).await.is_ok() {
+        return Err(remote_fs_error(format!("{new_path} already exists")));
+    }
+
+    fs.rename(Path::new(path), Path::new(&new_path)).await?;
+    let metadata = metadata_to_remote(fs.metadata(Path::new(&new_path)).await?);
+
+    Ok(RemoteEntry {
+        path: new_path,
+        name: new_name.to_string(),
+        metadata,
+    })
+}
+
 pub async fn open_file(sftp: &Arc<Sftp>, path: &str) -> Result<OpenFileResult, CommandError> {
     let mut fs = sftp.fs();
     let metadata = metadata_to_remote(fs.metadata(Path::new(path)).await?);
@@ -232,6 +265,31 @@ fn validate_child_name(name: &str) -> Result<(), CommandError> {
     }
 
     Ok(())
+}
+
+fn split_remote_child_path(path: &str) -> Result<(String, String), CommandError> {
+    let normalized = path.trim_end_matches('/');
+
+    if normalized.is_empty() || normalized == "." || normalized == "/" {
+        return Err(remote_fs_error(
+            "cannot rename a path without a parent directory".to_string(),
+        ));
+    }
+
+    let path = Path::new(normalized);
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| remote_fs_error("cannot rename a path without a valid name".to_string()))?
+        .to_string();
+
+    let parent = path
+        .parent()
+        .map(|parent| parent.to_string_lossy().to_string())
+        .filter(|parent| !parent.is_empty())
+        .unwrap_or_else(|| ".".to_string());
+
+    Ok((parent, name))
 }
 
 pub(crate) fn metadata_to_remote(metadata: MetaData) -> RemoteMetadata {
@@ -376,7 +434,10 @@ fn remote_fs_error(message: String) -> CommandError {
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_line_ending, looks_binary, normalize_to_lf, validate_child_name};
+    use super::{
+        detect_line_ending, looks_binary, normalize_to_lf, split_remote_child_path,
+        validate_child_name,
+    };
     use crate::remote_fs::types::LineEnding;
 
     #[test]
@@ -409,5 +470,29 @@ mod tests {
         assert!(validate_child_name(".").is_err());
         assert!(validate_child_name("..").is_err());
         assert!(validate_child_name("dir/name").is_err());
+    }
+
+    #[test]
+    fn splits_remote_child_paths() {
+        assert_eq!(
+            split_remote_child_path("main.py").unwrap(),
+            (".".to_string(), "main.py".to_string())
+        );
+        assert_eq!(
+            split_remote_child_path("src/main.py").unwrap(),
+            ("src".to_string(), "main.py".to_string())
+        );
+        assert_eq!(
+            split_remote_child_path("/etc/hosts").unwrap(),
+            ("/etc".to_string(), "hosts".to_string())
+        );
+        assert_eq!(
+            split_remote_child_path("/tmp/work/").unwrap(),
+            ("/tmp".to_string(), "work".to_string())
+        );
+
+        assert!(split_remote_child_path("").is_err());
+        assert!(split_remote_child_path(".").is_err());
+        assert!(split_remote_child_path("/").is_err());
     }
 }

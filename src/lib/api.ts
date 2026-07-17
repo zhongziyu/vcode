@@ -121,6 +121,14 @@ export async function createDir(
   return invoke<RemoteEntry>("create_dir", { connectionId, parent, name });
 }
 
+export async function renameEntry(
+  connectionId: string,
+  path: string,
+  newName: string,
+): Promise<RemoteEntry> {
+  return invoke<RemoteEntry>("rename_entry", { connectionId, path, newName });
+}
+
 export async function openFile(connectionId: string, path: string): Promise<OpenFileResult> {
   return invoke<OpenFileResult>("open_file", { connectionId, path });
 }

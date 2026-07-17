@@ -237,6 +237,21 @@ pub async fn create_dir(
 }
 
 #[tauri::command]
+pub async fn rename_entry(
+    connection_id: String,
+    path: String,
+    new_name: String,
+    state: State<'_, AppState>,
+) -> Result<RemoteEntry, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+
+    crate::remote_fs::openssh_backend::rename_entry(&sftp, &path, &new_name).await
+}
+
+#[tauri::command]
 pub async fn open_file(
     connection_id: String,
     path: String,

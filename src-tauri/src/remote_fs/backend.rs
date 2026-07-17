@@ -22,5 +22,10 @@ pub trait RemoteFs {
         parent: &RemotePath,
         name: &str,
     ) -> Result<RemoteEntry, CommandError>;
+    async fn rename_entry(
+        &self,
+        path: &RemotePath,
+        new_name: &str,
+    ) -> Result<RemoteEntry, CommandError>;
     async fn save_file_atomic(&self, request: SaveRequest) -> Result<SaveResult, CommandError>;
 }
