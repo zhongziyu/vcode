@@ -3,7 +3,12 @@
   import { basicSetup, EditorView } from "codemirror";
   import { HighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
   import { Compartment, EditorState, Prec, type Extension } from "@codemirror/state";
-  import { keymap, placeholder as placeholderExtension } from "@codemirror/view";
+  import {
+    keymap,
+    placeholder as placeholderExtension,
+    ViewPlugin,
+    type ViewUpdate,
+  } from "@codemirror/view";
   import { tags } from "@lezer/highlight";
 
   export let value = "";
@@ -27,13 +32,13 @@
     {
       "&": {
         height: "100%",
-        backgroundColor: "#0d1117",
-        color: "#e6edf3",
+        backgroundColor: "#1e1e1e",
+        color: "#d4d4d4",
         fontSize: "13px",
       },
       ".cm-scroller": {
         overflow: "auto",
-        backgroundColor: "#0d1117",
+        backgroundColor: "#1e1e1e",
         fontFamily: '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
         lineHeight: "1.55",
       },
@@ -42,45 +47,52 @@
         minWidth: "100%",
         width: "max-content",
         padding: "12px 0",
-        caretColor: "#f0f6fc",
+        caretColor: "#d4d4d4",
         whiteSpace: "pre",
       },
       ".cm-line": {
         padding: "0 16px",
       },
       ".cm-gutters": {
-        backgroundColor: "#090d12",
-        borderRight: "1px solid #30363d",
-        color: "#7d8590",
+        backgroundColor: "#1e1e1e",
+        borderRight: "1px solid #3c3c3c",
+        color: "#858585",
       },
       ".cm-activeLineGutter": {
-        backgroundColor: "#161b22",
-        color: "#c9d1d9",
+        backgroundColor: "#2a2d2e",
+        color: "#c6c6c6",
       },
       ".cm-activeLine": {
-        backgroundColor: "#111820",
+        backgroundColor: "transparent",
+        boxShadow: "inset 0 0 0 1px #2a2a2a",
+      },
+      "&.cm-selection-active .cm-activeLine": {
+        boxShadow: "none",
       },
       ".cm-placeholder": {
-        color: "#7d8590",
+        color: "#858585",
       },
       ".cm-cursor": {
-        borderLeftColor: "#f0f6fc",
+        borderLeftColor: "#d4d4d4",
       },
-      ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection": {
-        backgroundColor: "#264f78",
+      ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
+        backgroundColor: "#0078d4 !important",
+      },
+      ".cm-content ::selection": {
+        backgroundColor: "#0078d4",
       },
       ".cm-matchingBracket": {
-        backgroundColor: "#1f6feb33",
-        outline: "1px solid #388bfd",
+        backgroundColor: "#3a3d41",
+        outline: "1px solid #858585",
       },
       ".cm-nonmatchingBracket": {
-        backgroundColor: "#da363333",
-        outline: "1px solid #f85149",
+        backgroundColor: "#5a1d1d",
+        outline: "1px solid #f44747",
       },
       ".cm-tooltip": {
-        border: "1px solid #30363d",
-        backgroundColor: "#161b22",
-        color: "#e6edf3",
+        border: "1px solid #454545",
+        backgroundColor: "#252526",
+        color: "#d4d4d4",
       },
       "&.cm-focused": {
         outline: "none",
@@ -90,20 +102,38 @@
   );
 
   const vcodeHighlightStyle = HighlightStyle.define([
-    { tag: [tags.keyword, tags.operatorKeyword], color: "#ff7b72" },
-    { tag: [tags.atom, tags.bool, tags.special(tags.variableName)], color: "#79c0ff" },
-    { tag: [tags.number, tags.integer, tags.float], color: "#a5d6ff" },
-    { tag: [tags.string, tags.regexp, tags.special(tags.string)], color: "#a5d6ff" },
-    { tag: [tags.comment, tags.quote], color: "#8b949e", fontStyle: "italic" },
-    { tag: [tags.variableName, tags.self, tags.propertyName, tags.attributeName], color: "#e6edf3" },
-    { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: "#d2a8ff" },
-    { tag: [tags.definition(tags.name), tags.className, tags.typeName], color: "#ffa657" },
-    { tag: [tags.tagName, tags.heading], color: "#7ee787" },
-    { tag: [tags.link, tags.url], color: "#a5d6ff", textDecoration: "underline" },
-    { tag: [tags.operator, tags.punctuation, tags.separator], color: "#c9d1d9" },
-    { tag: [tags.meta, tags.annotation, tags.modifier], color: "#79c0ff" },
-    { tag: tags.invalid, color: "#ffa198", textDecoration: "underline" },
+    { tag: [tags.keyword, tags.operatorKeyword, tags.controlKeyword, tags.moduleKeyword], color: "#569cd6" },
+    { tag: [tags.atom, tags.bool, tags.null], color: "#569cd6" },
+    { tag: [tags.number, tags.integer, tags.float], color: "#b5cea8" },
+    { tag: [tags.string, tags.special(tags.string), tags.character], color: "#ce9178" },
+    { tag: [tags.regexp, tags.escape], color: "#d7ba7d" },
+    { tag: [tags.comment, tags.quote], color: "#6a9955", fontStyle: "italic" },
+    { tag: [tags.variableName, tags.self, tags.local(tags.variableName)], color: "#d4d4d4" },
+    { tag: [tags.definition(tags.variableName), tags.function(tags.variableName)], color: "#dcdcaa" },
+    { tag: [tags.propertyName, tags.function(tags.propertyName)], color: "#9cdcfe" },
+    { tag: [tags.attributeName, tags.attributeValue], color: "#9cdcfe" },
+    { tag: [tags.className, tags.typeName, tags.namespace], color: "#4ec9b0" },
+    { tag: [tags.tagName, tags.heading, tags.strong], color: "#569cd6" },
+    { tag: [tags.link, tags.url, tags.labelName], color: "#4fc1ff" },
+    { tag: [tags.operator, tags.compareOperator, tags.logicOperator, tags.arithmeticOperator], color: "#d4d4d4" },
+    { tag: [tags.punctuation, tags.separator, tags.bracket], color: "#d4d4d4" },
+    { tag: [tags.meta, tags.annotation, tags.modifier, tags.processingInstruction], color: "#c586c0" },
+    { tag: tags.invalid, color: "#f44747", textDecoration: "underline" },
   ]);
+
+  const selectionClassPlugin = ViewPlugin.fromClass(
+    class {
+      constructor(nextView: EditorView) {
+        updateSelectionClass(nextView);
+      }
+
+      update(update: ViewUpdate) {
+        if (update.selectionSet || update.docChanged) {
+          updateSelectionClass(update.view);
+        }
+      }
+    },
+  );
 
   onMount(() => {
     view = new EditorView({
@@ -167,11 +197,17 @@
     return [EditorState.readOnly.of(nextReadOnly), EditorView.editable.of(!nextReadOnly)];
   }
 
+  function updateSelectionClass(nextView: EditorView) {
+    const hasSelection = nextView.state.selection.ranges.some((range) => !range.empty);
+    nextView.dom.classList.toggle("cm-selection-active", hasSelection);
+  }
+
   function editorExtensions(): Extension[] {
     return [
       basicSetup,
       vcodeTheme,
-      syntaxHighlighting(vcodeHighlightStyle, { fallback: true }),
+      syntaxHighlighting(vcodeHighlightStyle),
+      selectionClassPlugin,
       editableExtensions(readOnly),
       placeholderCompartment.of(placeholderExtension(placeholder)),
       languageCompartment.of([]),

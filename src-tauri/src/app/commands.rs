@@ -207,6 +207,36 @@ pub async fn list_dir(
 }
 
 #[tauri::command]
+pub async fn create_file(
+    connection_id: String,
+    parent: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<RemoteEntry, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+
+    crate::remote_fs::openssh_backend::create_file(&sftp, &parent, &name).await
+}
+
+#[tauri::command]
+pub async fn create_dir(
+    connection_id: String,
+    parent: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<RemoteEntry, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+
+    crate::remote_fs::openssh_backend::create_dir(&sftp, &parent, &name).await
+}
+
+#[tauri::command]
 pub async fn open_file(
     connection_id: String,
     path: String,

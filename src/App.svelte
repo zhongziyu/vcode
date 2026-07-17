@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { ArrowUp, Folder, Power, RefreshCw, Save, Server, Settings, Square, X } from "lucide-svelte";
+  import { FilePlus, FolderPlus } from "lucide-svelte";
   import Editor from "./lib/Editor.svelte";
   import {
     cancelConnectHost,
+    createDir,
+    createFile,
     disconnectHost,
     getAppInfo,
     listDir,
@@ -15,6 +18,7 @@
     startConnectHost,
     type AppInfo,
     type ConnectAttemptFinished,
+    type ConflictPolicy,
     type LineEnding,
     type RemoteEntry,
     type RemoteMetadata,
@@ -28,6 +32,13 @@
     actionLabel: string;
     resolve: (choice: DirtyChoice) => void;
   };
+  type SaveConflictChoice = "reload" | "overwrite" | "cancel";
+  type SaveConflictPrompt = {
+    filePath: string;
+    message: string;
+    resolve: (choice: SaveConflictChoice) => void;
+  };
+  type CreateEntryKind = "file" | "directory";
 
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
@@ -48,6 +59,12 @@
   let connectingHost = "";
   let dirtyPrompt: DirtyPrompt | null = null;
   let dirtyPromptPromise: Promise<DirtyChoice> | null = null;
+  let saveConflictPrompt: SaveConflictPrompt | null = null;
+  let saveConflictPromptPromise: Promise<SaveConflictChoice> | null = null;
+  let createEntryKind: CreateEntryKind | null = null;
+  let createEntryName = "";
+  let createEntryError = "";
+  let createEntryInput: HTMLInputElement | null = null;
 
   onMount(() => {
     const handleKeydown = (event: KeyboardEvent) => {
@@ -236,6 +253,82 @@
     await loadDirectory(currentPath);
   }
 
+  async function openCreateEntryPrompt(kind: CreateEntryKind) {
+    if (!connectionId || busy) {
+      return;
+    }
+
+    if (kind === "file" && !(await resolveDirtyBefore("opening a new file"))) {
+      return;
+    }
+
+    createEntryKind = kind;
+    createEntryName = "";
+    createEntryError = "";
+    await tick();
+    createEntryInput?.focus();
+  }
+
+  function closeCreateEntryPrompt() {
+    if (busy) {
+      return;
+    }
+
+    createEntryKind = null;
+    createEntryName = "";
+    createEntryError = "";
+  }
+
+  async function submitCreateEntry(event?: SubmitEvent) {
+    event?.preventDefault();
+
+    if (!connectionId || !createEntryKind || busy) {
+      return;
+    }
+
+    const nameError = validateEntryName(createEntryName);
+    if (nameError) {
+      createEntryError = nameError;
+      return;
+    }
+
+    const parent = currentPath || ".";
+    const kind = createEntryKind;
+    const name = createEntryName;
+    busy = true;
+    createEntryError = "";
+    status = `Creating ${kind === "file" ? "file" : "directory"} ${name}`;
+
+    try {
+      if (kind === "file") {
+        const entry = await createFile(connectionId, parent, name);
+        entries = await listDir(connectionId, parent);
+        currentPath = parent;
+        const result = await openFile(connectionId, entry.path);
+        activePath = result.path;
+        activeMetadata = result.metadata;
+        activeEncoding = result.encoding;
+        activeLineEnding = result.lineEnding;
+        editorText = result.text;
+        dirty = false;
+        status = `Created ${entry.name}`;
+      } else {
+        const entry = await createDir(connectionId, parent, name);
+        entries = await listDir(connectionId, entry.path);
+        currentPath = entry.path;
+        status = `Created ${entry.name}`;
+      }
+
+      createEntryKind = null;
+      createEntryName = "";
+    } catch (error) {
+      createEntryError = errorMessage(error);
+      status = createEntryError;
+    } finally {
+      busy = false;
+    }
+  }
+
   async function loadParentDirectory() {
     if (!canNavigateUp()) {
       return;
@@ -277,13 +370,15 @@
     }
   }
 
-  async function saveActiveFile() {
+  async function saveActiveFile(conflictPolicy: ConflictPolicy = "stop") {
     if (!connectionId || !activePath || !activeMetadata || busy) {
       return false;
     }
 
     busy = true;
     status = `Saving ${activePath}`;
+    let conflictMessage = "";
+    let failureMessage = "";
 
     try {
       const result = await saveFile(connectionId, {
@@ -292,12 +387,54 @@
         expectedMetadata: activeMetadata,
         encoding: activeEncoding,
         lineEnding: activeLineEnding,
-        conflictPolicy: "stop",
+        conflictPolicy,
       });
 
       activeMetadata = result.metadata;
       dirty = false;
-      status = `Saved ${formatBytes(result.metadata.size)}`;
+      status = conflictPolicy === "overwrite"
+        ? `Overwrote remote file (${formatBytes(result.metadata.size)})`
+        : `Saved ${formatBytes(result.metadata.size)}`;
+    } catch (error) {
+      if (conflictPolicy === "stop" && isConflictError(error)) {
+        conflictMessage = errorMessage(error);
+      } else {
+        failureMessage = errorMessage(error);
+      }
+    } finally {
+      busy = false;
+    }
+
+    if (conflictMessage) {
+      return resolveSaveConflict(conflictMessage);
+    }
+
+    if (failureMessage) {
+      status = failureMessage;
+      return false;
+    }
+
+    return true;
+  }
+
+  async function reloadActiveFile() {
+    if (!connectionId || !activePath || busy) {
+      return false;
+    }
+
+    const path = activePath;
+    busy = true;
+    status = `Reloading ${path}`;
+
+    try {
+      const result = await openFile(connectionId, path);
+      activePath = result.path;
+      activeMetadata = result.metadata;
+      activeEncoding = result.encoding;
+      activeLineEnding = result.lineEnding;
+      editorText = result.text;
+      dirty = false;
+      status = `Reloaded ${formatBytes(result.metadata.size)}`;
       return true;
     } catch (error) {
       status = errorMessage(error);
@@ -305,6 +442,20 @@
     } finally {
       busy = false;
     }
+  }
+
+  async function resolveSaveConflict(message: string) {
+    const choice = await requestSaveConflictChoice(message);
+    if (choice === "cancel") {
+      status = "Local changes kept";
+      return false;
+    }
+
+    if (choice === "reload") {
+      return reloadActiveFile();
+    }
+
+    return saveActiveFile("overwrite");
   }
 
   async function closeActiveFile() {
@@ -374,6 +525,35 @@
 
     const prompt = dirtyPrompt;
     dirtyPrompt = null;
+    prompt.resolve(choice);
+  }
+
+  function requestSaveConflictChoice(message: string) {
+    if (saveConflictPromptPromise) {
+      return saveConflictPromptPromise;
+    }
+
+    saveConflictPromptPromise = new Promise<SaveConflictChoice>((resolve) => {
+      saveConflictPrompt = {
+        filePath: activePath,
+        message,
+        resolve: (choice) => {
+          saveConflictPromptPromise = null;
+          resolve(choice);
+        },
+      };
+    });
+
+    return saveConflictPromptPromise;
+  }
+
+  function answerSaveConflictPrompt(choice: SaveConflictChoice) {
+    if (!saveConflictPrompt) {
+      return;
+    }
+
+    const prompt = saveConflictPrompt;
+    saveConflictPrompt = null;
     prompt.resolve(choice);
   }
 
@@ -479,6 +659,30 @@
 
     return error instanceof Error ? error.message : String(error);
   }
+
+  function isConflictError(error: unknown) {
+    return Boolean(error && typeof error === "object" && "kind" in error && error.kind === "conflict");
+  }
+
+  function validateEntryName(name: string) {
+    if (!name) {
+      return "Name is required";
+    }
+
+    if (name.trim() !== name) {
+      return "Name cannot start or end with whitespace";
+    }
+
+    if (name === "." || name === "..") {
+      return `${name} is not a valid name`;
+    }
+
+    if (name.includes("/") || name.includes("\0")) {
+      return "Name cannot contain / or NUL characters";
+    }
+
+    return "";
+  }
 </script>
 
 <main class="app-shell">
@@ -533,7 +737,27 @@
           <ArrowUp size={14} />
         </button>
         <Folder size={16} />
-        <span>{currentPath}</span>
+        <span class="pane-path">{currentPath}</span>
+        <div class="pane-actions">
+          <button
+            class="pane-action-button"
+            type="button"
+            title="New file"
+            disabled={!connectionId || busy}
+            onclick={() => openCreateEntryPrompt("file")}
+          >
+            <FilePlus size={14} />
+          </button>
+          <button
+            class="pane-action-button"
+            type="button"
+            title="New directory"
+            disabled={!connectionId || busy}
+            onclick={() => openCreateEntryPrompt("directory")}
+          >
+            <FolderPlus size={14} />
+          </button>
+        </div>
       </div>
       <div class="tree" aria-label="Remote files">
         {#if !connectionId}
@@ -620,6 +844,56 @@
             Save
           </button>
         </div>
+      </div>
+    </section>
+  {/if}
+
+  {#if saveConflictPrompt}
+    <section class="modal-backdrop" aria-label="Save conflict dialog">
+      <div class="dirty-dialog" role="dialog" aria-modal="true" aria-labelledby="conflict-dialog-title">
+        <h2 id="conflict-dialog-title">Remote file changed</h2>
+        <p>
+          <span>{saveConflictPrompt.filePath}</span> changed on the remote host since it was opened.
+        </p>
+        <p class="dialog-detail">{saveConflictPrompt.message}</p>
+        <div class="dialog-actions">
+          <button class="dialog-button" type="button" onclick={() => answerSaveConflictPrompt("cancel")}>
+            Cancel
+          </button>
+          <button class="dialog-button primary" type="button" onclick={() => answerSaveConflictPrompt("reload")}>
+            Reload
+          </button>
+          <button class="dialog-button danger" type="button" onclick={() => answerSaveConflictPrompt("overwrite")}>
+            Overwrite
+          </button>
+        </div>
+      </div>
+    </section>
+  {/if}
+
+  {#if createEntryKind}
+    <section class="modal-backdrop" aria-label="Create entry dialog">
+      <div class="dirty-dialog" role="dialog" aria-modal="true" aria-labelledby="create-dialog-title">
+        <form onsubmit={submitCreateEntry}>
+          <h2 id="create-dialog-title">
+            {createEntryKind === "file" ? "New file" : "New directory"}
+          </h2>
+          <label class="dialog-field">
+            <span>Name</span>
+            <input bind:this={createEntryInput} bind:value={createEntryName} disabled={busy} autocomplete="off" />
+          </label>
+          {#if createEntryError}
+            <p class="dialog-error">{createEntryError}</p>
+          {/if}
+          <div class="dialog-actions">
+            <button class="dialog-button" type="button" disabled={busy} onclick={closeCreateEntryPrompt}>
+              Cancel
+            </button>
+            <button class="dialog-button primary" type="submit" disabled={busy}>
+              Create
+            </button>
+          </div>
+        </form>
       </div>
     </section>
   {/if}

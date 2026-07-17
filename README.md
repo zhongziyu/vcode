@@ -2,6 +2,8 @@
 
 vcode is a lightweight, SSH-first remote file editor.
 
+As an algorithm engineer, I was frequently troubled by VS Code's sluggish performance, bloated extensions, and inaccessible remote servers under poor network conditions. To solve these pain points, I developed this SSH-first remote file editor for VS Code, which covers all essential operations for my daily algorithm development workflow.
+
 The first version is not a VS Code replacement and not a full IDE. Its job is
 smaller and sharper:
 

@@ -21,11 +21,11 @@ Implemented now:
 - lazily loads CodeMirror language support for common file types
 - shows encoding, line ending style, and file size in the status bar
 - warns before discarding unsaved changes when switching files or connections
+- shows a save conflict dialog with reload, overwrite, and cancel choices
 
 Not implemented yet:
 
 - readonly large-file viewer
-- overwrite/reload conflict UI
 - non-UTF-8 encoding decode/encode
 - fsync before rename
 - hash-based small-file conflict detection

@@ -58,8 +58,6 @@ Add workflow features after v0.1 is stable:
 
 - multiple editor tabs
 - dirty state and unsaved close confirmation
-- create file
-- create directory
 - rename
 - delete with confirmation
 - recent connections
@@ -69,6 +67,11 @@ Add workflow features after v0.1 is stable:
 - refresh directory
 - simple app settings
 - optional terminal panel
+
+Already implemented from this group:
+
+- create file
+- create directory
 
 ## v0.3: Efficient Navigation
 

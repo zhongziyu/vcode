@@ -1,6 +1,6 @@
 :root {
-  color: #e6edf3;
-  background: #05070a;
+  color: #cccccc;
+  background: #1e1e1e;
   font-family:
     Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 14px;
@@ -34,7 +34,7 @@ textarea {
   height: auto;
   min-width: 720px;
   overflow: hidden;
-  background: #05070a;
+  background: #1e1e1e;
 }
 
 .topbar {
@@ -42,8 +42,8 @@ textarea {
   align-items: center;
   gap: 10px;
   padding: 0 10px;
-  border-bottom: 1px solid #30363d;
-  background: #0d1117;
+  border-bottom: 1px solid #3c3c3c;
+  background: #2d2d30;
 }
 
 .brand {
@@ -59,22 +59,22 @@ textarea {
   align-items: center;
   gap: 8px;
   min-width: 280px;
-  color: #c9d1d9;
+  color: #cccccc;
 }
 
 .host-picker select {
   width: 210px;
   height: 28px;
-  border: 1px solid #30363d;
+  border: 1px solid #3c3c3c;
   border-radius: 6px;
-  background: #010409;
-  color: #e6edf3;
+  background: #3c3c3c;
+  color: #cccccc;
   color-scheme: dark;
 }
 
 .host-picker select option {
-  background: #010409;
-  color: #e6edf3;
+  background: #3c3c3c;
+  color: #cccccc;
 }
 
 .icon-button,
@@ -86,10 +86,10 @@ textarea {
   align-items: center;
   justify-content: center;
   height: 28px;
-  border: 1px solid #30363d;
+  border: 1px solid #3c3c3c;
   border-radius: 6px;
-  background: #161b22;
-  color: #e6edf3;
+  background: #333333;
+  color: #cccccc;
 }
 
 .icon-button {
@@ -122,7 +122,7 @@ textarea {
 .disconnect-button:hover,
 .save-button:hover,
 .tree-row:hover {
-  background: #21262d;
+  background: #3f3f46;
 }
 
 .icon-button:disabled,
@@ -147,8 +147,8 @@ textarea {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-right: 1px solid #30363d;
-  background: #0d1117;
+  border-right: 1px solid #3c3c3c;
+  background: #252526;
 }
 
 .pane-title {
@@ -158,8 +158,8 @@ textarea {
   min-width: 0;
   height: 34px;
   padding: 0 10px;
-  border-bottom: 1px solid #30363d;
-  color: #8b949e;
+  border-bottom: 1px solid #3c3c3c;
+  color: #969696;
   font-size: 12px;
   font-weight: 650;
   text-transform: uppercase;
@@ -171,6 +171,17 @@ textarea {
   white-space: nowrap;
 }
 
+.pane-path {
+  flex: 1;
+}
+
+.pane-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
 .pane-up-button {
   display: inline-flex;
   flex: 0 0 24px;
@@ -178,17 +189,39 @@ textarea {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border: 1px solid #30363d;
+  border: 1px solid #3c3c3c;
   border-radius: 5px;
-  background: #161b22;
-  color: #e6edf3;
+  background: #333333;
+  color: #cccccc;
 }
 
 .pane-up-button:hover:not(:disabled) {
-  background: #21262d;
+  background: #3f3f46;
 }
 
 .pane-up-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.pane-action-button {
+  display: inline-flex;
+  flex: 0 0 24px;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid #3c3c3c;
+  border-radius: 5px;
+  background: #333333;
+  color: #cccccc;
+}
+
+.pane-action-button:hover:not(:disabled) {
+  background: #3f3f46;
+}
+
+.pane-action-button:disabled {
   cursor: not-allowed;
   opacity: 0.45;
 }
@@ -201,7 +234,7 @@ textarea {
 
 .empty-tree {
   padding: 10px 8px;
-  color: #7d8590;
+  color: #858585;
   font-size: 12px;
 }
 
@@ -214,17 +247,17 @@ textarea {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #c9d1d9;
+  color: #cccccc;
   text-align: left;
 }
 
 .tree-row.file-row {
-  color: #a5d6ff;
+  color: #9cdcfe;
 }
 
 .tree-kind {
   flex: 0 0 14px;
-  color: #7d8590;
+  color: #858585;
 }
 
 .tree-name {
@@ -239,15 +272,15 @@ textarea {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #0d1117;
+  background: #1e1e1e;
 }
 
 .tabs {
   display: flex;
   align-items: center;
   min-width: 0;
-  border-bottom: 1px solid #30363d;
-  background: #090d12;
+  border-bottom: 1px solid #3c3c3c;
+  background: #252526;
 }
 
 .tab {
@@ -257,9 +290,9 @@ textarea {
   max-width: 360px;
   height: 34px;
   padding: 0 8px 0 12px;
-  border-right: 1px solid #30363d;
-  background: #0d1117;
-  color: #e6edf3;
+  border-right: 1px solid #3c3c3c;
+  background: #1e1e1e;
+  color: #cccccc;
 }
 
 .tab-label {
@@ -270,7 +303,7 @@ textarea {
 }
 
 .tab.empty {
-  color: #7d8590;
+  color: #858585;
 }
 
 .tab-close-button {
@@ -283,12 +316,12 @@ textarea {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #8b949e;
+  color: #969696;
 }
 
 .tab-close-button:hover:not(:disabled) {
-  background: #21262d;
-  color: #f0f6fc;
+  background: #3f3f46;
+  color: #ffffff;
 }
 
 .tab-close-button:disabled {
@@ -306,15 +339,15 @@ textarea {
   border: 0;
   outline: none;
   padding: 16px;
-  color: #e6edf3;
-  background: #0d1117;
+  color: #d4d4d4;
+  background: #1e1e1e;
   font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   font-size: 13px;
   line-height: 1.55;
 }
 
 .editor:read-only {
-  color: #7d8590;
+  color: #858585;
 }
 
 .statusbar {
@@ -323,9 +356,9 @@ textarea {
   align-items: center;
   gap: 8px;
   padding: 0 10px;
-  border-top: 1px solid #30363d;
-  background: #090d12;
-  color: #c9d1d9;
+  border-top: 1px solid #3c3c3c;
+  background: #007acc;
+  color: #ffffff;
   font-size: 12px;
 }
 
@@ -343,17 +376,17 @@ textarea {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(1, 4, 9, 0.68);
+  background: rgba(30, 30, 30, 0.68);
 }
 
 .dirty-dialog {
   width: min(440px, calc(100vw - 32px));
   padding: 18px;
-  border: 1px solid #30363d;
+  border: 1px solid #3c3c3c;
   border-radius: 8px;
-  background: #0d1117;
+  background: #252526;
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.42);
-  color: #e6edf3;
+  color: #cccccc;
 }
 
 .dirty-dialog h2 {
@@ -364,14 +397,55 @@ textarea {
 
 .dirty-dialog p {
   margin: 0;
-  color: #c9d1d9;
+  color: #cccccc;
   line-height: 1.5;
 }
 
+.dirty-dialog p + p {
+  margin-top: 8px;
+}
+
+.dialog-detail {
+  color: #969696;
+  font-size: 12px;
+}
+
 .dirty-dialog p span {
-  color: #f0f6fc;
+  color: #ffffff;
   font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   overflow-wrap: anywhere;
+}
+
+.dialog-field {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  color: #cccccc;
+  font-size: 12px;
+}
+
+.dialog-field input {
+  width: 100%;
+  height: 30px;
+  border: 1px solid #3c3c3c;
+  border-radius: 6px;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  outline: none;
+  padding: 0 9px;
+}
+
+.dialog-field input:focus {
+  border-color: #007acc;
+}
+
+.dialog-field input:disabled {
+  opacity: 0.6;
+}
+
+.dialog-error {
+  color: #f48771;
+  font-size: 12px;
 }
 
 .dialog-actions {
@@ -384,14 +458,14 @@ textarea {
 .dialog-button {
   height: 30px;
   padding: 0 12px;
-  border: 1px solid #30363d;
+  border: 1px solid #3c3c3c;
   border-radius: 6px;
-  background: #161b22;
-  color: #e6edf3;
+  background: #333333;
+  color: #cccccc;
 }
 
 .dialog-button:hover {
-  background: #21262d;
+  background: #3f3f46;
 }
 
 .dialog-button.primary {
@@ -402,4 +476,14 @@ textarea {
 
 .dialog-button.primary:hover {
   background: #2ea043;
+}
+
+.dialog-button.danger {
+  border-color: #da3633;
+  background: #da3633;
+  color: #ffffff;
+}
+
+.dialog-button.danger:hover {
+  background: #f85149;
 }

@@ -12,5 +12,15 @@ pub trait RemoteFs {
         path: &RemotePath,
         max_bytes: u64,
     ) -> Result<Vec<u8>, CommandError>;
+    async fn create_file(
+        &self,
+        parent: &RemotePath,
+        name: &str,
+    ) -> Result<RemoteEntry, CommandError>;
+    async fn create_dir(
+        &self,
+        parent: &RemotePath,
+        name: &str,
+    ) -> Result<RemoteEntry, CommandError>;
     async fn save_file_atomic(&self, request: SaveRequest) -> Result<SaveResult, CommandError>;
 }

@@ -31,6 +31,8 @@ pub fn run() {
             app::commands::connect_host,
             app::commands::disconnect_host,
             app::commands::list_dir,
+            app::commands::create_file,
+            app::commands::create_dir,
             app::commands::open_file,
             app::commands::save_file,
         ])

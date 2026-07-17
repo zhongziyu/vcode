@@ -49,6 +49,48 @@ pub async fn list_dir(sftp: &Arc<Sftp>, path: &str) -> Result<Vec<RemoteEntry>, 
     Ok(entries)
 }
 
+pub async fn create_file(
+    sftp: &Arc<Sftp>,
+    parent: &str,
+    name: &str,
+) -> Result<RemoteEntry, CommandError> {
+    validate_child_name(name)?;
+    let path = join_remote_path(parent, name);
+    let file = sftp
+        .options()
+        .write(true)
+        .create_new(true)
+        .open(Path::new(&path))
+        .await?;
+    file.close().await?;
+
+    let mut fs = sftp.fs();
+    let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
+    Ok(RemoteEntry {
+        path,
+        name: name.to_string(),
+        metadata,
+    })
+}
+
+pub async fn create_dir(
+    sftp: &Arc<Sftp>,
+    parent: &str,
+    name: &str,
+) -> Result<RemoteEntry, CommandError> {
+    validate_child_name(name)?;
+    let path = join_remote_path(parent, name);
+    let mut fs = sftp.fs();
+    fs.create_dir(Path::new(&path)).await?;
+    let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
+
+    Ok(RemoteEntry {
+        path,
+        name: name.to_string(),
+        metadata,
+    })
+}
+
 pub async fn open_file(sftp: &Arc<Sftp>, path: &str) -> Result<OpenFileResult, CommandError> {
     let mut fs = sftp.fs();
     let metadata = metadata_to_remote(fs.metadata(Path::new(path)).await?);
@@ -113,9 +155,9 @@ pub async fn save_file(sftp: &Arc<Sftp>, request: SaveRequest) -> Result<SaveRes
     if matches!(request.conflict_policy, ConflictPolicy::Stop)
         && metadata_changed(&current_metadata, &request.expected_metadata)
     {
-        return Err(remote_fs_error(format!(
-            "{path} changed on the remote host; reload before saving"
-        )));
+        return Err(CommandError::Conflict {
+            message: format!("{path} changed on the remote host; reload before saving"),
+        });
     }
 
     let bytes = encode_text(&request.text, &request.encoding, &request.line_ending)?;
@@ -164,6 +206,32 @@ fn join_remote_path(parent: &str, name: &str) -> String {
             .to_string_lossy()
             .to_string()
     }
+}
+
+fn validate_child_name(name: &str) -> Result<(), CommandError> {
+    let trimmed = name.trim();
+
+    if trimmed.is_empty() {
+        return Err(remote_fs_error("name cannot be empty".to_string()));
+    }
+
+    if trimmed != name {
+        return Err(remote_fs_error(
+            "name cannot start or end with whitespace".to_string(),
+        ));
+    }
+
+    if name == "." || name == ".." {
+        return Err(remote_fs_error(format!("{name} is not a valid name")));
+    }
+
+    if name.contains('/') || name.contains('\0') {
+        return Err(remote_fs_error(
+            "name cannot contain / or NUL characters".to_string(),
+        ));
+    }
+
+    Ok(())
 }
 
 pub(crate) fn metadata_to_remote(metadata: MetaData) -> RemoteMetadata {
@@ -308,7 +376,7 @@ fn remote_fs_error(message: String) -> CommandError {
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_line_ending, looks_binary, normalize_to_lf};
+    use super::{detect_line_ending, looks_binary, normalize_to_lf, validate_child_name};
     use crate::remote_fs::types::LineEnding;
 
     #[test]
@@ -329,5 +397,17 @@ mod tests {
     fn detects_nul_binary_sample() {
         assert!(looks_binary(b"abc\0def"));
         assert!(!looks_binary(b"hello\tworld\n"));
+    }
+
+    #[test]
+    fn validates_child_names() {
+        assert!(validate_child_name("main.py").is_ok());
+        assert!(validate_child_name("has space.txt").is_ok());
+        assert!(validate_child_name("").is_err());
+        assert!(validate_child_name(" name").is_err());
+        assert!(validate_child_name("name ").is_err());
+        assert!(validate_child_name(".").is_err());
+        assert!(validate_child_name("..").is_err());
+        assert!(validate_child_name("dir/name").is_err());
     }
 }

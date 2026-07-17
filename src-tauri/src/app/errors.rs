@@ -12,6 +12,8 @@ pub enum CommandError {
     Sftp(String),
     #[error("{message}")]
     RemoteFs { message: String },
+    #[error("{message}")]
+    Conflict { message: String },
     #[error("No active connection for id: {0}")]
     MissingConnection(String),
 }
@@ -31,6 +33,7 @@ impl From<openssh_sftp_client::Error> for CommandError {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorResponse {
+    pub kind: &'static str,
     pub message: String,
 }
 
@@ -40,8 +43,22 @@ impl serde::Serialize for CommandError {
         S: serde::Serializer,
     {
         ErrorResponse {
+            kind: self.kind(),
             message: self.to_string(),
         }
         .serialize(serializer)
+    }
+}
+
+impl CommandError {
+    fn kind(&self) -> &'static str {
+        match self {
+            CommandError::Io(_) => "io",
+            CommandError::Ssh(_) => "ssh",
+            CommandError::Sftp(_) => "sftp",
+            CommandError::RemoteFs { .. } => "remoteFs",
+            CommandError::Conflict { .. } => "conflict",
+            CommandError::MissingConnection(_) => "missingConnection",
+        }
     }
 }
