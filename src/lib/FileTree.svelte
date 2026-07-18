@@ -9,6 +9,10 @@
     | { kind: "entry"; entry: RemoteEntry; x: number; y: number }
     | { kind: "blank"; x: number; y: number };
   type TreeContextTarget = { kind: "entry"; entry: RemoteEntry } | { kind: "blank" };
+  type RefreshTreeDirectoryOptions = {
+    announce?: boolean;
+  };
+  const maxCachedTreeDirectories = 24;
   const parentTreeKey = "__vcode_parent_directory__";
 
   export let connected = false;
@@ -30,6 +34,7 @@
   let expandedTreePaths = new Set<string>();
   let loadingTreePaths = new Set<string>();
   let childEntriesByPath: Record<string, RemoteEntry[]> = {};
+  let loadedTreePathOrder: string[] = [];
   let treeRows: TreeRow[] = [];
   let contextMenu: TreeMenu | null = null;
   let activeContextMenuItems: ContextMenuItem[] = [];
@@ -82,6 +87,7 @@
     expandedTreePaths = new Set<string>();
     loadingTreePaths = new Set<string>();
     childEntriesByPath = {};
+    loadedTreePathOrder = [];
   }
 
   function rebuildVisibleTreeRows() {
@@ -93,6 +99,7 @@
 
     appendTreeRows(entries, 0, rows);
     treeRows = rows;
+    pruneDetachedDirectoryState(rows);
 
     if (selectedTreeKey && !findVisibleRow(selectedTreeKey)) {
       selectedTreeKey = "";
@@ -107,6 +114,58 @@
         appendTreeRows(childEntriesByPath[entry.path] ?? [], depth + 1, rows);
       }
     }
+  }
+
+  function pruneDetachedDirectoryState(rows: TreeRow[]) {
+    const visibleDirectories = new Set(
+      rows
+        .filter((row): row is Extract<TreeRow, { kind: "entry" }> =>
+          row.kind === "entry" && row.entry.metadata.kind === "directory",
+        )
+        .map((row) => row.entry.path),
+    );
+
+    const nextExpandedPaths = intersectPathSet(expandedTreePaths, visibleDirectories);
+    if (nextExpandedPaths.size !== expandedTreePaths.size) {
+      expandedTreePaths = nextExpandedPaths;
+    }
+
+    const nextLoadingPaths = intersectPathSet(loadingTreePaths, visibleDirectories);
+    if (nextLoadingPaths.size !== loadingTreePaths.size) {
+      loadingTreePaths = nextLoadingPaths;
+    }
+
+    const nextChildEntriesByPath: Record<string, RemoteEntry[]> = {};
+    let childCacheChanged = false;
+
+    for (const [path, children] of Object.entries(childEntriesByPath)) {
+      if (visibleDirectories.has(path)) {
+        nextChildEntriesByPath[path] = children;
+      } else {
+        childCacheChanged = true;
+      }
+    }
+
+    if (childCacheChanged) {
+      childEntriesByPath = nextChildEntriesByPath;
+    }
+
+    const nextLoadedTreePathOrder = loadedTreePathOrder.filter((path) => visibleDirectories.has(path));
+    if (nextLoadedTreePathOrder.length !== loadedTreePathOrder.length) {
+      loadedTreePathOrder = nextLoadedTreePathOrder;
+    }
+  }
+
+  function intersectPathSet(source: Set<string>, allowedPaths: Set<string>) {
+    const next = new Set<string>();
+
+    for (const path of source) {
+      if (allowedPaths.has(path)) {
+        next.add(path);
+      }
+    }
+
+    return next;
   }
 
   function selectTreeRow(row: TreeRow, focus = true) {
@@ -417,7 +476,7 @@
     }
 
     setTreePathExpanded(entry.path, true);
-    if (childEntriesByPath[entry.path]) {
+    if (hasLoadedTreeChildren(entry.path)) {
       onStatus(`Expanded ${entry.path}`);
       return;
     }
@@ -446,15 +505,45 @@
   }
 
   async function refreshChangedDirectory(path: string) {
-    if (!connected || path === currentPath || (!isTreePathExpanded(path) && !childEntriesByPath[path])) {
+    if (path === currentPath) {
       return;
+    }
+
+    await refreshTreeDirectory(path);
+  }
+
+  async function refreshTreeDirectory(path: string, options: RefreshTreeDirectoryOptions = {}) {
+    const announce = options.announce ?? false;
+
+    if (!connected || isTreePathLoading(path)) {
+      if (announce) {
+        onStatus(!connected ? "Not connected" : `Still loading ${path}`);
+      }
+      return;
+    }
+
+    if (!hasLoadedTreeChildren(path)) {
+      if (announce) {
+        onStatus(`Load ${path} before refreshing it`);
+      }
+      return;
+    }
+
+    setTreePathLoading(path, true);
+    if (announce) {
+      onStatus(`Refreshing ${path}`);
     }
 
     try {
       const children = await onLoadChildren(path);
       setTreeChildren(path, children);
+      if (announce) {
+        onStatus(`Refreshed ${children.length} entries in ${path}`);
+      }
     } catch (error) {
       onStatus(errorMessage(error));
+    } finally {
+      setTreePathLoading(path, false);
     }
   }
 
@@ -464,6 +553,10 @@
 
   function isTreePathLoading(path: string) {
     return loadingTreePaths.has(path);
+  }
+
+  function hasLoadedTreeChildren(path: string) {
+    return Object.prototype.hasOwnProperty.call(childEntriesByPath, path);
   }
 
   function setTreePathExpanded(path: string, expanded: boolean) {
@@ -497,7 +590,38 @@
       ...childEntriesByPath,
       [path]: children,
     };
+    touchLoadedTreePath(path);
+    enforceLoadedTreePathLimit();
     rebuildVisibleTreeRows();
+  }
+
+  function touchLoadedTreePath(path: string) {
+    loadedTreePathOrder = [...loadedTreePathOrder.filter((loadedPath) => loadedPath !== path), path];
+  }
+
+  function enforceLoadedTreePathLimit() {
+    if (loadedTreePathOrder.length <= maxCachedTreeDirectories) {
+      return;
+    }
+
+    const nextChildEntriesByPath = { ...childEntriesByPath };
+    const nextLoadedTreePathOrder = [...loadedTreePathOrder];
+
+    while (nextLoadedTreePathOrder.length > maxCachedTreeDirectories) {
+      const pathToEvict = nextLoadedTreePathOrder.find(
+        (path) => !isTreePathExpanded(path) && !isTreePathLoading(path),
+      );
+
+      if (!pathToEvict) {
+        break;
+      }
+
+      delete nextChildEntriesByPath[pathToEvict];
+      nextLoadedTreePathOrder.splice(nextLoadedTreePathOrder.indexOf(pathToEvict), 1);
+    }
+
+    childEntriesByPath = nextChildEntriesByPath;
+    loadedTreePathOrder = nextLoadedTreePathOrder;
   }
 
   function openEntryContextMenu(event: MouseEvent, entry: RemoteEntry) {
@@ -661,7 +785,14 @@
     items.push(
       { id: "rename", label: "Rename", separatorBefore: entry.metadata.kind !== "directory" },
       { id: "copyPath", label: "Copy Path" },
-      { id: "refresh", label: "Refresh", separatorBefore: true },
+      {
+        id: "refresh",
+        label: "Refresh",
+        separatorBefore: true,
+        disabled:
+          entry.metadata.kind === "directory" &&
+          (!hasLoadedTreeChildren(entry.path) || isTreePathLoading(entry.path)),
+      },
     );
 
     return items;
@@ -707,8 +838,23 @@
     } else if (id === "copyPath") {
       await copyPath(entry.path);
     } else if (id === "refresh") {
-      await onRefresh();
+      await refreshEntryDirectory(entry);
     }
+  }
+
+  async function refreshEntryDirectory(entry: RemoteEntry) {
+    if (entry.metadata.kind === "directory") {
+      await refreshTreeDirectory(entry.path, { announce: true });
+      return;
+    }
+
+    const parentPath = parentRemotePath(entry.path);
+    if (parentPath === currentPath) {
+      await onRefresh();
+      return;
+    }
+
+    await refreshTreeDirectory(parentPath, { announce: true });
   }
 
   async function copyPath(path: string) {
@@ -731,6 +877,29 @@
       x: Math.min(Math.max(clientX, padding), maxX),
       y: Math.min(Math.max(clientY, padding), maxY),
     };
+  }
+
+  function parentRemotePath(path: string) {
+    if (!path || path === "/") {
+      return "/";
+    }
+
+    if (path === ".") {
+      return ".";
+    }
+
+    const normalized = path.replace(/\/+$/, "");
+    const slashIndex = normalized.lastIndexOf("/");
+
+    if (slashIndex < 0) {
+      return ".";
+    }
+
+    if (slashIndex === 0) {
+      return "/";
+    }
+
+    return normalized.slice(0, slashIndex);
   }
 
   function errorMessage(error: unknown) {
