@@ -23,8 +23,6 @@ It owns:
 - `openEditorFileSession`
 - `openLargeFileSession`
 - `markFileSessionDirty`
-- `createSaveSnapshot`
-- `applySaveSuccess`
 - `updateFileSessionMetadata`
 - `renameFileSessionPath`
 - `clearFileSession`
@@ -96,14 +94,15 @@ requestActiveSave()
 
 Do not bind `saveActiveFile` directly to UI events, because event objects can be passed as the first argument by the UI framework.
 
-The save flow is:
+`src/lib/saveWorkflow.ts` is the pure save outcome layer. App should use it for the save flow:
 
-1. `createSaveSnapshot(fileSession, currentEditorText(), options)`
-2. Send the snapshot to the backend as `SaveRequest`
-3. On success, call `applySaveSuccess(fileSession, snapshot, result.metadata)`
-4. On conflict, show `SaveConflictDialog`
+1. `prepareSaveWorkflow(fileSession, currentEditorText(), options)`
+2. Send `prepared.request` to the backend
+3. On success, call `resolveSaveSuccessWorkflow(fileSession, prepared.snapshot, result)`
+4. On failure, call `resolveSaveFailureWorkflow(...)`
+5. App maps the workflow outcome to status text or `SaveConflictDialog`
 
-`createSaveSnapshot` captures:
+`prepareSaveWorkflow` captures:
 
 - path
 - current text
@@ -113,11 +112,17 @@ The save flow is:
 - conflict policy
 - editor change version
 
-`applySaveSuccess` returns one of:
+`resolveSaveSuccessWorkflow` returns one of:
 
 - `saved`
+- `overwritten`
 - `localEditsRemain`
 - `staleActiveFile`
+
+`resolveSaveFailureWorkflow` returns one of:
+
+- `conflict`
+- `failed`
 
 This prevents a late save result from clearing newer local edits or changing the wrong active file.
 

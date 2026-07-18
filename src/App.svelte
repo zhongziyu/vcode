@@ -74,10 +74,8 @@
   } from "./lib/largeFileTypes";
   import { formatBytes } from "./lib/format";
   import {
-    applySaveSuccess,
     clearFileSession,
     createFileSession,
-    createSaveSnapshot,
     markFileSessionDirty,
     openEditorFileSession,
     openLargeFileSession,
@@ -86,6 +84,11 @@
     type FileSession,
     type SaveActiveFileOptions,
   } from "./lib/fileSession";
+  import {
+    prepareSaveWorkflow,
+    resolveSaveFailureWorkflow,
+    resolveSaveSuccessWorkflow,
+  } from "./lib/saveWorkflow";
 
   type DirtyPrompt = {
     filePath: string;
@@ -633,51 +636,41 @@
       return false;
     }
 
-    const snapshotResult = createSaveSnapshot(fileSession, currentEditorText(), options);
+    const prepared = prepareSaveWorkflow(fileSession, currentEditorText(), options);
 
-    if (!snapshotResult.ok && snapshotResult.reason === "missingActiveFile") {
+    if (prepared.kind === "missingActiveFile") {
       status = "No file to save";
       return false;
     }
 
-    if (!snapshotResult.ok && snapshotResult.reason === "pathMismatch") {
-      status = `Save canceled; ${snapshotResult.expectedPath} is no longer active`;
+    if (prepared.kind === "pathMismatch") {
+      status = `Save canceled; ${prepared.expectedPath} is no longer active`;
       return false;
     }
 
-    if (!snapshotResult.ok) {
+    if (prepared.kind !== "ready") {
       return false;
     }
-
-    const snapshot = snapshotResult.snapshot;
 
     busy = true;
-    status = `Saving ${snapshot.path}`;
-    let hasConflict = false;
+    status = `Saving ${prepared.snapshot.path}`;
+    let conflictPath = "";
     let conflictDetails: SaveConflictDetails | null = null;
     let failureMessage = "";
 
     try {
-      const result = await saveFile(connectionId, {
-        path: { raw: snapshot.path },
-        text: snapshot.text,
-        expectedMetadata: snapshot.expectedMetadata,
-        encoding: snapshot.encoding,
-        lineEnding: snapshot.lineEnding,
-        conflictPolicy: snapshot.conflictPolicy,
-      });
-
-      const saveOutcome = applySaveSuccess(fileSession, snapshot, result.metadata);
+      const result = await saveFile(connectionId, prepared.request);
+      const saveOutcome = resolveSaveSuccessWorkflow(fileSession, prepared.snapshot, result);
       fileSession = saveOutcome.session;
 
       if (saveOutcome.kind === "staleActiveFile") {
-        status = `Saved ${snapshot.path}; active file changed`;
+        status = `Saved ${saveOutcome.path}; active file changed`;
         return true;
       }
 
-      const savedStatus = snapshot.conflictPolicy === "overwrite"
-        ? `Overwrote remote file (${formatBytes(result.metadata.size)})`
-        : `Saved ${formatBytes(result.metadata.size)}`;
+      const savedStatus = saveOutcome.kind === "overwritten"
+        ? `Overwrote remote file (${formatBytes(saveOutcome.metadata.size)})`
+        : `Saved ${formatBytes(saveOutcome.metadata.size)}`;
 
       if (saveOutcome.kind === "localEditsRemain") {
         status = `${savedStatus}; local edits remain`;
@@ -685,19 +678,26 @@
         status = savedStatus;
       }
     } catch (error) {
-      if (snapshot.conflictPolicy === "stop" && isConflictError(error)) {
-        hasConflict = true;
-        conflictDetails = commandErrorDetails(error);
+      const failure = resolveSaveFailureWorkflow({
+        snapshot: prepared.snapshot,
+        isConflict: isConflictError(error),
+        details: commandErrorDetails(error),
+        message: errorMessage(error),
+      });
+
+      if (failure.kind === "conflict") {
+        conflictPath = failure.path;
+        conflictDetails = failure.details;
       } else {
-        failureMessage = errorMessage(error);
+        failureMessage = failure.message;
       }
     } finally {
       busy = false;
     }
 
-    if (hasConflict) {
+    if (conflictPath) {
       status = "Remote file changed";
-      return resolveSaveConflict(snapshot.path, conflictDetails);
+      return resolveSaveConflict(conflictPath, conflictDetails);
     }
 
     if (failureMessage) {
