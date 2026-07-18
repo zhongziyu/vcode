@@ -40,7 +40,6 @@
     startConnectHost,
     type AppInfo,
     type ConnectAttemptFinished,
-    type ConflictPolicy,
     type FileWindowEncoding,
     type FileWindowResult,
     type LineEnding,
@@ -67,7 +66,6 @@
     sameLargeFileRange,
   } from "./lib/largeFileModel";
   import type {
-    ActiveMode,
     FileOpenMode,
     LargeFileFillDirection,
     LargeFileScrollTarget,
@@ -75,6 +73,19 @@
     StreamBufferChunk,
   } from "./lib/largeFileTypes";
   import { formatBytes } from "./lib/format";
+  import {
+    applySaveSuccess,
+    clearFileSession,
+    createFileSession,
+    createSaveSnapshot,
+    markFileSessionDirty,
+    openEditorFileSession,
+    openLargeFileSession,
+    renameFileSessionPath,
+    updateFileSessionMetadata,
+    type FileSession,
+    type SaveActiveFileOptions,
+  } from "./lib/fileSession";
 
   type DirtyPrompt = {
     filePath: string;
@@ -85,10 +96,6 @@
     filePath: string;
     details: SaveConflictDetails | null;
     resolve: (choice: SaveConflictChoice) => void;
-  };
-  type SaveActiveFileOptions = {
-    conflictPolicy?: ConflictPolicy;
-    expectedPath?: string;
   };
   type LargeFilePrompt = {
     filePath: string;
@@ -101,12 +108,13 @@
   let connectionId = "";
   let currentPath = ".";
   let status = "Idle";
-  let editorText = "";
-  let activePath = "";
-  let activeMetadata: RemoteMetadata | null = null;
-  let activeEncoding: TextEncoding = "utf8";
-  let activeLineEnding: LineEnding = "lf";
-  let activeMode: ActiveMode = "empty";
+  let fileSession: FileSession = createFileSession();
+  let editorText = fileSession.editorText;
+  let activePath = fileSession.path;
+  let activeMetadata = fileSession.metadata;
+  let activeEncoding = fileSession.encoding;
+  let activeLineEnding = fileSession.lineEnding;
+  let activeMode = fileSession.mode;
   let largeViewMode: LargeViewMode = "page";
   let largeFileWindow: FileWindowResult | null = null;
   let largeFilePageIndex = 1;
@@ -129,7 +137,7 @@
   let streamGeneration = 0;
   let streamTimer: ReturnType<typeof window.setTimeout> | null = null;
   let streamEncoding: FileWindowEncoding = "utf8";
-  let dirty = false;
+  let dirty = fileSession.dirty;
   let entries: RemoteEntry[] = [];
   let busy = false;
   let closingWindow = false;
@@ -149,8 +157,16 @@
   let directoryChange: DirectoryChange | null = null;
   let directoryChangeVersion = 0;
   let editorComponent: { getText: () => string } | null = null;
-  let editorDocumentVersion = 0;
-  let editorChangeVersion = 0;
+  let editorDocumentVersion = fileSession.editorDocumentVersion;
+
+  $: editorText = fileSession.editorText;
+  $: activePath = fileSession.path;
+  $: activeMetadata = fileSession.metadata;
+  $: activeEncoding = fileSession.encoding;
+  $: activeLineEnding = fileSession.lineEnding;
+  $: activeMode = fileSession.mode;
+  $: dirty = fileSession.dirty;
+  $: editorDocumentVersion = fileSession.editorDocumentVersion;
 
   onMount(() => {
     const handleKeydown = (event: KeyboardEvent) => {
@@ -590,66 +606,68 @@
   }
 
   async function saveActiveFile(options: SaveActiveFileOptions = {}) {
-    const conflictPolicy = options.conflictPolicy ?? "stop";
-    const expectedPath = options.expectedPath ?? activePath;
-
     if (activeMode !== "editor") {
       status = activeMode === "largeView" ? "Large file view is read-only" : "No file to save";
       return false;
     }
 
-    if (!connectionId || !activePath || !activeMetadata || busy) {
+    if (!connectionId || busy) {
       return false;
     }
 
-    if (expectedPath && activePath !== expectedPath) {
-      status = `Save canceled; ${expectedPath} is no longer active`;
+    const snapshotResult = createSaveSnapshot(fileSession, currentEditorText(), options);
+
+    if (!snapshotResult.ok && snapshotResult.reason === "missingActiveFile") {
+      status = "No file to save";
       return false;
     }
 
-    const path = activePath;
-    const expectedMetadata = activeMetadata;
-    const encoding = activeEncoding;
-    const lineEnding = activeLineEnding;
-    const text = currentEditorText();
-    const saveChangeVersion = editorChangeVersion;
+    if (!snapshotResult.ok && snapshotResult.reason === "pathMismatch") {
+      status = `Save canceled; ${snapshotResult.expectedPath} is no longer active`;
+      return false;
+    }
+
+    if (!snapshotResult.ok) {
+      return false;
+    }
+
+    const snapshot = snapshotResult.snapshot;
 
     busy = true;
-    status = `Saving ${path}`;
+    status = `Saving ${snapshot.path}`;
     let hasConflict = false;
     let conflictDetails: SaveConflictDetails | null = null;
     let failureMessage = "";
 
     try {
       const result = await saveFile(connectionId, {
-        path: { raw: path },
-        text,
-        expectedMetadata,
-        encoding,
-        lineEnding,
-        conflictPolicy,
+        path: { raw: snapshot.path },
+        text: snapshot.text,
+        expectedMetadata: snapshot.expectedMetadata,
+        encoding: snapshot.encoding,
+        lineEnding: snapshot.lineEnding,
+        conflictPolicy: snapshot.conflictPolicy,
       });
 
-      if (activePath !== path || activeMode !== "editor") {
-        status = `Saved ${path}; active file changed`;
+      const saveOutcome = applySaveSuccess(fileSession, snapshot, result.metadata);
+      fileSession = saveOutcome.session;
+
+      if (saveOutcome.kind === "staleActiveFile") {
+        status = `Saved ${snapshot.path}; active file changed`;
         return true;
       }
 
-      activeMetadata = result.metadata;
-      const savedStatus = conflictPolicy === "overwrite"
+      const savedStatus = snapshot.conflictPolicy === "overwrite"
         ? `Overwrote remote file (${formatBytes(result.metadata.size)})`
         : `Saved ${formatBytes(result.metadata.size)}`;
-      if (editorChangeVersion === saveChangeVersion) {
-        editorText = text;
-        editorChangeVersion = 0;
-        dirty = false;
-        status = savedStatus;
-      } else {
-        dirty = true;
+
+      if (saveOutcome.kind === "localEditsRemain") {
         status = `${savedStatus}; local edits remain`;
+      } else {
+        status = savedStatus;
       }
     } catch (error) {
-      if (conflictPolicy === "stop" && isConflictError(error)) {
+      if (snapshot.conflictPolicy === "stop" && isConflictError(error)) {
         hasConflict = true;
         conflictDetails = commandErrorDetails(error);
       } else {
@@ -661,7 +679,7 @@
 
     if (hasConflict) {
       status = "Remote file changed";
-      return resolveSaveConflict(path, conflictDetails);
+      return resolveSaveConflict(snapshot.path, conflictDetails);
     }
 
     if (failureMessage) {
@@ -816,7 +834,7 @@
         }
 
         largeFileWindow = merged;
-        activeMetadata = merged.metadata;
+        fileSession = updateFileSessionMetadata(fileSession, merged.metadata);
         cacheLargeFileWindow(merged);
         requestLargeFileScroll(direction === "before" ? "preserve" : "none");
       }
@@ -942,7 +960,7 @@
     try {
       const metadata = await statPath(connectionId, path);
       streamMetadata = metadata;
-      activeMetadata = metadata;
+      fileSession = updateFileSessionMetadata(fileSession, metadata);
 
       if (metadata.size <= 0) {
         resetStreamBuffer();
@@ -955,7 +973,7 @@
         appendStreamText(result.text, result.endOffset - result.startOffset);
         streamOffset = result.endOffset;
         streamMetadata = result.metadata;
-        activeMetadata = result.metadata;
+        fileSession = updateFileSessionMetadata(fileSession, result.metadata);
         streamEncoding = result.encoding;
       }
 
@@ -1076,7 +1094,7 @@
       }
 
       streamMetadata = metadata;
-      activeMetadata = metadata;
+      fileSession = updateFileSessionMetadata(fileSession, metadata);
 
       if (metadata.size < streamOffset) {
         await resetLargeFileStreamAfterTruncate(path, metadata, generation);
@@ -1101,7 +1119,7 @@
         appendStreamText(result.text, result.endOffset - result.startOffset);
         streamOffset = result.endOffset;
         streamMetadata = result.metadata;
-        activeMetadata = result.metadata;
+        fileSession = updateFileSessionMetadata(fileSession, result.metadata);
         streamEncoding = result.encoding === "utf8Lossy" || streamEncoding === "utf8Lossy"
           ? "utf8Lossy"
           : "utf8";
@@ -1128,7 +1146,7 @@
     resetStreamBuffer();
     streamOffset = 0;
     streamMetadata = metadata;
-    activeMetadata = metadata;
+    fileSession = updateFileSessionMetadata(fileSession, metadata);
     streamEncoding = "utf8";
 
     if (metadata.size > 0) {
@@ -1141,7 +1159,7 @@
       appendStreamText(result.text, result.endOffset - result.startOffset);
       streamOffset = result.endOffset;
       streamMetadata = result.metadata;
-      activeMetadata = result.metadata;
+      fileSession = updateFileSessionMetadata(fileSession, result.metadata);
       streamEncoding = result.encoding;
     }
 
@@ -1240,10 +1258,7 @@
   }
 
   function markDirty() {
-    if (activePath && activeMode === "editor") {
-      editorChangeVersion += 1;
-      dirty = true;
-    }
+    fileSession = markFileSessionDirty(fileSession);
   }
 
   function currentEditorText() {
@@ -1617,21 +1632,13 @@
 
   function clearActiveFile(nextStatus: string) {
     stopLargeFileStream("reset");
-    activePath = "";
-    activeMetadata = null;
-    activeEncoding = "utf8";
-    activeLineEnding = "lf";
-    activeMode = "empty";
+    fileSession = clearFileSession(fileSession);
     largeViewMode = "page";
     largeFileWindow = null;
     largeFilePageIndex = 1;
     largeFileScrollTarget = "none";
     largeFileAutoFillKey = "";
     resetLargeFileCache();
-    editorText = "";
-    editorDocumentVersion += 1;
-    editorChangeVersion = 0;
-    dirty = false;
     if (nextStatus) {
       status = nextStatus;
     }
@@ -1639,21 +1646,13 @@
 
   function applyOpenFileResult(result: OpenFileResult) {
     stopLargeFileStream("reset");
-    activePath = result.path;
-    activeMetadata = result.metadata;
-    activeEncoding = result.encoding;
-    activeLineEnding = result.lineEnding;
-    editorText = result.text;
-    editorDocumentVersion += 1;
-    editorChangeVersion = 0;
-    activeMode = "editor";
+    fileSession = openEditorFileSession(fileSession, result);
     largeViewMode = "page";
     largeFileWindow = null;
     largeFilePageIndex = 1;
     largeFileScrollTarget = "none";
     largeFileAutoFillKey = "";
     resetLargeFileCache();
-    dirty = false;
   }
 
   function applyLargeFileWindowResult(
@@ -1665,17 +1664,10 @@
       resetLargeFileCache(result.metadata);
     }
 
-    activePath = result.path;
-    activeMetadata = result.metadata;
+    fileSession = openLargeFileSession(fileSession, result);
     largeFilePageIndex = clampLargeFilePageIndex(pageIndex, result.metadata);
-    activeEncoding = "utf8";
-    activeLineEnding = "lf";
-    activeMode = "largeView";
     largeViewMode = "page";
     largeFileWindow = result;
-    editorText = "";
-    editorChangeVersion = 0;
-    dirty = false;
   }
 
   function applyRenamedActivePath(oldPath: string, renamed: RemoteEntry) {
@@ -1683,9 +1675,10 @@
       return;
     }
 
-    if (activePath === oldPath) {
-      activePath = renamed.path;
-      activeMetadata = renamed.metadata;
+    const previousPath = activePath;
+    fileSession = renameFileSessionPath(fileSession, oldPath, renamed.path, renamed.metadata);
+
+    if (previousPath === oldPath) {
       if (largeFileWindow) {
         largeFileWindow = {
           ...largeFileWindow,
@@ -1693,12 +1686,10 @@
           metadata: renamed.metadata,
         };
       }
-      dirty = false;
       return;
     }
 
-    if (isRemotePathInside(activePath, oldPath)) {
-      activePath = `${renamed.path}${activePath.slice(oldPath.length)}`;
+    if (isRemotePathInside(previousPath, oldPath)) {
       if (largeFileWindow) {
         largeFileWindow = {
           ...largeFileWindow,
