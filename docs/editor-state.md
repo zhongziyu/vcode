@@ -1,0 +1,156 @@
+# Editor State
+
+This document records the active-file state rules for vcode. The goal is to keep file editing predictable while the UI grows toward multi-tab editing, recovery, save retries, and remote-change notices.
+
+## Source Of Truth
+
+`src/lib/fileSession.ts` is the source of truth for the active file session.
+
+It owns:
+
+- `path`
+- `metadata`
+- `encoding`
+- `lineEnding`
+- `mode`
+- `editorText`
+- `editorDocumentVersion`
+- `editorChangeVersion`
+- `dirty`
+
+`src/App.svelte` may keep derived read variables such as `activePath`, `activeMetadata`, `activeMode`, `dirty`, and `editorDocumentVersion`, but App should not directly assign to those fields. State transitions should go through `fileSession` helpers such as:
+
+- `openEditorFileSession`
+- `openLargeFileSession`
+- `markFileSessionDirty`
+- `createSaveSnapshot`
+- `applySaveSuccess`
+- `updateFileSessionMetadata`
+- `renameFileSessionPath`
+- `clearFileSession`
+
+This makes the editing state machine testable without Tauri, SFTP, or CodeMirror.
+
+## Derived UI State
+
+Do not call no-argument state helper functions from Svelte markup.
+
+Avoid this pattern:
+
+```svelte
+<span>{activeTabLabel()}</span>
+<FileTree canNavigateUp={canNavigateUp()} />
+```
+
+These helpers hide their real dependencies inside function bodies, which can make markup updates fragile after state refactors. Prefer explicit reactive variables:
+
+```ts
+$: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
+$: activeTabText = activePath
+  ? `${remoteBaseName(activePath)}${activeMode === "largeView" ? " (view)" : ""}`
+  : "No file";
+```
+
+Then bind the variables:
+
+```svelte
+<span>{activeTabText}</span>
+<FileTree canNavigateUp={canGoUp} />
+```
+
+Calling pure functions with explicit arguments is fine. For example, formatting `formatBytes(activeMetadata.size)` is acceptable because the reactive dependency is visible in the markup or reactive statement.
+
+`src/lib/appReactivity.test.ts` guards against no-argument state helper calls returning to App markup.
+
+## Editor Text
+
+`editorText` is the last loaded or successfully saved baseline text for the session. It is not updated on every keystroke.
+
+The current live text lives inside CodeMirror. Save operations read it through:
+
+```ts
+currentEditorText()
+```
+
+This keeps normal typing out of App-level state churn while still letting save capture an exact snapshot.
+
+## Dirty Tracking
+
+CodeMirror calls `onChange` when the document changes. App routes that to:
+
+```ts
+fileSession = markFileSessionDirty(fileSession);
+```
+
+`markFileSessionDirty` only affects editor sessions. It increments `editorChangeVersion` and sets `dirty = true`.
+
+`editorChangeVersion` is internal to `fileSession`; App should not make decisions by directly modifying it.
+
+## Save Flow
+
+All save entry points should call a no-argument wrapper such as:
+
+```ts
+requestActiveSave()
+```
+
+Do not bind `saveActiveFile` directly to UI events, because event objects can be passed as the first argument by the UI framework.
+
+The save flow is:
+
+1. `createSaveSnapshot(fileSession, currentEditorText(), options)`
+2. Send the snapshot to the backend as `SaveRequest`
+3. On success, call `applySaveSuccess(fileSession, snapshot, result.metadata)`
+4. On conflict, show `SaveConflictDialog`
+
+`createSaveSnapshot` captures:
+
+- path
+- current text
+- expected metadata
+- encoding
+- line ending
+- conflict policy
+- editor change version
+
+`applySaveSuccess` returns one of:
+
+- `saved`
+- `localEditsRemain`
+- `staleActiveFile`
+
+This prevents a late save result from clearing newer local edits or changing the wrong active file.
+
+## Prompt Safety
+
+Dirty prompts and save-conflict prompts must capture the file path at the time the prompt opens.
+
+Before applying a prompt answer, check that the active path still matches the captured path. If it does not, cancel the action. Old prompts must not close, reload, overwrite, or rename a newer active file.
+
+## Large File View
+
+Large file page and stream modes still use the active file session for path and metadata. When a large-file operation sees newer metadata, update the session through:
+
+```ts
+fileSession = updateFileSessionMetadata(fileSession, metadata);
+```
+
+Do not assign to `activeMetadata` directly.
+
+Opening a large file view should use `openLargeFileSession`. This switches the active mode to `largeView`, clears editor dirty state, and keeps the editor document version unchanged.
+
+## Future Multi-Tab Shape
+
+The current app has one active `FileSession`. Multi-tab editing should build on the same model:
+
+```ts
+activeSessionId: string;
+sessionsById: Record<string, FileSession>;
+```
+
+The same rules should remain:
+
+- tab UI reads derived state from the active session
+- save snapshots are session-scoped
+- prompt answers are path/session scoped
+- stale save results cannot mutate a different active session
