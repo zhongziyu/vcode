@@ -34,8 +34,12 @@ Risk:
 Mitigation:
 
 - stat before open
-- set size thresholds
-- readonly or metadata view for large files
+- warn before opening files larger than 5 MiB
+- default confirmed large log files to readonly paged view that opens with a
+  32 KiB tail read and fills the current 128 KiB page in the background
+- stream growing logs through SFTP polling with a 256 KiB per-poll read limit
+  and a 2 MiB frontend buffer limit
+- keep full editing as an explicit opt-in
 - virtualize file tree and search results
 
 ## Encoding Corruption
@@ -86,4 +90,3 @@ Mitigation:
 - detect unsupported operations
 - classify errors clearly
 - add integration tests against common OpenSSH servers
-

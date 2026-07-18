@@ -14,6 +14,10 @@ pub enum CommandError {
     RemoteFs { message: String },
     #[error("{message}")]
     Conflict { message: String },
+    #[error("{path} looks like a binary file; vcode MVP only opens UTF-8 text")]
+    BinaryFile { path: String },
+    #[error("{path} is not valid UTF-8; vcode MVP will not guess encodings")]
+    UnsupportedEncoding { path: String },
     #[error("No active connection for id: {0}")]
     MissingConnection(String),
 }
@@ -58,6 +62,8 @@ impl CommandError {
             CommandError::Sftp(_) => "sftp",
             CommandError::RemoteFs { .. } => "remoteFs",
             CommandError::Conflict { .. } => "conflict",
+            CommandError::BinaryFile { .. } => "binaryFile",
+            CommandError::UnsupportedEncoding { .. } => "unsupportedEncoding",
             CommandError::MissingConnection(_) => "missingConnection",
         }
     }

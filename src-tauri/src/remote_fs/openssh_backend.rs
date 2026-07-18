@@ -1,19 +1,23 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bytes::BytesMut;
 use futures_util::pin_mut;
 use futures_util::StreamExt;
+use openssh_sftp_client::fs::Fs;
 use openssh_sftp_client::metadata::{MetaData, Permissions};
 use openssh_sftp_client::Sftp;
+use tokio::io::AsyncSeekExt;
 
 use crate::app::errors::CommandError;
 use crate::remote_fs::types::{
-    ConflictPolicy, LineEnding, OpenFileResult, RemoteEntry, RemoteFileKind, RemoteMetadata,
-    SaveRequest, SaveResult, TextEncoding,
+    ConflictPolicy, FileWindowAnchor, FileWindowEncoding, FileWindowRequest, FileWindowResult,
+    LineEnding, OpenFileResult, RemoteEntry, RemoteFileKind, RemoteMetadata, SaveRequest,
+    SaveResult, TextEncoding,
 };
 
-const MAX_TEXT_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const BINARY_SAMPLE_BYTES: usize = 8 * 1024;
+const MAX_FILE_WINDOW_BYTES: u64 = 512 * 1024;
 
 pub async fn list_dir(sftp: &Arc<Sftp>, path: &str) -> Result<Vec<RemoteEntry>, CommandError> {
     let mut fs = sftp.fs();
@@ -30,10 +34,13 @@ pub async fn list_dir(sftp: &Arc<Sftp>, path: &str) -> Result<Vec<RemoteEntry>, 
             continue;
         }
 
+        let entry_path = join_remote_path(path, &name);
+        let metadata = resolve_list_entry_metadata(&mut fs, &entry_path, entry.metadata()).await;
+
         entries.push(RemoteEntry {
-            path: join_remote_path(path, &name),
+            path: entry_path,
             name,
-            metadata: metadata_to_remote(entry.metadata()),
+            metadata,
         });
     }
 
@@ -132,26 +139,12 @@ pub async fn open_file(sftp: &Arc<Sftp>, path: &str) -> Result<OpenFileResult, C
         return Err(remote_fs_error(format!("{path} is not a regular file")));
     }
 
-    if metadata.size > MAX_TEXT_FILE_BYTES {
-        return Err(remote_fs_error(format!(
-            "{path} is too large to open safely: {} bytes, limit is {} bytes",
-            metadata.size, MAX_TEXT_FILE_BYTES
-        )));
-    }
-
     let bytes = fs.read(Path::new(path)).await?.to_vec();
 
-    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
-        return Err(remote_fs_error(format!(
-            "{path} grew while opening and is now larger than {} bytes",
-            MAX_TEXT_FILE_BYTES
-        )));
-    }
-
     if looks_binary(&bytes) {
-        return Err(remote_fs_error(format!(
-            "{path} looks like a binary file; vcode MVP only opens UTF-8 text"
-        )));
+        return Err(CommandError::BinaryFile {
+            path: path.to_string(),
+        });
     }
 
     let (encoding, text_bytes) = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
@@ -160,11 +153,10 @@ pub async fn open_file(sftp: &Arc<Sftp>, path: &str) -> Result<OpenFileResult, C
         (TextEncoding::Utf8, bytes.as_slice())
     };
 
-    let text = String::from_utf8(text_bytes.to_vec()).map_err(|_| {
-        remote_fs_error(format!(
-            "{path} is not valid UTF-8; vcode MVP will not guess encodings"
-        ))
-    })?;
+    let text =
+        String::from_utf8(text_bytes.to_vec()).map_err(|_| CommandError::UnsupportedEncoding {
+            path: path.to_string(),
+        })?;
     let line_ending = detect_line_ending(&text);
 
     Ok(OpenFileResult {
@@ -173,6 +165,65 @@ pub async fn open_file(sftp: &Arc<Sftp>, path: &str) -> Result<OpenFileResult, C
         metadata,
         encoding,
         line_ending,
+    })
+}
+
+pub async fn stat_path(sftp: &Arc<Sftp>, path: &str) -> Result<RemoteMetadata, CommandError> {
+    let mut fs = sftp.fs();
+    let metadata = metadata_to_remote(fs.metadata(Path::new(path)).await?);
+
+    if !matches!(metadata.kind, RemoteFileKind::File) {
+        return Err(remote_fs_error(format!("{path} is not a regular file")));
+    }
+
+    Ok(metadata)
+}
+
+pub async fn read_file_window(
+    sftp: &Arc<Sftp>,
+    request: FileWindowRequest,
+) -> Result<FileWindowResult, CommandError> {
+    let path = request.path.raw;
+    let mut fs = sftp.fs();
+    let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
+
+    if !matches!(metadata.kind, RemoteFileKind::File) {
+        return Err(remote_fs_error(format!("{path} is not a regular file")));
+    }
+
+    let max_bytes = request.max_bytes.clamp(1, MAX_FILE_WINDOW_BYTES);
+    let start_offset = file_window_start_offset(
+        &request.anchor,
+        request.offset.unwrap_or(0),
+        metadata.size,
+        max_bytes,
+    );
+    let bytes_to_read = metadata.size.saturating_sub(start_offset).min(max_bytes);
+    let bytes = read_remote_file_window(sftp, &path, start_offset, bytes_to_read).await?;
+    let end_offset = start_offset.saturating_add(bytes.len() as u64);
+    let has_next = end_offset < metadata.size;
+
+    if looks_binary(&bytes) {
+        return Err(CommandError::BinaryFile { path });
+    }
+
+    let (text, encoding) = match String::from_utf8(bytes) {
+        Ok(text) => (text, FileWindowEncoding::Utf8),
+        Err(error) => (
+            String::from_utf8_lossy(error.as_bytes()).into_owned(),
+            FileWindowEncoding::Utf8Lossy,
+        ),
+    };
+
+    Ok(FileWindowResult {
+        path,
+        text,
+        metadata,
+        start_offset,
+        end_offset,
+        encoding,
+        has_previous: start_offset > 0,
+        has_next,
     })
 }
 
@@ -194,14 +245,6 @@ pub async fn save_file(sftp: &Arc<Sftp>, request: SaveRequest) -> Result<SaveRes
     }
 
     let bytes = encode_text(&request.text, &request.encoding, &request.line_ending)?;
-    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
-        return Err(remote_fs_error(format!(
-            "{path} is too large to save safely: {} bytes, limit is {} bytes",
-            bytes.len(),
-            MAX_TEXT_FILE_BYTES
-        )));
-    }
-
     let temp_path = temporary_path_for(&path)?;
     if let Err(error) = fs.write(temp_path.as_path(), &bytes).await {
         let _ = fs.remove_file(temp_path.as_path()).await;
@@ -228,6 +271,36 @@ pub async fn save_file(sftp: &Arc<Sftp>, request: SaveRequest) -> Result<SaveRes
 
     let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
     Ok(SaveResult { metadata })
+}
+
+fn file_window_start_offset(
+    anchor: &FileWindowAnchor,
+    offset: u64,
+    file_size: u64,
+    max_bytes: u64,
+) -> u64 {
+    match anchor {
+        FileWindowAnchor::Head => 0,
+        FileWindowAnchor::Tail => file_size.saturating_sub(max_bytes),
+        FileWindowAnchor::Offset => offset.min(file_size),
+    }
+}
+
+async fn read_remote_file_window(
+    sftp: &Arc<Sftp>,
+    path: &str,
+    start_offset: u64,
+    bytes_to_read: u64,
+) -> Result<Vec<u8>, CommandError> {
+    let read_len = usize::try_from(bytes_to_read).unwrap_or(usize::MAX);
+    let mut file = sftp.options().read(true).open(Path::new(path)).await?;
+
+    file.seek(std::io::SeekFrom::Start(start_offset)).await?;
+
+    Ok(file
+        .read_all(read_len, BytesMut::with_capacity(read_len))
+        .await?
+        .to_vec())
 }
 
 fn join_remote_path(parent: &str, name: &str) -> String {
@@ -318,6 +391,23 @@ pub(crate) fn metadata_to_remote(metadata: MetaData) -> RemoteMetadata {
         uid: metadata.uid(),
         gid: metadata.gid(),
     }
+}
+
+async fn resolve_list_entry_metadata(
+    fs: &mut Fs,
+    path: &str,
+    metadata: MetaData,
+) -> RemoteMetadata {
+    let listed_metadata = metadata_to_remote(metadata);
+
+    if !matches!(listed_metadata.kind, RemoteFileKind::Symlink) {
+        return listed_metadata;
+    }
+
+    fs.metadata(Path::new(path))
+        .await
+        .map(metadata_to_remote)
+        .unwrap_or(listed_metadata)
 }
 
 fn metadata_changed(current: &RemoteMetadata, expected: &RemoteMetadata) -> bool {
@@ -435,10 +525,10 @@ fn remote_fs_error(message: String) -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::{
-        detect_line_ending, looks_binary, normalize_to_lf, split_remote_child_path,
-        validate_child_name,
+        detect_line_ending, file_window_start_offset, looks_binary, normalize_to_lf,
+        split_remote_child_path, validate_child_name,
     };
-    use crate::remote_fs::types::LineEnding;
+    use crate::remote_fs::types::{FileWindowAnchor, LineEnding};
 
     #[test]
     fn detects_line_endings() {
@@ -458,6 +548,30 @@ mod tests {
     fn detects_nul_binary_sample() {
         assert!(looks_binary(b"abc\0def"));
         assert!(!looks_binary(b"hello\tworld\n"));
+    }
+
+    #[test]
+    fn calculates_file_window_offsets() {
+        assert_eq!(
+            file_window_start_offset(&FileWindowAnchor::Head, 80, 100, 20),
+            0
+        );
+        assert_eq!(
+            file_window_start_offset(&FileWindowAnchor::Tail, 0, 100, 20),
+            80
+        );
+        assert_eq!(
+            file_window_start_offset(&FileWindowAnchor::Tail, 0, 12, 20),
+            0
+        );
+        assert_eq!(
+            file_window_start_offset(&FileWindowAnchor::Offset, 40, 100, 20),
+            40
+        );
+        assert_eq!(
+            file_window_start_offset(&FileWindowAnchor::Offset, 140, 100, 20),
+            100
+        );
     }
 
     #[test]

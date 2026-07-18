@@ -1,5 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 
+export const LARGE_FILE_WARN_BYTES = 5 * 1024 * 1024;
+export const LARGE_FILE_INITIAL_WINDOW_BYTES = 32 * 1024;
+export const LARGE_FILE_INCREMENT_BYTES = 32 * 1024;
+export const LARGE_FILE_WINDOW_BYTES = 128 * 1024;
+export const LARGE_FILE_PREFETCH_PAGES = 3;
+export const STREAM_POLL_MS = 1000;
+export const STREAM_READ_LIMIT_BYTES = 256 * 1024;
+export const STREAM_BUFFER_LIMIT_BYTES = 2 * 1024 * 1024;
+
 export type AppInfo = {
   name: string;
   version: string;
@@ -58,6 +67,28 @@ export type OpenFileResult = {
   metadata: RemoteMetadata;
   encoding: TextEncoding;
   lineEnding: LineEnding;
+};
+
+export type FileWindowAnchor = "head" | "tail" | "offset";
+
+export type FileWindowEncoding = "utf8" | "utf8Lossy";
+
+export type FileWindowRequest = {
+  path: { raw: string };
+  anchor: FileWindowAnchor;
+  offset: number | null;
+  maxBytes: number;
+};
+
+export type FileWindowResult = {
+  path: string;
+  text: string;
+  metadata: RemoteMetadata;
+  startOffset: number;
+  endOffset: number;
+  encoding: FileWindowEncoding;
+  hasPrevious: boolean;
+  hasNext: boolean;
 };
 
 export type SaveRequest = {
@@ -131,6 +162,17 @@ export async function renameEntry(
 
 export async function openFile(connectionId: string, path: string): Promise<OpenFileResult> {
   return invoke<OpenFileResult>("open_file", { connectionId, path });
+}
+
+export async function readFileWindow(
+  connectionId: string,
+  request: FileWindowRequest,
+): Promise<FileWindowResult> {
+  return invoke<FileWindowResult>("read_file_window", { connectionId, request });
+}
+
+export async function statPath(connectionId: string, path: string): Promise<RemoteMetadata> {
+  return invoke<RemoteMetadata>("stat_path", { connectionId, path });
 }
 
 export async function saveFile(connectionId: string, request: SaveRequest): Promise<SaveResult> {

@@ -3,7 +3,10 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::app::errors::CommandError;
 use crate::app::state::AppState;
-use crate::remote_fs::types::{OpenFileResult, RemoteEntry, SaveRequest, SaveResult};
+use crate::remote_fs::types::{
+    FileWindowRequest, FileWindowResult, OpenFileResult, RemoteEntry, RemoteMetadata, SaveRequest,
+    SaveResult,
+};
 use crate::ssh::config::{read_ssh_hosts, SshHost};
 use crate::ssh::session::connect_sftp;
 
@@ -263,6 +266,34 @@ pub async fn open_file(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
 
     crate::remote_fs::openssh_backend::open_file(&sftp, &path).await
+}
+
+#[tauri::command]
+pub async fn read_file_window(
+    connection_id: String,
+    request: FileWindowRequest,
+    state: State<'_, AppState>,
+) -> Result<FileWindowResult, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+
+    crate::remote_fs::openssh_backend::read_file_window(&sftp, request).await
+}
+
+#[tauri::command]
+pub async fn stat_path(
+    connection_id: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<RemoteMetadata, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+
+    crate::remote_fs::openssh_backend::stat_path(&sftp, &path).await
 }
 
 #[tauri::command]

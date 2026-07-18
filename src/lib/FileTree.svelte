@@ -24,6 +24,7 @@
   export let onNavigateUp: () => void | Promise<void> = () => {};
   export let onLoadChildren: (path: string) => Promise<RemoteEntry[]> = async () => [];
   export let onOpenFile: (entry: RemoteEntry) => void | Promise<void> = () => {};
+  export let onOpenWithViewer: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onEnterDirectory: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onRename: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onCreate: (kind: CreateEntryKind, parentPath: string) => void | Promise<void> = () => {};
@@ -780,6 +781,8 @@
         { id: "newFile", label: "New File", separatorBefore: true },
         { id: "newDirectory", label: "New Folder" },
       );
+    } else if (entry.metadata.kind === "file") {
+      items.push({ id: "openViewer", label: "Open with Viewer" });
     }
 
     items.push(
@@ -829,6 +832,9 @@
       } else {
         await openTreeEntry(entry);
       }
+    } else if (id === "openViewer" && entry.metadata.kind === "file") {
+      selectedTreeKey = entry.path;
+      await onOpenWithViewer(entry);
     } else if (id === "newFile" && entry.metadata.kind === "directory") {
       await onCreate("file", entry.path);
     } else if (id === "newDirectory" && entry.metadata.kind === "directory") {

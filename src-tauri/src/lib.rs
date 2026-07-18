@@ -35,6 +35,8 @@ pub fn run() {
             app::commands::create_dir,
             app::commands::rename_entry,
             app::commands::open_file,
+            app::commands::read_file_window,
+            app::commands::stat_path,
             app::commands::save_file,
         ])
         .run(tauri::generate_context!())

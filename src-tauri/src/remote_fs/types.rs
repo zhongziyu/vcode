@@ -67,6 +67,46 @@ pub struct OpenFileResult {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
+pub enum FileWindowAnchor {
+    Head,
+    Tail,
+    Offset,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct FileWindowRequest {
+    pub path: RemotePath,
+    pub anchor: FileWindowAnchor,
+    pub offset: Option<u64>,
+    pub max_bytes: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub enum FileWindowEncoding {
+    Utf8,
+    Utf8Lossy,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileWindowResult {
+    pub path: String,
+    pub text: String,
+    pub metadata: RemoteMetadata,
+    pub start_offset: u64,
+    pub end_offset: u64,
+    pub encoding: FileWindowEncoding,
+    pub has_previous: bool,
+    pub has_next: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
 pub enum ConflictPolicy {
     Stop,
     Overwrite,

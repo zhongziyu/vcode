@@ -13,6 +13,7 @@
 
   export let value = "";
   export let path = "";
+  export let documentVersion = 0;
   export let readOnly = false;
   export let placeholder = "";
   export let onChange: () => void = () => {};
@@ -22,6 +23,7 @@
   let view: EditorView | null = null;
   let applyingExternalValue = false;
   let loadedPath = "";
+  let loadedDocumentVersion = 0;
   let languageRequestId = 0;
 
   const readOnlyCompartment = new Compartment();
@@ -144,6 +146,7 @@
       }),
     });
     loadedPath = path;
+    loadedDocumentVersion = documentVersion;
     configureLanguage(path);
 
     return () => {
@@ -152,8 +155,9 @@
     };
   });
 
-  $: if (view && path !== loadedPath) {
+  $: if (view && (path !== loadedPath || documentVersion !== loadedDocumentVersion)) {
     loadedPath = path;
+    loadedDocumentVersion = documentVersion;
     applyingExternalValue = true;
     view.setState(
       EditorState.create({
@@ -163,18 +167,6 @@
     );
     applyingExternalValue = false;
     configureLanguage(path);
-  }
-
-  $: if (view && value !== view.state.doc.toString()) {
-    applyingExternalValue = true;
-    view.dispatch({
-      changes: {
-        from: 0,
-        to: view.state.doc.length,
-        insert: value,
-      },
-    });
-    applyingExternalValue = false;
   }
 
   $: if (view) {
@@ -228,10 +220,13 @@
           return;
         }
 
-        value = update.state.doc.toString();
         onChange();
       }),
     ];
+  }
+
+  export function getText() {
+    return view?.state.doc.toString() ?? value;
   }
 
   function configureLanguage(nextPath: string) {

@@ -45,7 +45,10 @@ The MVP should pass these manual tests before it is considered usable:
 - expand a remote directory with thousands of files without freezing the UI
 - open and save a small text file 100 times without corruption
 - open a binary file and refuse normal text editing
-- open a large file and switch to readonly or limited mode
+- warn before opening a file larger than 5 MiB
+- open a large text/log file in readonly paged view after confirmation
+- stream a growing log without unbounded frontend memory growth
+- still allow full editing from the large-file prompt when explicitly selected
 - detect when a remote file changed after it was opened
 - avoid damaging the original file if the connection drops during save
 - preserve line endings on save

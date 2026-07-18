@@ -9,7 +9,9 @@ Implemented now:
 
 - opens UTF-8 and UTF-8-with-BOM text files through SFTP
 - rejects likely binary files before decoding
-- rejects files larger than 8 MiB for normal editing
+- warns before opening files larger than 5 MiB
+- defaults larger confirmed files into readonly large-file view
+- reads large-file view pages through bounded SFTP offset reads
 - detects LF, CRLF, CR, and mixed line endings
 - preserves UTF-8 BOM state and original line ending mode on save
 - checks size and mtime before save
@@ -17,38 +19,74 @@ Implemented now:
 - preserves existing permission bits on the temp file where SFTP allows it
 - removes the temp file on write/chmod/rename failure when possible
 - edits files in a CodeMirror 6 editor surface
+- views large files outside CodeMirror with a small tail-first page read that
+  automatically fills the current 128 KiB page in the background
+- streams large logs through SFTP polling with pause/resume, follow mode, and a
+  bounded frontend buffer
 - supports `Ctrl+S`/`Cmd+S` save from the editor or app window
 - lazily loads CodeMirror language support for common file types
 - shows encoding, line ending style, and file size in the status bar
 - warns before discarding unsaved changes when switching files or connections
 - shows a save conflict dialog with reload, overwrite, and cancel choices
 - creates files/directories and renames remote entries from the file tree
+- serializes safety failures as `binaryFile` and `unsupportedEncoding`
 
 Not implemented yet:
 
-- readonly large-file viewer
+- command-channel `tail -F` stream backend
 - non-UTF-8 encoding decode/encode
 - fsync before rename
 - hash-based small-file conflict detection
 
 ## Open Pipeline
 
-Opening a file should follow this flow:
+The current MVP follows this flow:
 
 ```text
-stat target
+read listed metadata in UI
   |
   v
-check size threshold
+warn if file is larger than 5 MiB
   |
   v
-read prefix
+choose view or edit
   |
   v
-binary detection
+view path: read bounded SFTP page window
   |
   v
-read full file if allowed
+binary detection on window bytes
+  |
+  v
+decode page window as UTF-8 or UTF-8 lossy
+  |
+  v
+return FileWindowResult
+
+stream path:
+  |
+  v
+stat path through SFTP
+  |
+  v
+if file grew, read bounded delta window
+  |
+  v
+append to bounded frontend stream buffer
+  |
+  v
+poll again while running
+
+edit path:
+  |
+  v
+backend stat target
+  |
+  v
+read full file after explicit edit confirmation
+  |
+  v
+binary detection on file bytes
   |
   v
 decode text
@@ -62,26 +100,39 @@ return OpenFileResult
 
 ## Size Policy
 
-Suggested defaults:
+Current defaults:
 
 | File size | Behavior |
 |---:|---|
-| 0 - 5 MB | normal editable file |
-| 5 - 20 MB | editable, but disable expensive editor features |
-| 20 - 100 MB | readonly viewer by default |
-| 100 MB+ | metadata view plus head/tail support later |
+| 0 - 5 MiB | normal editable file |
+| 5 MiB+ | prompt, default to readonly large-file view |
 
-The exact thresholds should be configurable later.
+The large-file view uses fixed 128 KiB byte pages. It shows the current page and
+total page count, and supports direct page jumps. Opening a page first reads
+32 KiB from the top, except tail opens with the final 32 KiB of the last page
+for fast first paint. After that first read renders, it fills the current page
+in 32 KiB background chunks up to 128 KiB and opportunistically caches up to
+three 128 KiB pages before and after the current page. The backend clamps each
+window request to at most 512 KiB. Users can still choose full editing
+explicitly, but that path can be slow for very large logs because it reads the
+whole file into CodeMirror.
+
+Stream mode uses SFTP polling instead of a remote shell command. It polls
+metadata once per second, reads at most 256 KiB of new content per poll, and
+keeps at most 2 MiB of decoded text in the frontend stream buffer. If a file
+grows faster than the read limit, stream mode skips older backlog and records
+the skipped byte count instead of freezing the UI. If the remote file shrinks,
+stream mode treats it as truncation/rotation and resets to the current tail.
 
 ## Binary Detection
 
-Before reading the full file:
+Current MVP behavior:
 
-- read the first 8 KiB to 16 KiB
-- run binary detection
+- large-file view reads a bounded window after the 5 MiB confirmation flow
+- run binary detection on the first 8 KiB sample of the file bytes
 - if likely binary, do not open in the text editor
 
-Binary file UI should offer:
+Future binary file UI should offer:
 
 - copy remote path
 - download later
