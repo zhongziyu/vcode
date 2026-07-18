@@ -13,10 +13,11 @@
     RotateCcw,
   } from "lucide-svelte";
   import type { FileWindowResult } from "./api";
+  import type { LargeFileScrollTarget, LargeViewMode } from "./largeFileTypes";
 
   export let result: FileWindowResult | null = null;
   export let busy = false;
-  export let mode: "page" | "stream" = "page";
+  export let mode: LargeViewMode = "page";
   export let pageIndex = 1;
   export let totalPages = 1;
   export let streamText = "";
@@ -40,7 +41,7 @@
   export let onResumeStream: () => void | Promise<void> = () => {};
   export let onSetStreamFollow: (follow: boolean) => void | Promise<void> = () => {};
   export let onBackToPage: () => void | Promise<void> = () => {};
-  export let scrollTarget: "none" | "top" | "bottom" | "preserve" = "none";
+  export let scrollTarget: LargeFileScrollTarget = "none";
   export let scrollRequest = 0;
 
   let content: HTMLPreElement | null = null;
@@ -86,7 +87,7 @@
     return formatBytes(Math.max(0, result.endOffset - result.startOffset));
   }
 
-  function applyRequestedScroll(request: number, target: typeof scrollTarget) {
+  function applyRequestedScroll(request: number, target: LargeFileScrollTarget) {
     appliedScrollRequest = request;
     if (target === "none") {
       return;

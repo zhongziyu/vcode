@@ -20,12 +20,8 @@
   import SaveConflictDialog from "./lib/dialogs/SaveConflictDialog.svelte";
   import type { DirtyChoice, LargeFileChoice, SaveConflictChoice } from "./lib/dialogs/types";
   import {
-    LARGE_FILE_INCREMENT_BYTES,
     LARGE_FILE_INITIAL_WINDOW_BYTES,
-    LARGE_FILE_PREFETCH_PAGES,
     LARGE_FILE_WARN_BYTES,
-    LARGE_FILE_WINDOW_BYTES,
-    STREAM_BUFFER_LIMIT_BYTES,
     STREAM_POLL_MS,
     STREAM_READ_LIMIT_BYTES,
     cancelConnectHost,
@@ -55,6 +51,27 @@
     type TextEncoding,
   } from "./lib/api";
   import type { CreateEntryKind, DirectoryChange } from "./lib/fileTreeTypes";
+  import {
+    adjacentLargeFilePageRanges,
+    clampLargeFilePageIndex,
+    largeFilePageBounds,
+    largeFilePageCacheKey,
+    largeFilePageIndexFromResult,
+    largeFileRangeKey,
+    largeFileSnapshotKey,
+    largeFileTotalPages,
+    mergeLargeFileWindows,
+    nextLargeFileFillBytes,
+    sameLargeFileRange,
+    trimStreamBuffer as trimLargeFileStreamBuffer,
+  } from "./lib/largeFileModel";
+  import type {
+    ActiveMode,
+    FileOpenMode,
+    LargeFileFillDirection,
+    LargeFileScrollTarget,
+    LargeViewMode,
+  } from "./lib/largeFileTypes";
 
   type DirtyPrompt = {
     filePath: string;
@@ -71,10 +88,6 @@
     size: number;
     resolve: (choice: LargeFileChoice) => void;
   };
-  type ActiveMode = "empty" | "editor" | "largeView";
-  type FileOpenMode = "editor" | "largeView" | "cancel";
-  type LargeViewMode = "page" | "stream";
-  type LargeFileScrollTarget = "none" | "top" | "bottom" | "preserve";
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
   let selectedHost = "";
@@ -109,7 +122,6 @@
   let streamGeneration = 0;
   let streamTimer: ReturnType<typeof window.setTimeout> | null = null;
   let streamEncoding: FileWindowEncoding = "utf8";
-  const streamTextEncoder = new TextEncoder();
   let dirty = false;
   let entries: RemoteEntry[] = [];
   let busy = false;
@@ -727,14 +739,14 @@
     path: string,
     snapshot: string,
     generation: number,
-    direction: "before" | "after",
+    direction: LargeFileFillDirection,
     pageIndex: number,
   ) {
     if (!connectionId) {
       return;
     }
 
-    const fillKey = largeFilePageCacheKey(path, pageIndex);
+    const fillKey = largeFilePageCacheKey(snapshot, path, pageIndex);
     if (largeFileAutoFillKey && largeFileAutoFillKey !== fillKey) {
       return;
     }
@@ -749,8 +761,7 @@
         largeFileCacheSnapshot === snapshot &&
         largeFileWindow &&
         largeFileWindow.path === path &&
-        largeFilePageIndex === pageIndex &&
-        largeFileWindowByteLength(largeFileWindow) < LARGE_FILE_WINDOW_BYTES
+        largeFilePageIndex === pageIndex
       ) {
         const current = largeFileWindow;
         const bytesToRead = nextLargeFileFillBytes(current, direction, pageIndex);
@@ -1153,23 +1164,14 @@
   }
 
   function trimStreamBuffer() {
-    if (streamBufferBytes <= STREAM_BUFFER_LIMIT_BYTES || streamText.length === 0) {
-      return;
-    }
-
-    const excessBytes = streamBufferBytes - STREAM_BUFFER_LIMIT_BYTES;
-    const estimatedChars = Math.ceil(excessBytes * streamText.length / streamBufferBytes);
-    let removeChars = Math.min(streamText.length, Math.max(1, estimatedChars));
-    const newlineIndex = streamText.indexOf("\n", removeChars);
-    if (newlineIndex >= 0) {
-      removeChars = newlineIndex + 1;
-    }
-
-    const removed = streamText.slice(0, removeChars);
-    const removedBytes = streamTextEncoder.encode(removed).byteLength;
-    streamText = streamText.slice(removeChars);
-    streamBufferBytes = Math.max(0, streamBufferBytes - removedBytes);
-    streamDroppedBytes += removedBytes;
+    const nextBuffer = trimLargeFileStreamBuffer({
+      text: streamText,
+      bufferBytes: streamBufferBytes,
+      droppedBytes: streamDroppedBytes,
+    });
+    streamText = nextBuffer.text;
+    streamBufferBytes = nextBuffer.bufferBytes;
+    streamDroppedBytes = nextBuffer.droppedBytes;
   }
 
   async function resolveSaveConflict(message: string) {
@@ -1216,62 +1218,6 @@
     }
   }
 
-  function largeFileTotalPages(metadata: RemoteMetadata | null) {
-    if (!metadata) {
-      return 1;
-    }
-
-    return Math.max(1, Math.ceil(metadata.size / LARGE_FILE_WINDOW_BYTES));
-  }
-
-  function clampLargeFilePageIndex(pageIndex: number, metadata: RemoteMetadata) {
-    const totalPages = largeFileTotalPages(metadata);
-    if (!Number.isFinite(pageIndex)) {
-      return 1;
-    }
-
-    return Math.min(totalPages, Math.max(1, Math.trunc(pageIndex)));
-  }
-
-  function largeFilePageBounds(pageIndex: number, fileSize: number) {
-    const startOffset = Math.max(0, (pageIndex - 1) * LARGE_FILE_WINDOW_BYTES);
-    const endOffset = Math.min(fileSize, startOffset + LARGE_FILE_WINDOW_BYTES);
-    return { startOffset, endOffset };
-  }
-
-  function largeFilePageIndexFromResult(result: FileWindowResult) {
-    const pageIndex = result.endOffset > 0
-      ? Math.ceil(result.endOffset / LARGE_FILE_WINDOW_BYTES)
-      : 1;
-    return clampLargeFilePageIndex(pageIndex, result.metadata);
-  }
-
-  function largeFileWindowByteLength(result: FileWindowResult | null) {
-    if (!result) {
-      return 0;
-    }
-
-    return Math.max(0, result.endOffset - result.startOffset);
-  }
-
-  function nextLargeFileFillBytes(
-    result: FileWindowResult,
-    direction: "before" | "after",
-    pageIndex = largeFilePageIndex,
-  ) {
-    const remainingPageBytes = LARGE_FILE_WINDOW_BYTES - largeFileWindowByteLength(result);
-    if (remainingPageBytes <= 0) {
-      return 0;
-    }
-
-    const bounds = largeFilePageBounds(pageIndex, result.metadata.size);
-    const remainingFileBytes = direction === "before"
-      ? result.startOffset - bounds.startOffset
-      : bounds.endOffset - result.endOffset;
-
-    return Math.min(LARGE_FILE_INCREMENT_BYTES, remainingPageBytes, remainingFileBytes);
-  }
-
   async function readLargeFileRange(path: string, startOffset: number, endOffset: number) {
     const maxBytes = Math.max(0, endOffset - startOffset);
     if (!connectionId || maxBytes <= 0) {
@@ -1300,7 +1246,9 @@
   }
 
   function cachedLargeFileWindow(path: string, startOffset: number, endOffset: number) {
-    const cached = largeFileWindowCache.get(largeFileRangeKey(path, startOffset, endOffset));
+    const cached = largeFileWindowCache.get(
+      largeFileRangeKey(largeFileCacheSnapshot, path, startOffset, endOffset),
+    );
     if (!cached || largeFileSnapshotKey(cached.metadata) !== largeFileCacheSnapshot) {
       return null;
     }
@@ -1319,7 +1267,7 @@
     }
 
     largeFileWindowCache.set(
-      largeFileRangeKey(result.path, result.startOffset, result.endOffset),
+      largeFileRangeKey(snapshot, result.path, result.startOffset, result.endOffset),
       result,
     );
   }
@@ -1336,73 +1284,9 @@
     largeFileGeneration += 1;
   }
 
-  function largeFileSnapshotKey(metadata: RemoteMetadata) {
-    return `${metadata.size}:${metadata.mtimeMs ?? ""}`;
-  }
-
-  function largeFileRangeKey(path: string, startOffset: number, endOffset: number) {
-    return `${largeFileCacheSnapshot}\0${path}\0${startOffset}\0${endOffset}`;
-  }
-
-  function largeFilePageCacheKey(path: string, pageIndex: number) {
-    return `${largeFileCacheSnapshot}\0${path}\0page\0${pageIndex}`;
-  }
-
-  function sameLargeFileRange(left: FileWindowResult, right: FileWindowResult) {
-    return (
-      left.path === right.path &&
-      left.startOffset === right.startOffset &&
-      left.endOffset === right.endOffset &&
-      largeFileSnapshotKey(left.metadata) === largeFileSnapshotKey(right.metadata)
-    );
-  }
-
-  function mergeLargeFileWindows(
-    chunk: FileWindowResult,
-    current: FileWindowResult,
-    direction: "before" | "after",
-  ): FileWindowResult | null {
-    if (
-      chunk.path !== current.path ||
-      largeFileSnapshotKey(chunk.metadata) !== largeFileSnapshotKey(current.metadata)
-    ) {
-      return null;
-    }
-
-    if (direction === "before") {
-      if (chunk.endOffset !== current.startOffset) {
-        return null;
-      }
-
-      return {
-        ...current,
-        text: `${chunk.text}${current.text}`,
-        startOffset: chunk.startOffset,
-        encoding: chunk.encoding === "utf8Lossy" || current.encoding === "utf8Lossy"
-          ? "utf8Lossy"
-          : "utf8",
-        hasPrevious: chunk.hasPrevious,
-      };
-    }
-
-    if (chunk.startOffset !== current.endOffset) {
-      return null;
-    }
-
-    return {
-      ...current,
-      text: `${current.text}${chunk.text}`,
-      endOffset: chunk.endOffset,
-      encoding: chunk.encoding === "utf8Lossy" || current.encoding === "utf8Lossy"
-        ? "utf8Lossy"
-        : "utf8",
-      hasNext: chunk.hasNext,
-    };
-  }
-
   function scheduleLargeFileAutoFill(
     result: FileWindowResult,
-    direction: "before" | "after",
+    direction: LargeFileFillDirection,
     pageIndex = largeFilePageIndex,
   ) {
     if (nextLargeFileFillBytes(result, direction, pageIndex) <= 0) {
@@ -1470,25 +1354,6 @@
     }
   }
 
-  function adjacentLargeFilePageRanges(pageIndex: number, fileSize: number) {
-    const ranges: Array<{ startOffset: number; endOffset: number }> = [];
-    const totalPages = Math.max(1, Math.ceil(fileSize / LARGE_FILE_WINDOW_BYTES));
-
-    for (let page = 1; page <= LARGE_FILE_PREFETCH_PAGES; page += 1) {
-      const beforePage = pageIndex - page;
-      if (beforePage >= 1) {
-        ranges.push(largeFilePageBounds(beforePage, fileSize));
-      }
-
-      const afterPage = pageIndex + page;
-      if (afterPage <= totalPages) {
-        ranges.push(largeFilePageBounds(afterPage, fileSize));
-      }
-    }
-
-    return ranges;
-  }
-
   async function prefetchLargeFileRange(
     path: string,
     startOffset: number,
@@ -1496,7 +1361,7 @@
     snapshot: string,
     generation: number,
   ) {
-    const key = largeFileRangeKey(path, startOffset, endOffset);
+    const key = largeFileRangeKey(snapshot, path, startOffset, endOffset);
     if (
       largeFileWindowCache.has(key) ||
       largeFilePrefetchKeys.has(key) ||
