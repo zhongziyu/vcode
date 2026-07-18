@@ -4,7 +4,6 @@
   import type { SaveConflictChoice } from "./types";
 
   export let filePath = "";
-  export let message = "";
   export let details: SaveConflictDetails | null = null;
   export let onAnswer: (choice: SaveConflictChoice) => void = () => {};
 
@@ -21,9 +20,9 @@
   <div class="dirty-dialog" role="dialog" aria-modal="true" aria-labelledby="conflict-dialog-title">
     <h2 id="conflict-dialog-title">Remote file changed</h2>
     <p>
-      <span>{filePath}</span> changed on the remote host since it was opened.
+      <span>{filePath}</span>
     </p>
-    <p class="dialog-detail">{message}</p>
+    <p class="dialog-detail">The remote copy differs from the version you opened.</p>
     {#if details}
       <div class="conflict-metadata" aria-label="Save conflict metadata">
         <div class="conflict-metadata-row">

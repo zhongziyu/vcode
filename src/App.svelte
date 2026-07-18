@@ -83,7 +83,6 @@
   };
   type SaveConflictPrompt = {
     filePath: string;
-    message: string;
     details: SaveConflictDetails | null;
     resolve: (choice: SaveConflictChoice) => void;
   };
@@ -617,7 +616,7 @@
 
     busy = true;
     status = `Saving ${path}`;
-    let conflictMessage = "";
+    let hasConflict = false;
     let conflictDetails: SaveConflictDetails | null = null;
     let failureMessage = "";
 
@@ -651,7 +650,7 @@
       }
     } catch (error) {
       if (conflictPolicy === "stop" && isConflictError(error)) {
-        conflictMessage = errorMessage(error);
+        hasConflict = true;
         conflictDetails = commandErrorDetails(error);
       } else {
         failureMessage = errorMessage(error);
@@ -660,8 +659,9 @@
       busy = false;
     }
 
-    if (conflictMessage) {
-      return resolveSaveConflict(path, conflictMessage, conflictDetails);
+    if (hasConflict) {
+      status = "Remote file changed";
+      return resolveSaveConflict(path, conflictDetails);
     }
 
     if (failureMessage) {
@@ -1206,10 +1206,9 @@
 
   async function resolveSaveConflict(
     filePath: string,
-    message: string,
     details: SaveConflictDetails | null,
   ) {
-    const choice = await requestSaveConflictChoice(filePath, message, details);
+    const choice = await requestSaveConflictChoice(filePath, details);
     if (choice === "cancel") {
       status = "Local changes kept";
       return false;
@@ -1530,7 +1529,6 @@
 
   function requestSaveConflictChoice(
     filePath: string,
-    message: string,
     details: SaveConflictDetails | null,
   ) {
     if (saveConflictPromptPromise) {
@@ -1540,7 +1538,6 @@
     saveConflictPromptPromise = new Promise<SaveConflictChoice>((resolve) => {
       saveConflictPrompt = {
         filePath,
-        message,
         details,
         resolve: (choice) => {
           saveConflictPromptPromise = null;
@@ -2055,7 +2052,6 @@
   {#if saveConflictPrompt}
     <SaveConflictDialog
       filePath={saveConflictPrompt.filePath}
-      message={saveConflictPrompt.message}
       details={saveConflictPrompt.details}
       onAnswer={answerSaveConflictPrompt}
     />
