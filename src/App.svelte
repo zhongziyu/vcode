@@ -47,6 +47,7 @@
     type OpenFileResult,
     type RemoteEntry,
     type RemoteMetadata,
+    type SaveConflictDetails,
     type SshHost,
     type TextEncoding,
   } from "./lib/api";
@@ -73,6 +74,7 @@
     LargeViewMode,
     StreamBufferChunk,
   } from "./lib/largeFileTypes";
+  import { formatBytes } from "./lib/format";
 
   type DirtyPrompt = {
     filePath: string;
@@ -82,6 +84,7 @@
   type SaveConflictPrompt = {
     filePath: string;
     message: string;
+    details: SaveConflictDetails | null;
     resolve: (choice: SaveConflictChoice) => void;
   };
   type LargeFilePrompt = {
@@ -599,6 +602,7 @@
     busy = true;
     status = `Saving ${activePath}`;
     let conflictMessage = "";
+    let conflictDetails: SaveConflictDetails | null = null;
     let failureMessage = "";
 
     try {
@@ -627,6 +631,7 @@
     } catch (error) {
       if (conflictPolicy === "stop" && isConflictError(error)) {
         conflictMessage = errorMessage(error);
+        conflictDetails = commandErrorDetails(error);
       } else {
         failureMessage = errorMessage(error);
       }
@@ -635,7 +640,7 @@
     }
 
     if (conflictMessage) {
-      return resolveSaveConflict(conflictMessage);
+      return resolveSaveConflict(conflictMessage, conflictDetails);
     }
 
     if (failureMessage) {
@@ -1173,8 +1178,8 @@
     streamDroppedBytes = nextBuffer.droppedBytes;
   }
 
-  async function resolveSaveConflict(message: string) {
-    const choice = await requestSaveConflictChoice(message);
+  async function resolveSaveConflict(message: string, details: SaveConflictDetails | null) {
+    const choice = await requestSaveConflictChoice(message, details);
     if (choice === "cancel") {
       status = "Local changes kept";
       return false;
@@ -1475,7 +1480,7 @@
     prompt.resolve(choice);
   }
 
-  function requestSaveConflictChoice(message: string) {
+  function requestSaveConflictChoice(message: string, details: SaveConflictDetails | null) {
     if (saveConflictPromptPromise) {
       return saveConflictPromptPromise;
     }
@@ -1484,6 +1489,7 @@
       saveConflictPrompt = {
         filePath: activePath,
         message,
+        details,
         resolve: (choice) => {
           saveConflictPromptPromise = null;
           resolve(choice);
@@ -1656,18 +1662,6 @@
     clearActiveFile("");
   }
 
-  function formatBytes(bytes: number) {
-    if (bytes < 1024) {
-      return `${bytes} B`;
-    }
-
-    if (bytes < 1024 * 1024) {
-      return `${(bytes / 1024).toFixed(1)} KiB`;
-    }
-
-    return `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
-  }
-
   function canNavigateUp() {
     return Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
   }
@@ -1792,6 +1786,42 @@
     }
 
     return "";
+  }
+
+  function commandErrorDetails(error: unknown): SaveConflictDetails | null {
+    if (!error || typeof error !== "object" || !("details" in error)) {
+      return null;
+    }
+
+    return isSaveConflictDetails(error.details) ? error.details : null;
+  }
+
+  function isSaveConflictDetails(value: unknown): value is SaveConflictDetails {
+    if (!value || typeof value !== "object") {
+      return false;
+    }
+
+    const details = value as Partial<SaveConflictDetails>;
+    return isRemoteMetadata(details.expectedMetadata) && isRemoteMetadata(details.currentMetadata);
+  }
+
+  function isRemoteMetadata(value: unknown): value is RemoteMetadata {
+    if (!value || typeof value !== "object") {
+      return false;
+    }
+
+    const metadata = value as Partial<RemoteMetadata>;
+    return isRemoteFileKind(metadata.kind)
+      && typeof metadata.size === "number"
+      && Number.isFinite(metadata.size)
+      && (
+        metadata.mtimeMs === null
+        || (typeof metadata.mtimeMs === "number" && Number.isFinite(metadata.mtimeMs))
+      );
+  }
+
+  function isRemoteFileKind(value: unknown): value is RemoteMetadata["kind"] {
+    return value === "file" || value === "directory" || value === "symlink" || value === "other";
   }
 
   function isConflictError(error: unknown) {
@@ -1970,6 +2000,7 @@
     <SaveConflictDialog
       filePath={saveConflictPrompt.filePath}
       message={saveConflictPrompt.message}
+      details={saveConflictPrompt.details}
       onAnswer={answerSaveConflictPrompt}
     />
   {/if}

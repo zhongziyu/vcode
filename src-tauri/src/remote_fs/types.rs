@@ -29,6 +29,13 @@ pub struct RemoteMetadata {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SaveConflictDetails {
+    pub expected_metadata: RemoteMetadata,
+    pub current_metadata: RemoteMetadata,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteEntry {
     pub path: String,
     pub name: String,

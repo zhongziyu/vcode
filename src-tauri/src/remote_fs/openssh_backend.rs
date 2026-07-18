@@ -241,6 +241,10 @@ pub async fn save_file(sftp: &Arc<Sftp>, request: SaveRequest) -> Result<SaveRes
     {
         return Err(CommandError::Conflict {
             message: format!("{path} changed on the remote host; reload before saving"),
+            details: crate::remote_fs::types::SaveConflictDetails {
+                expected_metadata: request.expected_metadata.clone(),
+                current_metadata: current_metadata.clone(),
+            },
         });
     }
 
@@ -525,10 +529,21 @@ fn remote_fs_error(message: String) -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::{
-        detect_line_ending, file_window_start_offset, looks_binary, normalize_to_lf,
-        split_remote_child_path, validate_child_name,
+        detect_line_ending, file_window_start_offset, looks_binary, metadata_changed,
+        normalize_to_lf, split_remote_child_path, validate_child_name,
     };
-    use crate::remote_fs::types::{FileWindowAnchor, LineEnding};
+    use crate::remote_fs::types::{FileWindowAnchor, LineEnding, RemoteFileKind, RemoteMetadata};
+
+    fn test_metadata(size: u64, mtime_ms: Option<i64>) -> RemoteMetadata {
+        RemoteMetadata {
+            kind: RemoteFileKind::File,
+            size,
+            mtime_ms,
+            permissions: None,
+            uid: None,
+            gid: None,
+        }
+    }
 
     #[test]
     fn detects_line_endings() {
@@ -548,6 +563,26 @@ mod tests {
     fn detects_nul_binary_sample() {
         assert!(looks_binary(b"abc\0def"));
         assert!(!looks_binary(b"hello\tworld\n"));
+    }
+
+    #[test]
+    fn detects_metadata_changes_for_save_conflicts() {
+        assert!(!metadata_changed(
+            &test_metadata(10, Some(1000)),
+            &test_metadata(10, Some(1000)),
+        ));
+        assert!(metadata_changed(
+            &test_metadata(11, Some(1000)),
+            &test_metadata(10, Some(1000)),
+        ));
+        assert!(metadata_changed(
+            &test_metadata(10, Some(2000)),
+            &test_metadata(10, Some(1000)),
+        ));
+        assert!(!metadata_changed(
+            &test_metadata(10, Some(2000)),
+            &test_metadata(10, None),
+        ));
     }
 
     #[test]

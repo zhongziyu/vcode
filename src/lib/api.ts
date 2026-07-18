@@ -49,6 +49,17 @@ export type RemoteMetadata = {
   gid: number | null;
 };
 
+export type SaveConflictDetails = {
+  expectedMetadata: RemoteMetadata;
+  currentMetadata: RemoteMetadata;
+};
+
+export type CommandErrorResponse = {
+  kind: string;
+  message: string;
+  details?: unknown;
+};
+
 export type RemoteEntry = {
   path: string;
   name: string;

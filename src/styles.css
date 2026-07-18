@@ -673,6 +673,34 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.conflict-metadata {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+  padding: 8px;
+  border: 1px solid #3c3c3c;
+  border-radius: 6px;
+  background: #1e1e1e;
+  color: #bdbdbd;
+  font-size: 12px;
+}
+
+.conflict-metadata-row {
+  display: grid;
+  grid-template-columns: 64px minmax(78px, max-content) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+
+.conflict-metadata-label {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.conflict-metadata-row span {
+  overflow-wrap: anywhere;
+}
+
 .dialog-field {
   display: grid;
   gap: 6px;

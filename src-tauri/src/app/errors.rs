@@ -1,6 +1,8 @@
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::remote_fs::types::SaveConflictDetails;
+
 #[derive(Debug, Error)]
 #[allow(dead_code)]
 pub enum CommandError {
@@ -13,7 +15,10 @@ pub enum CommandError {
     #[error("{message}")]
     RemoteFs { message: String },
     #[error("{message}")]
-    Conflict { message: String },
+    Conflict {
+        message: String,
+        details: SaveConflictDetails,
+    },
     #[error("{path} looks like a binary file; vcode MVP only opens UTF-8 text")]
     BinaryFile { path: String },
     #[error("{path} is not valid UTF-8; vcode MVP will not guess encodings")]
@@ -39,6 +44,8 @@ impl From<openssh_sftp_client::Error> for CommandError {
 pub struct ErrorResponse {
     pub kind: &'static str,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<SaveConflictDetails>,
 }
 
 impl serde::Serialize for CommandError {
@@ -49,6 +56,7 @@ impl serde::Serialize for CommandError {
         ErrorResponse {
             kind: self.kind(),
             message: self.to_string(),
+            details: self.details(),
         }
         .serialize(serializer)
     }
@@ -65,6 +73,13 @@ impl CommandError {
             CommandError::BinaryFile { .. } => "binaryFile",
             CommandError::UnsupportedEncoding { .. } => "unsupportedEncoding",
             CommandError::MissingConnection(_) => "missingConnection",
+        }
+    }
+
+    fn details(&self) -> Option<SaveConflictDetails> {
+        match self {
+            CommandError::Conflict { details, .. } => Some(details.clone()),
+            _ => None,
         }
     }
 }

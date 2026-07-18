@@ -13,6 +13,7 @@
     RotateCcw,
   } from "lucide-svelte";
   import type { FileWindowResult } from "./api";
+  import { formatBytes } from "./format";
   import type { LargeFileScrollTarget, LargeViewMode, StreamBufferChunk } from "./largeFileTypes";
 
   export let result: FileWindowResult | null = null;
@@ -57,18 +58,6 @@
   $: if (pageIndex !== syncedPageIndex) {
     syncedPageIndex = pageIndex;
     pageDraft = String(pageIndex);
-  }
-
-  function formatBytes(bytes: number) {
-    if (bytes < 1024) {
-      return `${bytes} B`;
-    }
-
-    if (bytes < 1024 * 1024) {
-      return `${(bytes / 1024).toFixed(1)} KiB`;
-    }
-
-    return `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
   }
 
   function visibleRangeLabel() {
