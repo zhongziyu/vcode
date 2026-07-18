@@ -109,6 +109,8 @@
   let currentPath = ".";
   let canGoUp = false;
   let status = "Idle";
+  let activeTabText = "No file";
+  let fileMetaText = "0 entries";
   let fileSession: FileSession = createFileSession();
   let editorText = fileSession.editorText;
   let activePath = fileSession.path;
@@ -169,6 +171,20 @@
   $: dirty = fileSession.dirty;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
+  $: activeTabText = activePath
+    ? `${remoteBaseName(activePath)}${activeMode === "largeView" ? " (view)" : ""}`
+    : "No file";
+  $: {
+    if (!activePath || !activeMetadata) {
+      fileMetaText = `${entries.length} entries`;
+    } else if (activeMode === "largeView" && largeFileWindow) {
+      fileMetaText = largeViewMode === "stream"
+        ? `Stream | ${formatBytes(streamOffset)} | buffer ${formatBytes(streamBufferBytes)}`
+        : `View ${largeFilePageIndex}/${largeFileTotalPages(activeMetadata)} | ${formatBytes(activeMetadata.size)}`;
+    } else {
+      fileMetaText = `${formatEncoding(activeEncoding)} | ${formatLineEnding(activeLineEnding)} | ${formatBytes(activeMetadata.size)}`;
+    }
+  }
 
   onMount(() => {
     const handleKeydown = (event: KeyboardEvent) => {
@@ -1742,15 +1758,6 @@
     return normalized.slice(slashIndex + 1) || normalized;
   }
 
-  function activeTabLabel() {
-    if (!activePath) {
-      return "No file";
-    }
-
-    const suffix = activeMode === "largeView" ? " (view)" : "";
-    return `${remoteBaseName(activePath)}${suffix}`;
-  }
-
   function isRemotePathInside(path: string, possibleParent: string) {
     const parent = possibleParent.endsWith("/") ? possibleParent : `${possibleParent}/`;
     return path.startsWith(parent);
@@ -1779,22 +1786,6 @@
       case "mixed":
         return "Mixed";
     }
-  }
-
-  function fileMetaStatus() {
-    if (!activePath || !activeMetadata) {
-      return `${entries.length} entries`;
-    }
-
-    if (activeMode === "largeView" && largeFileWindow) {
-      if (largeViewMode === "stream") {
-        return `Stream | ${formatBytes(streamOffset)} | buffer ${formatBytes(streamBufferBytes)}`;
-      }
-
-      return `View ${largeFilePageIndex}/${largeFileTotalPages(activeMetadata)} | ${formatBytes(activeMetadata.size)}`;
-    }
-
-    return `${formatEncoding(activeEncoding)} | ${formatLineEnding(activeLineEnding)} | ${formatBytes(activeMetadata.size)}`;
   }
 
   function errorMessage(error: unknown) {
@@ -1952,7 +1943,7 @@
     <section class="editor-pane">
       <div class="tabs">
         <div class="tab" class:empty={!activePath} title={activePath || "No file"}>
-          <span class="tab-label">{activeTabLabel()}</span>
+          <span class="tab-label">{activeTabText}</span>
           {#if activePath}
             <button
               class="tab-close-button"
@@ -2026,7 +2017,7 @@
   <footer class="statusbar">
     <span>{selectedHost || "Disconnected"}</span>
     <span>{activePath ? `${dirty ? "* " : ""}${activePath}` : currentPath || "-"}</span>
-    <span>{fileMetaStatus()}</span>
+    <span>{fileMetaText}</span>
     <span>{status}</span>
   </footer>
 
