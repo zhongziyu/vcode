@@ -252,6 +252,11 @@ textarea {
   color: #9cdcfe;
 }
 
+.tree-item.parent-row {
+  color: #cccccc;
+  font-weight: 650;
+}
+
 .tree-item.selected.file-row {
   color: #ffffff;
 }

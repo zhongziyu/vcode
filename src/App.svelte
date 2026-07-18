@@ -39,7 +39,7 @@
     type SshHost,
     type TextEncoding,
   } from "./lib/api";
-  import type { CreateEntryKind } from "./lib/fileTreeTypes";
+  import type { CreateEntryKind, DirectoryChange } from "./lib/fileTreeTypes";
 
   type DirtyPrompt = {
     filePath: string;
@@ -73,9 +73,12 @@
   let saveConflictPrompt: SaveConflictPrompt | null = null;
   let saveConflictPromptPromise: Promise<SaveConflictChoice> | null = null;
   let createEntryKind: CreateEntryKind | null = null;
+  let createEntryParentPath = "";
   let createEntryError = "";
   let renameEntryTarget: RemoteEntry | null = null;
   let renameEntryError = "";
+  let directoryChange: DirectoryChange | null = null;
+  let directoryChangeVersion = 0;
 
   onMount(() => {
     const handleKeydown = (event: KeyboardEvent) => {
@@ -264,7 +267,7 @@
     await loadDirectory(currentPath);
   }
 
-  async function openCreateEntryPrompt(kind: CreateEntryKind) {
+  async function openCreateEntryPrompt(kind: CreateEntryKind, parentPath = currentPath) {
     if (!connectionId || busy) {
       return;
     }
@@ -274,6 +277,7 @@
     }
 
     createEntryKind = kind;
+    createEntryParentPath = parentPath || currentPath || ".";
     createEntryError = "";
   }
 
@@ -283,6 +287,7 @@
     }
 
     createEntryKind = null;
+    createEntryParentPath = "";
     createEntryError = "";
   }
 
@@ -297,7 +302,7 @@
       return;
     }
 
-    const parent = currentPath || ".";
+    const parent = createEntryParentPath || currentPath || ".";
     const kind = createEntryKind;
     busy = true;
     createEntryError = "";
@@ -306,8 +311,7 @@
     try {
       if (kind === "file") {
         const entry = await createFile(connectionId, parent, name);
-        entries = await listDir(connectionId, parent);
-        currentPath = parent;
+        await refreshDirectoryAfterChange(parent);
         const result = await openFile(connectionId, entry.path);
         activePath = result.path;
         activeMetadata = result.metadata;
@@ -318,12 +322,12 @@
         status = `Created ${entry.name}`;
       } else {
         const entry = await createDir(connectionId, parent, name);
-        entries = await listDir(connectionId, parent);
-        currentPath = parent;
+        await refreshDirectoryAfterChange(parent);
         status = `Created ${entry.name}`;
       }
 
       createEntryKind = null;
+      createEntryParentPath = "";
     } catch (error) {
       createEntryError = errorMessage(error);
       status = createEntryError;
@@ -384,6 +388,7 @@
     try {
       const renamed = await renameEntry(connectionId, oldPath, newName);
       entries = await listDir(connectionId, currentPath);
+      markDirectoryChanged(parentRemotePath(oldPath));
       applyRenamedActivePath(oldPath, renamed);
       renameEntryTarget = null;
       status = `Renamed ${target.name} to ${renamed.name}`;
@@ -413,6 +418,20 @@
 
   function updateStatus(message: string) {
     status = message;
+  }
+
+  async function refreshDirectoryAfterChange(path: string) {
+    if (path === currentPath) {
+      entries = await listDir(connectionId, path);
+      return;
+    }
+
+    markDirectoryChanged(path);
+  }
+
+  function markDirectoryChanged(path: string) {
+    directoryChangeVersion += 1;
+    directoryChange = { path, version: directoryChangeVersion };
   }
 
   async function selectFile(path: string) {
@@ -852,6 +871,7 @@
       connected={Boolean(connectionId)}
       {entries}
       {currentPath}
+      {directoryChange}
       {busy}
       canNavigateUp={canNavigateUp()}
       onNavigateUp={loadParentDirectory}
@@ -929,6 +949,7 @@
   {#if createEntryKind}
     <CreateEntryDialog
       kind={createEntryKind}
+      parentPath={createEntryParentPath}
       error={createEntryError}
       {busy}
       onCancel={closeCreateEntryPrompt}

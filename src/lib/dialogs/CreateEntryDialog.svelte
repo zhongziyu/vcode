@@ -3,6 +3,7 @@
   import type { CreateEntryKind } from "../fileTreeTypes";
 
   export let kind: CreateEntryKind = "file";
+  export let parentPath = "";
   export let error = "";
   export let busy = false;
   export let onCancel: () => void = () => {};
@@ -25,8 +26,11 @@
   <div class="dirty-dialog" role="dialog" aria-modal="true" aria-labelledby="create-dialog-title">
     <form onsubmit={submit}>
       <h2 id="create-dialog-title">
-        {kind === "file" ? "New file" : "New directory"}
+        {kind === "file" ? "New file" : "New folder"}
       </h2>
+      {#if parentPath}
+        <p class="dialog-detail">Create in <span>{parentPath}</span></p>
+      {/if}
       <label class="dialog-field">
         <span>Name</span>
         <input bind:this={input} bind:value={name} disabled={busy} autocomplete="off" />

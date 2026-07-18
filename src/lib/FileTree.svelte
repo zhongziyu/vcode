@@ -1,18 +1,20 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { ArrowUp, Folder } from "lucide-svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import type { RemoteEntry } from "./api";
-  import type { ContextMenuItem, CreateEntryKind, TreeRow } from "./fileTreeTypes";
+  import type { ContextMenuItem, CreateEntryKind, DirectoryChange, TreeRow } from "./fileTreeTypes";
 
   type TreeMenu =
     | { kind: "entry"; entry: RemoteEntry; x: number; y: number }
     | { kind: "blank"; x: number; y: number };
   type TreeContextTarget = { kind: "entry"; entry: RemoteEntry } | { kind: "blank" };
+  const parentTreeKey = "__vcode_parent_directory__";
 
   export let connected = false;
   export let entries: RemoteEntry[] = [];
   export let currentPath = ".";
+  export let directoryChange: DirectoryChange | null = null;
   export let busy = false;
   export let canNavigateUp = false;
   export let onNavigateUp: () => void | Promise<void> = () => {};
@@ -20,11 +22,11 @@
   export let onOpenFile: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onEnterDirectory: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onRename: (entry: RemoteEntry) => void | Promise<void> = () => {};
-  export let onCreate: (kind: CreateEntryKind) => void | Promise<void> = () => {};
+  export let onCreate: (kind: CreateEntryKind, parentPath: string) => void | Promise<void> = () => {};
   export let onRefresh: () => void | Promise<void> = () => {};
   export let onStatus: (message: string) => void = () => {};
 
-  let selectedEntryPath = "";
+  let selectedTreeKey = "";
   let expandedTreePaths = new Set<string>();
   let loadingTreePaths = new Set<string>();
   let childEntriesByPath: Record<string, RemoteEntry[]> = {};
@@ -33,6 +35,8 @@
   let activeContextMenuItems: ContextMenuItem[] = [];
   let previousEntries: RemoteEntry[] | null = null;
   let previousPath = "";
+  let previousCanNavigateUp = false;
+  let previousDirectoryChangeVersion = 0;
   let treeElement: HTMLDivElement | null = null;
 
   onMount(() => {
@@ -54,12 +58,24 @@
     };
   });
 
-  $: if (entries !== previousEntries || currentPath !== previousPath) {
-    previousEntries = entries;
+  $: if (currentPath !== previousPath) {
     previousPath = currentPath;
-    selectedEntryPath = "";
+    previousCanNavigateUp = canNavigateUp;
+    previousEntries = entries;
+    selectedTreeKey = "";
     resetTreeExpansion();
     rebuildVisibleTreeRows();
+  }
+
+  $: if (currentPath === previousPath && (entries !== previousEntries || canNavigateUp !== previousCanNavigateUp)) {
+    previousEntries = entries;
+    previousCanNavigateUp = canNavigateUp;
+    rebuildVisibleTreeRows();
+  }
+
+  $: if (!busy && directoryChange && directoryChange.version !== previousDirectoryChangeVersion) {
+    previousDirectoryChangeVersion = directoryChange.version;
+    void refreshChangedDirectory(directoryChange.path);
   }
 
   function resetTreeExpansion() {
@@ -70,13 +86,22 @@
 
   function rebuildVisibleTreeRows() {
     const rows: TreeRow[] = [];
+
+    if (canNavigateUp) {
+      rows.push({ kind: "parent", depth: 0 });
+    }
+
     appendTreeRows(entries, 0, rows);
     treeRows = rows;
+
+    if (selectedTreeKey && !findVisibleRow(selectedTreeKey)) {
+      selectedTreeKey = "";
+    }
   }
 
   function appendTreeRows(source: RemoteEntry[], depth: number, rows: TreeRow[]) {
     for (const entry of source) {
-      rows.push({ entry, depth });
+      rows.push({ kind: "entry", entry, depth });
 
       if (entry.metadata.kind === "directory" && isTreePathExpanded(entry.path)) {
         appendTreeRows(childEntriesByPath[entry.path] ?? [], depth + 1, rows);
@@ -84,13 +109,34 @@
     }
   }
 
-  function selectTreeEntry(entry: RemoteEntry) {
+  function selectTreeRow(row: TreeRow, focus = true) {
+    if (row.kind === "parent") {
+      selectParentDirectoryRow(focus);
+      return;
+    }
+
+    selectTreeEntry(row.entry, focus);
+  }
+
+  function selectParentDirectoryRow(focus = true) {
     closeContextMenu();
-    selectedEntryPath = entry.path;
+    selectedTreeKey = parentTreeKey;
+    if (focus) {
+      void focusTreeRow(parentTreeKey);
+    }
+    onStatus("Selected parent directory");
+  }
+
+  function selectTreeEntry(entry: RemoteEntry, focus = true) {
+    closeContextMenu();
+    selectedTreeKey = entry.path;
+    if (focus) {
+      void focusTreeRow(entry.path);
+    }
     onStatus(`Selected ${entry.path}`);
   }
 
-  async function handleTreeItemClick(event: MouseEvent, entry: RemoteEntry) {
+  async function handleTreeItemClick(event: MouseEvent, row: TreeRow) {
     if (busy) {
       onStatus("Wait for the current operation");
       return;
@@ -98,40 +144,225 @@
 
     if (event.detail >= 2) {
       event.preventDefault();
-      await openTreeEntry(entry);
+      await openTreeRow(row);
       return;
     }
 
-    selectTreeEntry(entry);
+    selectTreeRow(row);
   }
 
-  async function handleTreeItemKeydown(event: KeyboardEvent, entry: RemoteEntry) {
+  async function handleTreeItemKeydown(event: KeyboardEvent, row: TreeRow) {
+    if (event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+
     if (event.key === "Enter") {
       event.preventDefault();
-      await openTreeEntry(entry);
+      event.stopPropagation();
+      await openTreeRow(row);
       return;
     }
 
     if (event.key === " ") {
       event.preventDefault();
-      selectTreeEntry(entry);
+      event.stopPropagation();
+      selectTreeRow(row);
       return;
     }
 
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      moveTreeSelection(treeRowKey(row), 1);
+      return;
+    }
+
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      moveTreeSelection(treeRowKey(row), -1);
+      return;
+    }
+
+    if (event.key === "Home") {
+      event.preventDefault();
+      event.stopPropagation();
+      moveTreeSelectionToIndex(0);
+      return;
+    }
+
+    if (event.key === "End") {
+      event.preventDefault();
+      event.stopPropagation();
+      moveTreeSelectionToIndex(treeRows.length - 1);
+      return;
+    }
+
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      event.stopPropagation();
+      await moveTreeSelectionLeft(row);
+      return;
+    }
+
+    if (event.key !== "ArrowRight") {
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    await moveTreeSelectionRight(row);
+  }
+
+  async function openTreeRow(row: TreeRow) {
+    if (row.kind === "parent") {
+      await openParentDirectoryRow();
+      return;
+    }
+
+    await openTreeEntry(row.entry);
+  }
+
+  async function openParentDirectoryRow() {
+    if (!connected || busy) {
+      onStatus(busy ? "Wait for the current operation" : "Not connected");
+      return;
+    }
+
+    if (!canNavigateUp) {
+      onStatus("Already at root");
+      return;
+    }
+
+    closeContextMenu();
+    selectedTreeKey = parentTreeKey;
+    await onNavigateUp();
+  }
+
+  function moveTreeSelection(fallbackKey: string, delta: number) {
+    const index = currentTreeRowIndex(fallbackKey);
+    moveTreeSelectionToIndex(index + delta);
+  }
+
+  function moveTreeSelectionToIndex(index: number) {
+    if (treeRows.length === 0) {
+      return;
+    }
+
+    const nextIndex = Math.min(Math.max(index, 0), treeRows.length - 1);
+    const nextRow = treeRows[nextIndex];
+
+    if (!nextRow) {
+      return;
+    }
+
+    selectTreeRow(nextRow);
+  }
+
+  async function moveTreeSelectionRight(row: TreeRow) {
+    if (row.kind === "parent") {
+      return;
+    }
+
+    const entry = row.entry;
     if (entry.metadata.kind !== "directory") {
       return;
     }
 
-    if (event.key === "ArrowRight" && !isTreePathExpanded(entry.path)) {
-      event.preventDefault();
-      selectedEntryPath = entry.path;
+    const index = currentTreeRowIndex(treeRowKey(row));
+
+    if (!isTreePathExpanded(entry.path)) {
+      selectedTreeKey = entry.path;
       await toggleDirectoryExpansion(entry);
-    } else if (event.key === "ArrowLeft" && isTreePathExpanded(entry.path)) {
-      event.preventDefault();
-      selectedEntryPath = entry.path;
-      setTreePathExpanded(entry.path, false);
-      onStatus(`Collapsed ${entry.path}`);
+      await focusTreeRow(entry.path);
+      return;
     }
+
+    const nextRow = treeRows[index + 1];
+    if (nextRow && nextRow.depth > treeRows[index].depth) {
+      selectTreeRow(nextRow);
+    }
+  }
+
+  async function moveTreeSelectionLeft(row: TreeRow) {
+    if (row.kind === "parent") {
+      return;
+    }
+
+    const entry = row.entry;
+    const index = currentTreeRowIndex(treeRowKey(row));
+    const currentRow = treeRows[index];
+
+    if (!currentRow) {
+      return;
+    }
+
+    if (entry.metadata.kind === "directory" && isTreePathExpanded(entry.path)) {
+      selectedTreeKey = entry.path;
+      setTreePathExpanded(entry.path, false);
+      await focusTreeRow(entry.path);
+      onStatus(`Collapsed ${entry.path}`);
+      return;
+    }
+
+    const parentIndex = findParentTreeRowIndex(index);
+    if (parentIndex >= 0) {
+      selectTreeRow(treeRows[parentIndex]);
+    }
+  }
+
+  function currentTreeRowIndex(fallbackKey = "") {
+    const preferredKey = selectedTreeKey || fallbackKey;
+    const index = treeRows.findIndex((row) => treeRowKey(row) === preferredKey);
+    return index >= 0 ? index : 0;
+  }
+
+  function findParentTreeRowIndex(index: number) {
+    const row = treeRows[index];
+    if (!row || row.kind === "parent") {
+      return -1;
+    }
+
+    if (row.depth === 0) {
+      return treeRows.findIndex((candidate) => candidate.kind === "parent");
+    }
+
+    for (let candidateIndex = index - 1; candidateIndex >= 0; candidateIndex -= 1) {
+      if (treeRows[candidateIndex].depth === row.depth - 1) {
+        return candidateIndex;
+      }
+    }
+
+    return -1;
+  }
+
+  function treeItemTabIndex(key: string, index: number) {
+    if (selectedTreeKey) {
+      return selectedTreeKey === key ? 0 : -1;
+    }
+
+    return index === 0 ? 0 : -1;
+  }
+
+  async function focusTreeRow(key: string) {
+    await tick();
+    const element = findTreeItemElement(key);
+    element?.focus({ preventScroll: true });
+    element?.scrollIntoView({ block: "nearest" });
+  }
+
+  function findTreeItemElement(key: string) {
+    if (!treeElement) {
+      return null;
+    }
+
+    return Array.from(treeElement.querySelectorAll<HTMLElement>(".tree-item")).find(
+      (element) => element.dataset.treeKey === key,
+    ) ?? null;
+  }
+
+  function treeRowKey(row: TreeRow) {
+    return row.kind === "parent" ? parentTreeKey : row.entry.path;
   }
 
   async function openTreeEntry(entry: RemoteEntry) {
@@ -141,7 +372,7 @@
     }
 
     closeContextMenu();
-    selectedEntryPath = entry.path;
+    selectedTreeKey = entry.path;
 
     if (entry.metadata.kind === "directory") {
       await onEnterDirectory(entry);
@@ -165,12 +396,17 @@
       return;
     }
 
-    selectedEntryPath = entry.path;
+    selectedTreeKey = entry.path;
     await toggleDirectoryExpansion(entry);
   }
 
   async function toggleDirectoryExpansion(entry: RemoteEntry) {
     if (entry.metadata.kind !== "directory" || isTreePathLoading(entry.path)) {
+      return;
+    }
+
+    if (!connected || busy) {
+      onStatus(busy ? "Wait for the current operation" : "Not connected");
       return;
     }
 
@@ -206,6 +442,19 @@
       onStatus(errorMessage(error));
     } finally {
       setTreePathLoading(path, false);
+    }
+  }
+
+  async function refreshChangedDirectory(path: string) {
+    if (!connected || path === currentPath || (!isTreePathExpanded(path) && !childEntriesByPath[path])) {
+      return;
+    }
+
+    try {
+      const children = await onLoadChildren(path);
+      setTreeChildren(path, children);
+    } catch (error) {
+      onStatus(errorMessage(error));
     }
   }
 
@@ -289,7 +538,7 @@
   }
 
   function showEntryContextMenu(entry: RemoteEntry, clientX: number, clientY: number) {
-    selectedEntryPath = entry.path;
+    selectedTreeKey = entry.path;
     const { x, y } = clampContextMenuPosition(clientX, clientY);
     contextMenu = { kind: "entry", entry, x, y };
     activeContextMenuItems = entryContextMenuItems(entry);
@@ -314,9 +563,9 @@
 
       const treeItem = element.closest<HTMLElement>(".tree-item");
       if (treeItem && treeElement.contains(treeItem)) {
-        const path = treeItem.dataset.treePath;
-        const entry = path ? findVisibleEntry(path) : null;
-        return entry ? { kind: "entry", entry } : null;
+        const key = treeItem.dataset.treeKey;
+        const row = key ? findVisibleRow(key) : null;
+        return row?.kind === "entry" ? { kind: "entry", entry: row.entry } : { kind: "blank" };
       }
 
       const blankZone = element.closest(".tree-blank-zone");
@@ -349,19 +598,19 @@
     }
   }
 
-  function findVisibleEntry(path: string) {
-    return treeRows.find((row) => row.entry.path === path)?.entry ?? null;
+  function findVisibleRow(key: string) {
+    return treeRows.find((row) => treeRowKey(row) === key) ?? null;
   }
 
   function clearTreeSelection(event: MouseEvent) {
     event.stopPropagation();
     closeContextMenu();
 
-    if (!selectedEntryPath) {
+    if (!selectedTreeKey) {
       return;
     }
 
-    selectedEntryPath = "";
+    selectedTreeKey = "";
     onStatus("Selection cleared");
   }
 
@@ -372,7 +621,7 @@
 
     event.preventDefault();
     closeContextMenu();
-    selectedEntryPath = "";
+    selectedTreeKey = "";
     onStatus("Selection cleared");
   }
 
@@ -390,7 +639,7 @@
   }
 
   function entryContextMenuItems(entry: RemoteEntry): ContextMenuItem[] {
-    return [
+    const items: ContextMenuItem[] = [
       {
         id: "open",
         label:
@@ -400,10 +649,22 @@
               : "Expand"
             : "Open",
       },
-      { id: "rename", label: "Rename" },
+    ];
+
+    if (entry.metadata.kind === "directory") {
+      items.push(
+        { id: "newFile", label: "New File", separatorBefore: true },
+        { id: "newDirectory", label: "New Folder" },
+      );
+    }
+
+    items.push(
+      { id: "rename", label: "Rename", separatorBefore: entry.metadata.kind !== "directory" },
       { id: "copyPath", label: "Copy Path" },
       { id: "refresh", label: "Refresh", separatorBefore: true },
-    ];
+    );
+
+    return items;
   }
 
   async function selectContextMenuItem(id: string) {
@@ -416,9 +677,9 @@
 
     if (menu.kind === "blank") {
       if (id === "newFile") {
-        await onCreate("file");
+        await onCreate("file", currentPath);
       } else if (id === "newDirectory") {
-        await onCreate("directory");
+        await onCreate("directory", currentPath);
       } else if (id === "refresh") {
         await onRefresh();
       }
@@ -432,11 +693,15 @@
 
     if (id === "open") {
       if (entry.metadata.kind === "directory") {
-        selectedEntryPath = entry.path;
+        selectedTreeKey = entry.path;
         await toggleDirectoryExpansion(entry);
       } else {
         await openTreeEntry(entry);
       }
+    } else if (id === "newFile" && entry.metadata.kind === "directory") {
+      await onCreate("file", entry.path);
+    } else if (id === "newDirectory" && entry.metadata.kind === "directory") {
+      await onCreate("directory", entry.path);
     } else if (id === "rename") {
       await onRename(entry);
     } else if (id === "copyPath") {
@@ -505,30 +770,37 @@
   >
     {#if !connected}
       <div class="empty-tree">Connect to a host</div>
-    {:else if entries.length === 0}
+    {:else if treeRows.length === 0}
       <div class="empty-tree">No entries</div>
     {:else}
-      {#each treeRows as row (row.entry.path)}
+      {#each treeRows as row, index (treeRowKey(row))}
         <div
           class="tree-item"
-          class:file-row={row.entry.metadata.kind === "file"}
-          class:selected={selectedEntryPath === row.entry.path}
+          class:file-row={row.kind === "entry" && row.entry.metadata.kind === "file"}
+          class:parent-row={row.kind === "parent"}
+          class:selected={selectedTreeKey === treeRowKey(row)}
           style={`--tree-indent: ${row.depth * 16}px`}
-          data-tree-path={row.entry.path}
+          data-tree-key={treeRowKey(row)}
           role="treeitem"
-          tabindex="-1"
+          tabindex={treeItemTabIndex(treeRowKey(row), index)}
           aria-level={row.depth + 1}
-          aria-selected={selectedEntryPath === row.entry.path}
-          aria-expanded={row.entry.metadata.kind === "directory" ? isTreePathExpanded(row.entry.path) : undefined}
-          onclick={(event) => handleTreeItemClick(event, row.entry)}
-          onkeydown={(event) => void handleTreeItemKeydown(event, row.entry)}
-          oncontextmenu={(event) => openEntryContextMenu(event, row.entry)}
+          aria-selected={selectedTreeKey === treeRowKey(row)}
+          aria-expanded={row.kind === "entry" && row.entry.metadata.kind === "directory"
+            ? isTreePathExpanded(row.entry.path)
+            : undefined}
+          onclick={(event) => handleTreeItemClick(event, row)}
+          onkeydown={(event) => void handleTreeItemKeydown(event, row)}
+          oncontextmenu={(event) =>
+            row.kind === "entry" ? openEntryContextMenu(event, row.entry) : openBlankContextMenu(event)}
         >
-          {#if row.entry.metadata.kind === "directory"}
+          {#if row.kind === "parent"}
+            <span class="tree-disclosure-placeholder"></span>
+          {:else if row.entry.metadata.kind === "directory"}
             <button
               class="tree-disclosure"
               class:expanded={isTreePathExpanded(row.entry.path) && !isTreePathLoading(row.entry.path)}
               type="button"
+              tabindex="-1"
               title={isTreePathExpanded(row.entry.path) ? "Collapse" : "Expand"}
               onclick={(event) => toggleTreeDirectory(event, row.entry)}
             >
@@ -538,7 +810,7 @@
             <span class="tree-disclosure-placeholder"></span>
           {/if}
           <span class="tree-row">
-            <span class="tree-name">{row.entry.name}</span>
+            <span class="tree-name">{row.kind === "parent" ? ".." : row.entry.name}</span>
           </span>
         </div>
       {/each}

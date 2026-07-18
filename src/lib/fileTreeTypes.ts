@@ -2,10 +2,21 @@ import type { RemoteEntry } from "./api";
 
 export type CreateEntryKind = "file" | "directory";
 
-export type TreeRow = {
-  entry: RemoteEntry;
-  depth: number;
+export type DirectoryChange = {
+  path: string;
+  version: number;
 };
+
+export type TreeRow =
+  | {
+      kind: "parent";
+      depth: number;
+    }
+  | {
+      kind: "entry";
+      entry: RemoteEntry;
+      depth: number;
+    };
 
 export type ContextMenuItem = {
   id: string;
