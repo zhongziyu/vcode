@@ -6,7 +6,12 @@ import {
   type FileWindowResult,
   type RemoteMetadata,
 } from "./api";
-import type { LargeFileFillDirection, LargeFilePageRange, StreamBufferState } from "./largeFileTypes";
+import type {
+  LargeFileFillDirection,
+  LargeFilePageRange,
+  StreamBufferChunk,
+  StreamBufferState,
+} from "./largeFileTypes";
 
 const streamTextEncoder = new TextEncoder();
 
@@ -154,28 +159,77 @@ export function adjacentLargeFilePageRanges(pageIndex: number, fileSize: number)
   return ranges;
 }
 
+export function appendStreamChunk(
+  state: StreamBufferState,
+  text: string,
+  byteLength: number,
+  limitBytes = STREAM_BUFFER_LIMIT_BYTES,
+): StreamBufferState {
+  const bytes = Math.max(0, byteLength);
+  if (text.length === 0 && bytes === 0) {
+    return state;
+  }
+
+  return trimStreamBuffer(
+    {
+      chunks: [...state.chunks, { text, bytes }],
+      bufferBytes: state.bufferBytes + bytes,
+      droppedBytes: state.droppedBytes,
+    },
+    limitBytes,
+  );
+}
+
 export function trimStreamBuffer(
   state: StreamBufferState,
   limitBytes = STREAM_BUFFER_LIMIT_BYTES,
 ): StreamBufferState {
-  if (state.bufferBytes <= limitBytes || state.text.length === 0) {
+  if (state.bufferBytes <= limitBytes || state.chunks.length === 0) {
     return state;
   }
 
-  const excessBytes = state.bufferBytes - limitBytes;
-  const estimatedChars = Math.ceil(excessBytes * state.text.length / state.bufferBytes);
-  let removeChars = Math.min(state.text.length, Math.max(1, estimatedChars));
-  const newlineIndex = state.text.indexOf("\n", removeChars);
+  let chunks = state.chunks.slice();
+  let bufferBytes = state.bufferBytes;
+  let droppedBytes = state.droppedBytes;
+
+  while (chunks.length > 0 && bufferBytes > limitBytes) {
+    const head = chunks[0];
+    const excessBytes = bufferBytes - limitBytes;
+
+    if (head.bytes <= excessBytes || head.text.length === 0 || head.bytes <= 0) {
+      chunks = chunks.slice(1);
+      bufferBytes = Math.max(0, bufferBytes - Math.max(0, head.bytes));
+      droppedBytes += Math.max(0, head.bytes);
+      continue;
+    }
+
+    const trimmed = trimStreamChunkHead(head, excessBytes);
+    chunks = [{ text: trimmed.text, bytes: trimmed.bytes }, ...chunks.slice(1)];
+    bufferBytes = Math.max(0, bufferBytes - trimmed.removedBytes);
+    droppedBytes += trimmed.removedBytes;
+  }
+
+  return {
+    chunks,
+    bufferBytes,
+    droppedBytes,
+  };
+}
+
+function trimStreamChunkHead(chunk: StreamBufferChunk, bytesToRemove: number) {
+  const estimatedChars = Math.ceil(bytesToRemove * chunk.text.length / chunk.bytes);
+  let removeChars = Math.min(chunk.text.length, Math.max(1, estimatedChars));
+  const newlineIndex = chunk.text.indexOf("\n", removeChars);
   if (newlineIndex >= 0) {
     removeChars = newlineIndex + 1;
   }
 
-  const removed = state.text.slice(0, removeChars);
-  const removedBytes = streamTextEncoder.encode(removed).byteLength;
+  const removed = chunk.text.slice(0, removeChars);
+  const removedBytes = Math.min(chunk.bytes, streamTextEncoder.encode(removed).byteLength);
 
   return {
-    text: state.text.slice(removeChars),
-    bufferBytes: Math.max(0, state.bufferBytes - removedBytes),
-    droppedBytes: state.droppedBytes + removedBytes,
+    text: chunk.text.slice(removeChars),
+    bytes: Math.max(0, chunk.bytes - removedBytes),
+    removedBytes,
   };
 }

@@ -9,6 +9,7 @@ import {
 } from "./api";
 import {
   adjacentLargeFilePageRanges,
+  appendStreamChunk,
   clampLargeFilePageIndex,
   largeFilePageBounds,
   largeFilePageCacheKey,
@@ -255,9 +256,26 @@ describe("largeFileModel", () => {
     expect(pageNumbers(adjacentLargeFilePageRanges(7, LARGE_FILE_WINDOW_BYTES * 7))).toEqual([6, 5, 4]);
   });
 
-  it("trims stream buffers from the front and records dropped bytes", () => {
+  it("appends stream chunks and ignores empty no-op appends", () => {
+    const empty = {
+      chunks: [],
+      bufferBytes: 0,
+      droppedBytes: 0,
+    };
+
+    expect(appendStreamChunk(empty, "", 0, 1024)).toBe(empty);
+
+    const appended = appendStreamChunk(empty, "line1\n", byteLength("line1\n"), 1024);
+    expect(appended).toEqual({
+      chunks: [{ text: "line1\n", bytes: byteLength("line1\n") }],
+      bufferBytes: byteLength("line1\n"),
+      droppedBytes: 0,
+    });
+  });
+
+  it("trims stream chunk buffers from the front and records dropped bytes", () => {
     const underLimit = {
-      text: "line1\nline2",
+      chunks: [{ text: "line1\nline2", bytes: byteLength("line1\nline2") }],
       bufferBytes: byteLength("line1\nline2"),
       droppedBytes: 7,
     };
@@ -267,15 +285,35 @@ describe("largeFileModel", () => {
     const limitBytes = byteLength(text) - 5;
     const trimmed = trimStreamBuffer(
       {
-        text,
+        chunks: [{ text, bytes: byteLength(text) }],
         bufferBytes: byteLength(text),
         droppedBytes: 2,
       },
       limitBytes,
     );
 
-    expect(trimmed.text).toBe("line2\nline3");
+    expect(trimmed.chunks).toEqual([{ text: "line2\nline3", bytes: byteLength("line2\nline3") }]);
     expect(trimmed.bufferBytes).toBeLessThanOrEqual(limitBytes);
     expect(trimmed.droppedBytes).toBe(2 + byteLength("line1\n"));
+  });
+
+  it("prefers dropping whole stream chunks when trimming", () => {
+    const oldText = "old\n";
+    const currentText = "current\n";
+    const trimmed = trimStreamBuffer(
+      {
+        chunks: [
+          { text: oldText, bytes: byteLength(oldText) },
+          { text: currentText, bytes: byteLength(currentText) },
+        ],
+        bufferBytes: byteLength(oldText) + byteLength(currentText),
+        droppedBytes: 10,
+      },
+      byteLength(currentText),
+    );
+
+    expect(trimmed.chunks).toEqual([{ text: currentText, bytes: byteLength(currentText) }]);
+    expect(trimmed.bufferBytes).toBe(byteLength(currentText));
+    expect(trimmed.droppedBytes).toBe(10 + byteLength(oldText));
   });
 });

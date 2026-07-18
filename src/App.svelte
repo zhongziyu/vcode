@@ -53,6 +53,7 @@
   import type { CreateEntryKind, DirectoryChange } from "./lib/fileTreeTypes";
   import {
     adjacentLargeFilePageRanges,
+    appendStreamChunk,
     clampLargeFilePageIndex,
     largeFilePageBounds,
     largeFilePageCacheKey,
@@ -63,7 +64,6 @@
     mergeLargeFileWindows,
     nextLargeFileFillBytes,
     sameLargeFileRange,
-    trimStreamBuffer as trimLargeFileStreamBuffer,
   } from "./lib/largeFileModel";
   import type {
     ActiveMode,
@@ -71,6 +71,7 @@
     LargeFileFillDirection,
     LargeFileScrollTarget,
     LargeViewMode,
+    StreamBufferChunk,
   } from "./lib/largeFileTypes";
 
   type DirtyPrompt = {
@@ -110,7 +111,7 @@
   let largeFileGeneration = 0;
   const largeFileWindowCache = new Map<string, FileWindowResult>();
   const largeFilePrefetchKeys = new Set<string>();
-  let streamText = "";
+  let streamChunks: StreamBufferChunk[] = [];
   let streamMetadata: RemoteMetadata | null = null;
   let streamOffset = 0;
   let streamBufferBytes = 0;
@@ -1151,25 +1152,23 @@
   }
 
   function resetStreamBuffer() {
-    streamText = "";
+    streamChunks = [];
     streamBufferBytes = 0;
     streamDroppedBytes = 0;
     streamSkippedBytes = 0;
   }
 
   function appendStreamText(text: string, byteLength: number) {
-    streamText += text;
-    streamBufferBytes += Math.max(0, byteLength);
-    trimStreamBuffer();
-  }
-
-  function trimStreamBuffer() {
-    const nextBuffer = trimLargeFileStreamBuffer({
-      text: streamText,
-      bufferBytes: streamBufferBytes,
-      droppedBytes: streamDroppedBytes,
-    });
-    streamText = nextBuffer.text;
+    const nextBuffer = appendStreamChunk(
+      {
+        chunks: streamChunks,
+        bufferBytes: streamBufferBytes,
+        droppedBytes: streamDroppedBytes,
+      },
+      text,
+      byteLength,
+    );
+    streamChunks = nextBuffer.chunks;
     streamBufferBytes = nextBuffer.bufferBytes;
     streamDroppedBytes = nextBuffer.droppedBytes;
   }
@@ -1913,7 +1912,7 @@
           mode={largeViewMode}
           pageIndex={largeFilePageIndex}
           totalPages={largeFileTotalPages(largeFileWindow?.metadata ?? activeMetadata)}
-          {streamText}
+          {streamChunks}
           {streamRunning}
           {streamFollow}
           {streamPolling}

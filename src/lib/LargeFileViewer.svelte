@@ -13,14 +13,14 @@
     RotateCcw,
   } from "lucide-svelte";
   import type { FileWindowResult } from "./api";
-  import type { LargeFileScrollTarget, LargeViewMode } from "./largeFileTypes";
+  import type { LargeFileScrollTarget, LargeViewMode, StreamBufferChunk } from "./largeFileTypes";
 
   export let result: FileWindowResult | null = null;
   export let busy = false;
   export let mode: LargeViewMode = "page";
   export let pageIndex = 1;
   export let totalPages = 1;
-  export let streamText = "";
+  export let streamChunks: StreamBufferChunk[] = [];
   export let streamRunning = false;
   export let streamFollow = true;
   export let streamPolling = false;
@@ -255,7 +255,7 @@
       {/if}
       <span>{streamEncoding === "utf8Lossy" ? "UTF-8 lossy" : "UTF-8"}</span>
     </div>
-    <pre class="large-file-content" bind:this={content} onscroll={handleContentScroll}>{streamText}</pre>
+    <pre class="large-file-content" bind:this={content} onscroll={handleContentScroll}>{#each streamChunks as chunk}{chunk.text}{/each}</pre>
   {:else if result}
     <div class="large-file-meta">
       <span>Page {pageIndex} / {totalPages}</span>

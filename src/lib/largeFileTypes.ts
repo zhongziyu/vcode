@@ -13,8 +13,13 @@ export type LargeFilePageRange = {
   endOffset: number;
 };
 
-export type StreamBufferState = {
+export type StreamBufferChunk = {
   text: string;
+  bytes: number;
+};
+
+export type StreamBufferState = {
+  chunks: StreamBufferChunk[];
   bufferBytes: number;
   droppedBytes: number;
 };
