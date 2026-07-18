@@ -120,8 +120,7 @@ textarea {
 .connect-button:hover,
 .stop-button:hover,
 .disconnect-button:hover,
-.save-button:hover,
-.tree-row:hover {
+.save-button:hover {
   background: #3f3f46;
 }
 
@@ -175,13 +174,6 @@ textarea {
   flex: 1;
 }
 
-.pane-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-}
-
 .pane-up-button {
   display: inline-flex;
   flex: 0 0 24px;
@@ -204,32 +196,13 @@ textarea {
   opacity: 0.45;
 }
 
-.pane-action-button {
-  display: inline-flex;
-  flex: 0 0 24px;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 1px solid #3c3c3c;
-  border-radius: 5px;
-  background: #333333;
-  color: #cccccc;
-}
-
-.pane-action-button:hover:not(:disabled) {
-  background: #3f3f46;
-}
-
-.pane-action-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
 .tree {
+  display: flex;
+  flex-direction: column;
   overflow: auto;
   min-height: 0;
   padding: 6px;
+  user-select: none;
 }
 
 .empty-tree {
@@ -238,75 +211,105 @@ textarea {
   font-size: 12px;
 }
 
-.tree-row {
+.tree-item {
   display: flex;
+  flex: 0 0 28px;
   align-items: center;
   width: 100%;
   height: 28px;
-  padding: 0 4px 0 calc(8px + var(--depth) * 16px);
+  padding: 0 8px 0 calc(4px + var(--tree-indent, 0px));
   border: 0;
   border-radius: 5px;
   background: transparent;
   color: #cccccc;
+  cursor: default;
   text-align: left;
 }
 
-.tree-row.file-row {
+.tree-item:hover:not([aria-disabled="true"]) {
+  background: #2a2d2e;
+}
+
+.tree-item:focus-visible {
+  outline: 1px solid #007fd4;
+  outline-offset: -1px;
+}
+
+.tree-item[aria-disabled="true"] {
+  cursor: wait;
+}
+
+.tree-item.selected {
+  background: #04395e;
+  color: #ffffff;
+}
+
+.tree-item.selected:hover:not([aria-disabled="true"]) {
+  background: #094771;
+}
+
+.tree-item.file-row {
   color: #9cdcfe;
 }
 
-.tree-entry-button {
+.tree-item.selected.file-row {
+  color: #ffffff;
+}
+
+.tree-disclosure,
+.tree-disclosure-placeholder {
+  display: inline-flex;
+  flex: 0 0 18px;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 22px;
+}
+
+.tree-disclosure {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #cccccc;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+  line-height: 1;
+  transition: transform 80ms ease;
+}
+
+.tree-item:hover:not([aria-disabled="true"]) .tree-disclosure,
+.tree-disclosure:focus-visible {
+  background: #3f3f46;
+  color: #ffffff;
+  outline: none;
+}
+
+.tree-disclosure.expanded {
+  transform: rotate(90deg);
+}
+
+.tree-row {
   display: flex;
-  flex: 1;
+  flex: 1 1 auto;
   align-items: center;
   min-width: 0;
   height: 100%;
-  padding: 0 4px 0 0;
+  padding: 0 0 0 2px;
   border: 0;
   background: transparent;
   color: inherit;
   text-align: left;
 }
 
-.tree-entry-button:disabled {
-  cursor: not-allowed;
-}
-
-.tree-kind {
-  flex: 0 0 14px;
-  color: #858585;
+.tree-blank-zone {
+  flex: 1 0 72px;
+  min-height: 72px;
 }
 
 .tree-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.tree-row-action {
-  display: inline-flex;
-  flex: 0 0 22px;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: #969696;
-  opacity: 0.68;
-}
-
-.tree-row:hover .tree-row-action,
-.tree-row-action:focus-visible {
-  background: #4a4a4a;
-  color: #ffffff;
-  opacity: 1;
-}
-
-.tree-row-action:disabled {
-  cursor: not-allowed;
-  opacity: 0.35;
 }
 
 .editor-pane {
@@ -409,6 +412,44 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 110;
+  width: 184px;
+  padding: 4px;
+  border: 1px solid #454545;
+  border-radius: 6px;
+  background: #252526;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.42);
+  color: #cccccc;
+}
+
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #cccccc;
+  text-align: left;
+}
+
+.context-menu-item:hover,
+.context-menu-item:focus-visible {
+  background: #094771;
+  color: #ffffff;
+  outline: none;
+}
+
+.context-menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: #3c3c3c;
 }
 
 .modal-backdrop {

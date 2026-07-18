@@ -1,12 +1,7 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
-    ArrowUp,
-    FilePlus,
-    Folder,
-    FolderPlus,
-    Pencil,
     Power,
     RefreshCw,
     Save,
@@ -16,6 +11,12 @@
     X,
   } from "lucide-svelte";
   import Editor from "./lib/Editor.svelte";
+  import FileTree from "./lib/FileTree.svelte";
+  import CreateEntryDialog from "./lib/dialogs/CreateEntryDialog.svelte";
+  import DirtyChangesDialog from "./lib/dialogs/DirtyChangesDialog.svelte";
+  import RenameEntryDialog from "./lib/dialogs/RenameEntryDialog.svelte";
+  import SaveConflictDialog from "./lib/dialogs/SaveConflictDialog.svelte";
+  import type { DirtyChoice, SaveConflictChoice } from "./lib/dialogs/types";
   import {
     cancelConnectHost,
     createDir,
@@ -38,21 +39,18 @@
     type SshHost,
     type TextEncoding,
   } from "./lib/api";
+  import type { CreateEntryKind } from "./lib/fileTreeTypes";
 
-  type DirtyChoice = "save" | "discard" | "cancel";
   type DirtyPrompt = {
     filePath: string;
     actionLabel: string;
     resolve: (choice: DirtyChoice) => void;
   };
-  type SaveConflictChoice = "reload" | "overwrite" | "cancel";
   type SaveConflictPrompt = {
     filePath: string;
     message: string;
     resolve: (choice: SaveConflictChoice) => void;
   };
-  type CreateEntryKind = "file" | "directory";
-
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
   let selectedHost = "";
@@ -75,13 +73,9 @@
   let saveConflictPrompt: SaveConflictPrompt | null = null;
   let saveConflictPromptPromise: Promise<SaveConflictChoice> | null = null;
   let createEntryKind: CreateEntryKind | null = null;
-  let createEntryName = "";
   let createEntryError = "";
-  let createEntryInput: HTMLInputElement | null = null;
   let renameEntryTarget: RemoteEntry | null = null;
-  let renameEntryName = "";
   let renameEntryError = "";
-  let renameEntryInput: HTMLInputElement | null = null;
 
   onMount(() => {
     const handleKeydown = (event: KeyboardEvent) => {
@@ -280,10 +274,7 @@
     }
 
     createEntryKind = kind;
-    createEntryName = "";
     createEntryError = "";
-    await tick();
-    createEntryInput?.focus();
   }
 
   function closeCreateEntryPrompt() {
@@ -292,18 +283,15 @@
     }
 
     createEntryKind = null;
-    createEntryName = "";
     createEntryError = "";
   }
 
-  async function submitCreateEntry(event?: SubmitEvent) {
-    event?.preventDefault();
-
+  async function submitCreateEntry(name: string) {
     if (!connectionId || !createEntryKind || busy) {
       return;
     }
 
-    const nameError = validateEntryName(createEntryName);
+    const nameError = validateEntryName(name);
     if (nameError) {
       createEntryError = nameError;
       return;
@@ -311,7 +299,6 @@
 
     const parent = currentPath || ".";
     const kind = createEntryKind;
-    const name = createEntryName;
     busy = true;
     createEntryError = "";
     status = `Creating ${kind === "file" ? "file" : "directory"} ${name}`;
@@ -331,13 +318,12 @@
         status = `Created ${entry.name}`;
       } else {
         const entry = await createDir(connectionId, parent, name);
-        entries = await listDir(connectionId, entry.path);
-        currentPath = entry.path;
+        entries = await listDir(connectionId, parent);
+        currentPath = parent;
         status = `Created ${entry.name}`;
       }
 
       createEntryKind = null;
-      createEntryName = "";
     } catch (error) {
       createEntryError = errorMessage(error);
       status = createEntryError;
@@ -356,11 +342,7 @@
     }
 
     renameEntryTarget = entry;
-    renameEntryName = entry.name;
     renameEntryError = "";
-    await tick();
-    renameEntryInput?.focus();
-    renameEntryInput?.select();
   }
 
   function closeRenameEntryPrompt() {
@@ -369,31 +351,27 @@
     }
 
     renameEntryTarget = null;
-    renameEntryName = "";
     renameEntryError = "";
   }
 
-  async function submitRenameEntry(event?: SubmitEvent) {
-    event?.preventDefault();
-
+  async function submitRenameEntry(newName: string) {
     if (!connectionId || !renameEntryTarget || busy) {
       return;
     }
 
-    const nameError = validateEntryName(renameEntryName);
+    const nameError = validateEntryName(newName);
     if (nameError) {
       renameEntryError = nameError;
       return;
     }
 
-    if (renameEntryName === renameEntryTarget.name) {
+    if (newName === renameEntryTarget.name) {
       renameEntryError = "Name is unchanged";
       return;
     }
 
     const target = renameEntryTarget;
     const oldPath = target.path;
-    const newName = renameEntryName;
 
     if (!(await resolveDirtyBeforeRenaming(target))) {
       return;
@@ -408,7 +386,6 @@
       entries = await listDir(connectionId, currentPath);
       applyRenamedActivePath(oldPath, renamed);
       renameEntryTarget = null;
-      renameEntryName = "";
       status = `Renamed ${target.name} to ${renamed.name}`;
     } catch (error) {
       renameEntryError = errorMessage(error);
@@ -424,6 +401,18 @@
     }
 
     await loadDirectory(parentRemotePath(currentPath));
+  }
+
+  async function loadRemoteChildren(path: string) {
+    if (!connectionId) {
+      throw new Error("Not connected");
+    }
+
+    return listDir(connectionId, path);
+  }
+
+  function updateStatus(message: string) {
+    status = message;
   }
 
   async function selectFile(path: string) {
@@ -859,73 +848,21 @@
   </header>
 
   <section class="workspace">
-    <aside class="sidebar">
-      <div class="pane-title">
-        <button
-          class="pane-up-button"
-          type="button"
-          title="Parent directory"
-          disabled={!canNavigateUp() || busy}
-          onclick={loadParentDirectory}
-        >
-          <ArrowUp size={14} />
-        </button>
-        <Folder size={16} />
-        <span class="pane-path">{currentPath}</span>
-        <div class="pane-actions">
-          <button
-            class="pane-action-button"
-            type="button"
-            title="New file"
-            disabled={!connectionId || busy}
-            onclick={() => openCreateEntryPrompt("file")}
-          >
-            <FilePlus size={14} />
-          </button>
-          <button
-            class="pane-action-button"
-            type="button"
-            title="New directory"
-            disabled={!connectionId || busy}
-            onclick={() => openCreateEntryPrompt("directory")}
-          >
-            <FolderPlus size={14} />
-          </button>
-        </div>
-      </div>
-      <div class="tree" aria-label="Remote files">
-        {#if !connectionId}
-          <div class="empty-tree">Connect to a host</div>
-        {:else if entries.length === 0}
-          <div class="empty-tree">No entries</div>
-        {:else}
-          {#each entries as entry}
-            <div class="tree-row" class:file-row={entry.metadata.kind === "file"} style="--depth: 0">
-              <button
-                class="tree-entry-button"
-                type="button"
-                disabled={busy}
-                onclick={() =>
-                  entry.metadata.kind === "directory" ? loadDirectory(entry.path) : selectFile(entry.path)}
-              >
-                <span class="tree-kind">{entry.metadata.kind === "directory" ? "/" : ""}</span>
-                <span class="tree-name">{entry.name}</span>
-              </button>
-              <button
-                class="tree-row-action"
-                type="button"
-                title="Rename"
-                aria-label={`Rename ${entry.name}`}
-                disabled={busy}
-                onclick={() => openRenameEntryPrompt(entry)}
-              >
-                <Pencil size={13} />
-              </button>
-            </div>
-          {/each}
-        {/if}
-      </div>
-    </aside>
+    <FileTree
+      connected={Boolean(connectionId)}
+      {entries}
+      {currentPath}
+      {busy}
+      canNavigateUp={canNavigateUp()}
+      onNavigateUp={loadParentDirectory}
+      onLoadChildren={loadRemoteChildren}
+      onOpenFile={(entry) => selectFile(entry.path)}
+      onEnterDirectory={(entry) => loadDirectory(entry.path)}
+      onRename={openRenameEntryPrompt}
+      onCreate={openCreateEntryPrompt}
+      onRefresh={refreshDirectory}
+      onStatus={updateStatus}
+    />
 
     <section class="editor-pane">
       <div class="tabs">
@@ -974,98 +911,38 @@
   </footer>
 
   {#if dirtyPrompt}
-    <section class="modal-backdrop" aria-label="Unsaved changes dialog">
-      <div class="dirty-dialog" role="dialog" aria-modal="true" aria-labelledby="dirty-dialog-title">
-        <h2 id="dirty-dialog-title">Unsaved changes</h2>
-        <p>Save changes to <span>{dirtyPrompt.filePath}</span> before {dirtyPrompt.actionLabel}?</p>
-        <div class="dialog-actions">
-          <button class="dialog-button" type="button" onclick={() => answerDirtyPrompt("cancel")}>
-            Cancel
-          </button>
-          <button class="dialog-button" type="button" onclick={() => answerDirtyPrompt("discard")}>
-            Don't Save
-          </button>
-          <button class="dialog-button primary" type="button" onclick={() => answerDirtyPrompt("save")}>
-            Save
-          </button>
-        </div>
-      </div>
-    </section>
+    <DirtyChangesDialog
+      filePath={dirtyPrompt.filePath}
+      actionLabel={dirtyPrompt.actionLabel}
+      onAnswer={answerDirtyPrompt}
+    />
   {/if}
 
   {#if saveConflictPrompt}
-    <section class="modal-backdrop" aria-label="Save conflict dialog">
-      <div class="dirty-dialog" role="dialog" aria-modal="true" aria-labelledby="conflict-dialog-title">
-        <h2 id="conflict-dialog-title">Remote file changed</h2>
-        <p>
-          <span>{saveConflictPrompt.filePath}</span> changed on the remote host since it was opened.
-        </p>
-        <p class="dialog-detail">{saveConflictPrompt.message}</p>
-        <div class="dialog-actions">
-          <button class="dialog-button" type="button" onclick={() => answerSaveConflictPrompt("cancel")}>
-            Cancel
-          </button>
-          <button class="dialog-button primary" type="button" onclick={() => answerSaveConflictPrompt("reload")}>
-            Reload
-          </button>
-          <button class="dialog-button danger" type="button" onclick={() => answerSaveConflictPrompt("overwrite")}>
-            Overwrite
-          </button>
-        </div>
-      </div>
-    </section>
+    <SaveConflictDialog
+      filePath={saveConflictPrompt.filePath}
+      message={saveConflictPrompt.message}
+      onAnswer={answerSaveConflictPrompt}
+    />
   {/if}
 
   {#if createEntryKind}
-    <section class="modal-backdrop" aria-label="Create entry dialog">
-      <div class="dirty-dialog" role="dialog" aria-modal="true" aria-labelledby="create-dialog-title">
-        <form onsubmit={submitCreateEntry}>
-          <h2 id="create-dialog-title">
-            {createEntryKind === "file" ? "New file" : "New directory"}
-          </h2>
-          <label class="dialog-field">
-            <span>Name</span>
-            <input bind:this={createEntryInput} bind:value={createEntryName} disabled={busy} autocomplete="off" />
-          </label>
-          {#if createEntryError}
-            <p class="dialog-error">{createEntryError}</p>
-          {/if}
-          <div class="dialog-actions">
-            <button class="dialog-button" type="button" disabled={busy} onclick={closeCreateEntryPrompt}>
-              Cancel
-            </button>
-            <button class="dialog-button primary" type="submit" disabled={busy}>
-              Create
-            </button>
-          </div>
-        </form>
-      </div>
-    </section>
+    <CreateEntryDialog
+      kind={createEntryKind}
+      error={createEntryError}
+      {busy}
+      onCancel={closeCreateEntryPrompt}
+      onSubmit={submitCreateEntry}
+    />
   {/if}
 
   {#if renameEntryTarget}
-    <section class="modal-backdrop" aria-label="Rename entry dialog">
-      <div class="dirty-dialog" role="dialog" aria-modal="true" aria-labelledby="rename-dialog-title">
-        <form onsubmit={submitRenameEntry}>
-          <h2 id="rename-dialog-title">Rename</h2>
-          <p>Rename <span>{renameEntryTarget.path}</span></p>
-          <label class="dialog-field">
-            <span>Name</span>
-            <input bind:this={renameEntryInput} bind:value={renameEntryName} disabled={busy} autocomplete="off" />
-          </label>
-          {#if renameEntryError}
-            <p class="dialog-error">{renameEntryError}</p>
-          {/if}
-          <div class="dialog-actions">
-            <button class="dialog-button" type="button" disabled={busy} onclick={closeRenameEntryPrompt}>
-              Cancel
-            </button>
-            <button class="dialog-button primary" type="submit" disabled={busy}>
-              Rename
-            </button>
-          </div>
-        </form>
-      </div>
-    </section>
+    <RenameEntryDialog
+      target={renameEntryTarget}
+      error={renameEntryError}
+      {busy}
+      onCancel={closeRenameEntryPrompt}
+      onSubmit={submitRenameEntry}
+    />
   {/if}
 </main>
