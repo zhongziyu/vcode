@@ -87,6 +87,10 @@
     details: SaveConflictDetails | null;
     resolve: (choice: SaveConflictChoice) => void;
   };
+  type SaveActiveFileOptions = {
+    conflictPolicy?: ConflictPolicy;
+    expectedPath?: string;
+  };
   type LargeFilePrompt = {
     filePath: string;
     size: number;
@@ -153,7 +157,7 @@
     const handleKeydown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
-        void saveActiveFile();
+        requestActiveSave();
       }
     };
     let alive = true;
@@ -586,7 +590,10 @@
     }
   }
 
-  async function saveActiveFile(conflictPolicy: ConflictPolicy = "stop") {
+  async function saveActiveFile(options: SaveActiveFileOptions = {}) {
+    const conflictPolicy = options.conflictPolicy ?? "stop";
+    const expectedPath = options.expectedPath ?? activePath;
+
     if (activeMode !== "editor") {
       status = activeMode === "largeView" ? "Large file view is read-only" : "No file to save";
       return false;
@@ -596,24 +603,38 @@
       return false;
     }
 
+    if (expectedPath && activePath !== expectedPath) {
+      status = `Save canceled; ${expectedPath} is no longer active`;
+      return false;
+    }
+
+    const path = activePath;
+    const expectedMetadata = activeMetadata;
+    const encoding = activeEncoding;
+    const lineEnding = activeLineEnding;
     const text = currentEditorText();
     const saveChangeVersion = editorChangeVersion;
 
     busy = true;
-    status = `Saving ${activePath}`;
+    status = `Saving ${path}`;
     let conflictMessage = "";
     let conflictDetails: SaveConflictDetails | null = null;
     let failureMessage = "";
 
     try {
       const result = await saveFile(connectionId, {
-        path: { raw: activePath },
+        path: { raw: path },
         text,
-        expectedMetadata: activeMetadata,
-        encoding: activeEncoding,
-        lineEnding: activeLineEnding,
+        expectedMetadata,
+        encoding,
+        lineEnding,
         conflictPolicy,
       });
+
+      if (activePath !== path || activeMode !== "editor") {
+        status = `Saved ${path}; active file changed`;
+        return true;
+      }
 
       activeMetadata = result.metadata;
       const savedStatus = conflictPolicy === "overwrite"
@@ -640,7 +661,7 @@
     }
 
     if (conflictMessage) {
-      return resolveSaveConflict(conflictMessage, conflictDetails);
+      return resolveSaveConflict(path, conflictMessage, conflictDetails);
     }
 
     if (failureMessage) {
@@ -651,8 +672,13 @@
     return true;
   }
 
-  async function reloadActiveFile() {
+  async function reloadActiveFile(expectedPath = activePath) {
     if (!connectionId || !activePath || busy) {
+      return false;
+    }
+
+    if (expectedPath && activePath !== expectedPath) {
+      status = `Reload canceled; ${expectedPath} is no longer active`;
       return false;
     }
 
@@ -1178,18 +1204,28 @@
     streamDroppedBytes = nextBuffer.droppedBytes;
   }
 
-  async function resolveSaveConflict(message: string, details: SaveConflictDetails | null) {
-    const choice = await requestSaveConflictChoice(message, details);
+  async function resolveSaveConflict(
+    filePath: string,
+    message: string,
+    details: SaveConflictDetails | null,
+  ) {
+    const choice = await requestSaveConflictChoice(filePath, message, details);
     if (choice === "cancel") {
       status = "Local changes kept";
       return false;
     }
 
-    if (choice === "reload") {
-      return reloadActiveFile();
+    if (activePath !== filePath) {
+      status = `Save conflict canceled; ${filePath} is no longer active`;
+      return false;
     }
 
-    return saveActiveFile("overwrite");
+    if (choice === "reload") {
+      await reloadActiveFile(filePath);
+      return false;
+    }
+
+    return saveActiveFile({ conflictPolicy: "overwrite", expectedPath: filePath });
   }
 
   async function closeActiveFile() {
@@ -1406,7 +1442,8 @@
   }
 
   async function resolveDirtyBefore(actionLabel: string) {
-    if (!dirty || !activePath) {
+    const filePath = activePath;
+    if (!dirty || !filePath) {
       return true;
     }
 
@@ -1415,9 +1452,14 @@
       return false;
     }
 
-    const choice = await requestDirtyChoice(actionLabel);
+    const choice = await requestDirtyChoice(filePath, actionLabel);
     if (choice === "cancel") {
       status = "Unsaved changes kept";
+      return false;
+    }
+
+    if (activePath !== filePath) {
+      status = `Action canceled; ${filePath} is no longer active`;
       return false;
     }
 
@@ -1425,11 +1467,12 @@
       return true;
     }
 
-    return saveActiveFile();
+    return saveActiveFile({ expectedPath: filePath });
   }
 
   async function resolveDirtyBeforeRenaming(entry: RemoteEntry) {
-    if (!dirty || entry.path !== activePath) {
+    const filePath = entry.path;
+    if (!dirty || filePath !== activePath) {
       return true;
     }
 
@@ -1438,27 +1481,32 @@
       return false;
     }
 
-    const choice = await requestDirtyChoice("renaming the file");
+    const choice = await requestDirtyChoice(filePath, "renaming the file");
     if (choice === "cancel") {
       status = "Unsaved changes kept";
       return false;
     }
 
-    if (choice === "discard") {
-      return reloadActiveFile();
+    if (activePath !== filePath) {
+      status = `Rename canceled; ${filePath} is no longer active`;
+      return false;
     }
 
-    return saveActiveFile();
+    if (choice === "discard") {
+      return reloadActiveFile(filePath);
+    }
+
+    return saveActiveFile({ expectedPath: filePath });
   }
 
-  function requestDirtyChoice(actionLabel: string) {
+  function requestDirtyChoice(filePath: string, actionLabel: string) {
     if (dirtyPromptPromise) {
       return dirtyPromptPromise;
     }
 
     dirtyPromptPromise = new Promise<DirtyChoice>((resolve) => {
       dirtyPrompt = {
-        filePath: activePath,
+        filePath,
         actionLabel,
         resolve: (choice) => {
           dirtyPromptPromise = null;
@@ -1480,14 +1528,18 @@
     prompt.resolve(choice);
   }
 
-  function requestSaveConflictChoice(message: string, details: SaveConflictDetails | null) {
+  function requestSaveConflictChoice(
+    filePath: string,
+    message: string,
+    details: SaveConflictDetails | null,
+  ) {
     if (saveConflictPromptPromise) {
       return saveConflictPromptPromise;
     }
 
     saveConflictPromptPromise = new Promise<SaveConflictChoice>((resolve) => {
       saveConflictPrompt = {
-        filePath: activePath,
+        filePath,
         message,
         details,
         resolve: (choice) => {
@@ -1508,6 +1560,10 @@
     const prompt = saveConflictPrompt;
     saveConflictPrompt = null;
     prompt.resolve(choice);
+  }
+
+  function requestActiveSave() {
+    void saveActiveFile();
   }
 
   async function resolveFileOpenMode(entry: RemoteEntry): Promise<FileOpenMode> {
@@ -1929,7 +1985,7 @@
           type="button"
           title="Save"
           disabled={!activePath || activeMode !== "editor" || !dirty || busy}
-          onclick={saveActiveFile}
+          onclick={requestActiveSave}
         >
           <Save size={15} />
           <span>Save</span>
@@ -1975,7 +2031,7 @@
           placeholder="Select a file"
           readOnly={!activePath || activeMode !== "editor"}
           onChange={markDirty}
-          onSave={saveActiveFile}
+          onSave={requestActiveSave}
         />
       {/if}
     </section>
