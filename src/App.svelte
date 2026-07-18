@@ -107,6 +107,7 @@
   let selectedHost = "";
   let connectionId = "";
   let currentPath = ".";
+  let canGoUp = false;
   let status = "Idle";
   let fileSession: FileSession = createFileSession();
   let editorText = fileSession.editorText;
@@ -167,6 +168,7 @@
   $: activeMode = fileSession.mode;
   $: dirty = fileSession.dirty;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
+  $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
 
   onMount(() => {
     const handleKeydown = (event: KeyboardEvent) => {
@@ -484,7 +486,7 @@
   }
 
   async function loadParentDirectory() {
-    if (!canNavigateUp()) {
+    if (!canGoUp) {
       return;
     }
 
@@ -1706,10 +1708,6 @@
     clearActiveFile("");
   }
 
-  function canNavigateUp() {
-    return Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
-  }
-
   function parentRemotePath(path: string) {
     if (!path || path === "/") {
       return "/";
@@ -1939,7 +1937,7 @@
       {currentPath}
       {directoryChange}
       {busy}
-      canNavigateUp={canNavigateUp()}
+      canNavigateUp={canGoUp}
       onNavigateUp={loadParentDirectory}
       onLoadChildren={loadRemoteChildren}
       onOpenFile={selectFile}
