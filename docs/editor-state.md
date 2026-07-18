@@ -126,6 +126,14 @@ Do not bind `saveActiveFile` directly to UI events, because event objects can be
 
 This prevents a late save result from clearing newer local edits or changing the wrong active file.
 
+Non-conflict save failures may be remembered for Retry. The retry state must capture:
+
+- path
+- editor document version
+- failure message
+
+Retry is valid only while the active session is still the same editor document. It should save the current live CodeMirror text, not the stale text from the failed attempt. This lets the user keep editing after a transient network or SFTP failure and retry the latest local contents safely.
+
 ## Prompt Safety
 
 Dirty prompts and save-conflict prompts must capture the file path at the time the prompt opens.

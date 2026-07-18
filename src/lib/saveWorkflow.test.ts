@@ -6,7 +6,9 @@ import {
   openEditorFileSession,
 } from "./fileSession";
 import {
+  canRetrySaveFailure,
   prepareSaveWorkflow,
+  rememberSaveFailure,
   resolveSaveFailureWorkflow,
   resolveSaveSuccessWorkflow,
 } from "./saveWorkflow";
@@ -167,5 +169,24 @@ describe("saveWorkflow", () => {
       kind: "failed",
       message: "network failed",
     });
+  });
+
+  it("remembers retryable failures only for the same editor document", () => {
+    const session = openEditorFileSession(createFileSession(), openFileResult("/tmp/app.py"));
+    const failure = rememberSaveFailure(session, "/tmp/app.py", "network failed");
+
+    expect(failure).toEqual({
+      path: "/tmp/app.py",
+      editorDocumentVersion: 1,
+      message: "network failed",
+    });
+    expect(canRetrySaveFailure(session, failure)).toBe(true);
+
+    const otherPath = openEditorFileSession(session, openFileResult("/tmp/other.py"));
+    expect(canRetrySaveFailure(otherPath, failure)).toBe(false);
+
+    const reopenedSamePath = openEditorFileSession(session, openFileResult("/tmp/app.py"));
+    expect(reopenedSamePath.editorDocumentVersion).toBe(2);
+    expect(canRetrySaveFailure(reopenedSamePath, failure)).toBe(false);
   });
 });

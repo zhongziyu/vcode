@@ -28,6 +28,12 @@ export type SaveFailureWorkflowOutcome =
   | { kind: "conflict"; path: string; details: SaveConflictDetails | null }
   | { kind: "failed"; message: string };
 
+export type SaveRetryState = {
+  path: string;
+  editorDocumentVersion: number;
+  message: string;
+};
+
 export function prepareSaveWorkflow(
   session: FileSession,
   text: string,
@@ -118,4 +124,32 @@ export function resolveSaveFailureWorkflow({
     kind: "failed",
     message,
   };
+}
+
+export function rememberSaveFailure(
+  session: FileSession,
+  path: string,
+  message: string,
+): SaveRetryState | null {
+  if (session.mode !== "editor" || session.path !== path) {
+    return null;
+  }
+
+  return {
+    path,
+    editorDocumentVersion: session.editorDocumentVersion,
+    message,
+  };
+}
+
+export function canRetrySaveFailure(
+  session: FileSession,
+  failure: SaveRetryState | null,
+) {
+  return Boolean(
+    failure &&
+      session.mode === "editor" &&
+      session.path === failure.path &&
+      session.editorDocumentVersion === failure.editorDocumentVersion,
+  );
 }

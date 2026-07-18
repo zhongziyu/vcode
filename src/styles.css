@@ -102,6 +102,10 @@ textarea {
   margin-left: auto;
 }
 
+.retry-save-button {
+  margin-left: 0;
+}
+
 .connect-button {
   padding: 0 12px;
 }

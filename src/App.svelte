@@ -85,9 +85,12 @@
     type SaveActiveFileOptions,
   } from "./lib/fileSession";
   import {
+    canRetrySaveFailure,
     prepareSaveWorkflow,
+    rememberSaveFailure,
     resolveSaveFailureWorkflow,
     resolveSaveSuccessWorkflow,
+    type SaveRetryState,
   } from "./lib/saveWorkflow";
 
   type DirtyPrompt = {
@@ -114,6 +117,8 @@
   let status = "Idle";
   let activeTabText = "No file";
   let fileMetaText = "0 entries";
+  let hasRetryableSaveFailure = false;
+  let canRetryLastSave = false;
   let fileSession: FileSession = createFileSession();
   let editorText = fileSession.editorText;
   let activePath = fileSession.path;
@@ -153,6 +158,7 @@
   let dirtyPromptPromise: Promise<DirtyChoice> | null = null;
   let saveConflictPrompt: SaveConflictPrompt | null = null;
   let saveConflictPromptPromise: Promise<SaveConflictChoice> | null = null;
+  let lastSaveFailure: SaveRetryState | null = null;
   let largeFilePrompt: LargeFilePrompt | null = null;
   let largeFilePromptPromise: Promise<LargeFileChoice> | null = null;
   let createEntryKind: CreateEntryKind | null = null;
@@ -174,6 +180,8 @@
   $: dirty = fileSession.dirty;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
+  $: hasRetryableSaveFailure = canRetrySaveFailure(fileSession, lastSaveFailure);
+  $: canRetryLastSave = Boolean(connectionId) && !busy && hasRetryableSaveFailure;
   $: activeTabText = activePath
     ? `${remoteBaseName(activePath)}${activeMode === "largeView" ? " (view)" : ""}`
     : "No file";
@@ -662,6 +670,7 @@
       const result = await saveFile(connectionId, prepared.request);
       const saveOutcome = resolveSaveSuccessWorkflow(fileSession, prepared.snapshot, result);
       fileSession = saveOutcome.session;
+      lastSaveFailure = null;
 
       if (saveOutcome.kind === "staleActiveFile") {
         status = `Saved ${saveOutcome.path}; active file changed`;
@@ -696,11 +705,13 @@
     }
 
     if (conflictPath) {
+      lastSaveFailure = null;
       status = "Remote file changed";
       return resolveSaveConflict(conflictPath, conflictDetails);
     }
 
     if (failureMessage) {
+      lastSaveFailure = rememberSaveFailure(fileSession, prepared.snapshot.path, failureMessage);
       status = failureMessage;
       return false;
     }
@@ -1596,6 +1607,16 @@
     void saveActiveFile();
   }
 
+  function retryLastSaveFailure() {
+    if (!canRetrySaveFailure(fileSession, lastSaveFailure)) {
+      lastSaveFailure = null;
+      status = "No failed save to retry";
+      return;
+    }
+
+    void saveActiveFile({ expectedPath: lastSaveFailure.path });
+  }
+
   async function resolveFileOpenMode(entry: RemoteEntry): Promise<FileOpenMode> {
     if (entry.metadata.kind !== "file") {
       status = `${entry.path} is not a regular file`;
@@ -1967,6 +1988,18 @@
           <Save size={15} />
           <span>Save</span>
         </button>
+        {#if hasRetryableSaveFailure}
+          <button
+            class="save-button retry-save-button"
+            type="button"
+            title={lastSaveFailure?.message ?? "Retry save"}
+            disabled={!canRetryLastSave}
+            onclick={retryLastSaveFailure}
+          >
+            <RefreshCw size={15} />
+            <span>Retry</span>
+          </button>
+        {/if}
       </div>
       {#if activeMode === "largeView"}
         <LargeFileViewer
