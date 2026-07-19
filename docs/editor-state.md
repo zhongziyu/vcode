@@ -189,6 +189,8 @@ Opening a large file view should use `openLargeFileSession`. This switches the a
 
 `src/lib/largeFileViewModel.ts` owns pure UI state for `LargeFileViewer`: total pages, page labels, stream labels, and button enablement. App should keep the async SFTP reads, cache invalidation, stream polling, and prefetch scheduling, then pass raw large-file state into the view model. This keeps display rules testable without moving the riskier I/O flow.
 
+`src/lib/largeFileCacheModel.ts` owns the pure cache state for large-file page windows, cache snapshots, foreground operation generations, auto-fill locks, and prefetch in-flight keys. `src/App.svelte` should keep the actual SFTP reads and timer scheduling, but cache mutation should go through this model so stale-generation and stale-snapshot rules remain testable.
+
 `src/lib/LargeFileToolbar.svelte` renders the page and stream controls from that viewer state. `LargeFileViewer.svelte` still owns page input sync, scroll application, and stream follow detection because those depend on the content viewport rather than pure toolbar display.
 
 ## Future Multi-Tab Shape

@@ -54,9 +54,7 @@
     appendStreamChunk,
     clampLargeFilePageIndex,
     largeFilePageBounds,
-    largeFilePageCacheKey,
     largeFilePageIndexFromResult,
-    largeFileRangeKey,
     largeFileSnapshotKey,
     largeFileTotalPages,
     mergeLargeFileWindows,
@@ -67,6 +65,19 @@
     createLargeFileViewerState,
     type LargeFileViewerState,
   } from "./lib/largeFileViewModel";
+  import {
+    beginLargeFileCacheOperation,
+    cacheLargeFileWindowResult,
+    completeLargeFilePrefetch,
+    createLargeFileCacheState,
+    finishLargeFileAutoFill,
+    finishLargeFilePrefetch,
+    getCachedLargeFileWindow,
+    resetLargeFileCacheState,
+    startLargeFileAutoFill,
+    startLargeFilePrefetch,
+    type LargeFileCacheState,
+  } from "./lib/largeFileCacheModel";
   import type {
     FileOpenMode,
     LargeFileFillDirection,
@@ -178,11 +189,7 @@
   let largeFilePageIndex = 1;
   let largeFileScrollTarget: LargeFileScrollTarget = "none";
   let largeFileScrollRequest = 0;
-  let largeFileAutoFillKey = "";
-  let largeFileCacheSnapshot = "";
-  let largeFileGeneration = 0;
-  const largeFileWindowCache = new Map<string, FileWindowResult>();
-  const largeFilePrefetchKeys = new Set<string>();
+  let largeFileCache: LargeFileCacheState = createLargeFileCacheState();
   let streamChunks: StreamBufferChunk[] = [];
   let streamMetadata: RemoteMetadata | null = null;
   let streamOffset = 0;
@@ -986,19 +993,20 @@
       return;
     }
 
-    const fillKey = largeFilePageCacheKey(snapshot, path, pageIndex);
-    if (largeFileAutoFillKey && largeFileAutoFillKey !== fillKey) {
+    const autoFill = startLargeFileAutoFill(largeFileCache, snapshot, path, pageIndex);
+    if (!autoFill.started) {
       return;
     }
 
-    largeFileAutoFillKey = fillKey;
+    const fillKey = autoFill.key;
+    largeFileCache = autoFill.state;
 
     try {
       while (
         connectionId &&
         activeMode === "largeView" &&
-        largeFileGeneration === generation &&
-        largeFileCacheSnapshot === snapshot &&
+        largeFileCache.generation === generation &&
+        largeFileCache.snapshot === snapshot &&
         largeFileWindow &&
         largeFileWindow.path === path &&
         largeFilePageIndex === pageIndex
@@ -1040,9 +1048,7 @@
     } catch (error) {
       status = openFileErrorMessage(error);
     } finally {
-      if (largeFileAutoFillKey === fillKey) {
-        largeFileAutoFillKey = "";
-      }
+      largeFileCache = finishLargeFileAutoFill(largeFileCache, fillKey);
     }
   }
 
@@ -1493,42 +1499,22 @@
   }
 
   function cachedLargeFileWindow(path: string, startOffset: number, endOffset: number) {
-    const cached = largeFileWindowCache.get(
-      largeFileRangeKey(largeFileCacheSnapshot, path, startOffset, endOffset),
-    );
-    if (!cached || largeFileSnapshotKey(cached.metadata) !== largeFileCacheSnapshot) {
-      return null;
-    }
-
-    return cached;
+    return getCachedLargeFileWindow(largeFileCache, path, startOffset, endOffset);
   }
 
   function cacheLargeFileWindow(result: FileWindowResult) {
-    const snapshot = largeFileSnapshotKey(result.metadata);
-    if (!largeFileCacheSnapshot) {
-      largeFileCacheSnapshot = snapshot;
-    }
-
-    if (largeFileCacheSnapshot !== snapshot) {
-      resetLargeFileCache(result.metadata);
-    }
-
-    largeFileWindowCache.set(
-      largeFileRangeKey(snapshot, result.path, result.startOffset, result.endOffset),
-      result,
-    );
+    largeFileCache = cacheLargeFileWindowResult(largeFileCache, result);
   }
 
-  function resetLargeFileCache(metadata: RemoteMetadata | null = null) {
-    largeFileWindowCache.clear();
-    largeFilePrefetchKeys.clear();
-    largeFileCacheSnapshot = metadata ? largeFileSnapshotKey(metadata) : "";
-    largeFileGeneration += 1;
+  function resetLargeFileCache(
+    metadata: RemoteMetadata | null = null,
+    options: { clearAutoFill?: boolean } = {},
+  ) {
+    largeFileCache = resetLargeFileCacheState(largeFileCache, metadata, options);
   }
 
   function beginLargeFileViewOperation() {
-    largeFileAutoFillKey = "";
-    largeFileGeneration += 1;
+    largeFileCache = beginLargeFileCacheOperation(largeFileCache);
   }
 
   function scheduleLargeFileAutoFill(
@@ -1541,7 +1527,7 @@
       return;
     }
 
-    const generation = largeFileGeneration;
+    const generation = largeFileCache.generation;
     const snapshot = largeFileSnapshotKey(result.metadata);
     window.setTimeout(() => {
       void completeLargeFilePage(
@@ -1555,7 +1541,7 @@
   }
 
   function scheduleLargeFilePrefetch(result: FileWindowResult, pageIndex = largeFilePageIndex) {
-    const generation = largeFileGeneration;
+    const generation = largeFileCache.generation;
     const path = result.path;
     const snapshot = largeFileSnapshotKey(result.metadata);
     const fileSize = result.metadata.size;
@@ -1575,8 +1561,8 @@
     if (
       !connectionId ||
       activeMode !== "largeView" ||
-      largeFileGeneration !== generation ||
-      largeFileCacheSnapshot !== snapshot ||
+      largeFileCache.generation !== generation ||
+      largeFileCache.snapshot !== snapshot ||
       !largeFileWindow ||
       largeFileWindow.path !== path
     ) {
@@ -1589,8 +1575,8 @@
       if (
         !connectionId ||
         activeMode !== "largeView" ||
-        largeFileGeneration !== generation ||
-        largeFileCacheSnapshot !== snapshot ||
+        largeFileCache.generation !== generation ||
+        largeFileCache.snapshot !== snapshot ||
         !largeFileWindow ||
         largeFileWindow.path !== path
       ) {
@@ -1608,18 +1594,24 @@
     snapshot: string,
     generation: number,
   ) {
-    const key = largeFileRangeKey(snapshot, path, startOffset, endOffset);
-    if (
-      largeFileWindowCache.has(key) ||
-      largeFilePrefetchKeys.has(key) ||
-      !connectionId ||
-      endOffset <= startOffset
-    ) {
+    if (!connectionId) {
       return;
     }
 
+    const prefetch = startLargeFilePrefetch(
+      largeFileCache,
+      snapshot,
+      path,
+      startOffset,
+      endOffset,
+    );
+    if (!prefetch.started) {
+      return;
+    }
+
+    const key = prefetch.key;
     const prefetchConnectionId = connectionId;
-    largeFilePrefetchKeys.add(key);
+    largeFileCache = prefetch.state;
 
     try {
       const result = await readFileWindow(prefetchConnectionId, {
@@ -1631,8 +1623,8 @@
 
       if (
         connectionId !== prefetchConnectionId ||
-        largeFileGeneration !== generation ||
-        largeFileCacheSnapshot !== snapshot ||
+        largeFileCache.generation !== generation ||
+        largeFileCache.snapshot !== snapshot ||
         largeFileSnapshotKey(result.metadata) !== snapshot ||
         result.startOffset !== startOffset ||
         result.endOffset !== endOffset
@@ -1640,11 +1632,15 @@
         return;
       }
 
-      largeFileWindowCache.set(key, result);
+      largeFileCache = completeLargeFilePrefetch(largeFileCache, key, result, {
+        snapshot,
+        startOffset,
+        endOffset,
+      });
     } catch {
       // Prefetch is opportunistic; foreground reads will report failures.
     } finally {
-      largeFilePrefetchKeys.delete(key);
+      largeFileCache = finishLargeFilePrefetch(largeFileCache, key);
     }
   }
 
@@ -1844,8 +1840,7 @@
     largeFileWindow = null;
     largeFilePageIndex = 1;
     largeFileScrollTarget = "none";
-    largeFileAutoFillKey = "";
-    resetLargeFileCache();
+    resetLargeFileCache(null, { clearAutoFill: true });
     remoteChangeNotice = { kind: "unknown" };
     lastSaveFailure = null;
     if (nextStatus) {
@@ -1860,8 +1855,7 @@
     largeFileWindow = null;
     largeFilePageIndex = 1;
     largeFileScrollTarget = "none";
-    largeFileAutoFillKey = "";
-    resetLargeFileCache();
+    resetLargeFileCache(null, { clearAutoFill: true });
     remoteChangeNotice = { kind: "unknown" };
     lastSaveFailure = null;
   }
@@ -1871,7 +1865,7 @@
     pageIndex = largeFilePageIndexFromResult(result),
   ) {
     stopLargeFileStream("reset");
-    if (activePath !== result.path || largeFileCacheSnapshot !== largeFileSnapshotKey(result.metadata)) {
+    if (activePath !== result.path || largeFileCache.snapshot !== largeFileSnapshotKey(result.metadata)) {
       resetLargeFileCache(result.metadata);
     }
 
