@@ -207,13 +207,14 @@ Do not bind `saveActiveFile` directly to UI events, because event objects can be
 
 `src/lib/saveWorkflow.ts` is the pure save outcome layer. App should use it for the save flow:
 
-1. `prepareSaveWorkflow(fileSession, currentEditorText(), options)`
-2. Send `prepared.request` to the backend
-3. On success, call `resolveSaveSuccessWorkflow(fileSession, prepared.snapshot, result)`
-4. On failure, call `resolveSaveFailureWorkflow(...)`
-5. App maps the workflow outcome to status text or `SaveConflictDialog`
+1. `beginSaveWorkflow({ session: fileSession, text: currentEditorText(), options, remoteChangeNotice })`
+2. If the outcome is `knownConflict`, show `SaveConflictDialog` before calling the backend
+3. Otherwise, send `prepared.request` to the backend
+4. On success, call `resolveSaveSuccessWorkflow(fileSession, prepared.snapshot, result)`
+5. On failure, call `resolveSaveFailureWorkflow(...)`
+6. App maps the workflow outcome to status text or `SaveConflictDialog`
 
-`prepareSaveWorkflow` captures:
+The ready branch captures:
 
 - path
 - current text
@@ -222,6 +223,8 @@ Do not bind `saveActiveFile` directly to UI events, because event objects can be
 - line ending
 - conflict policy
 - editor change version
+
+`prepareSaveWorkflow` remains the lower-level helper for creating a save snapshot and backend request. `beginSaveWorkflow` should be the App entry point because it also applies known remote-change notices before a backend save is attempted.
 
 `resolveSaveSuccessWorkflow` returns one of:
 

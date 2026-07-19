@@ -6,12 +6,14 @@ import {
   openEditorFileSession,
 } from "./fileSession";
 import {
+  beginSaveWorkflow,
   canRetrySaveFailure,
   prepareSaveWorkflow,
   rememberSaveFailure,
   resolveSaveFailureWorkflow,
   resolveSaveSuccessWorkflow,
 } from "./saveWorkflow";
+import type { RemoteChangeNotice } from "./remoteChange";
 
 function metadata(size: number, mtimeMs: number | null = 1000): RemoteMetadata {
   return {
@@ -66,11 +68,87 @@ describe("saveWorkflow", () => {
 
   it("reports path mismatches before saving", () => {
     const session = openEditorFileSession(createFileSession(), openFileResult("/tmp/new.py"));
+    const notice: RemoteChangeNotice = {
+      kind: "changed",
+      path: "/tmp/new.py",
+      details: {
+        expectedMetadata: metadata(12, 1000),
+        currentMetadata: metadata(14, 2000),
+      },
+    };
 
     expect(prepareSaveWorkflow(session, "", { expectedPath: "/tmp/old.py" })).toEqual({
       kind: "pathMismatch",
       expectedPath: "/tmp/old.py",
     });
+    expect(
+      beginSaveWorkflow({
+        session,
+        text: "",
+        options: { expectedPath: "/tmp/old.py" },
+        remoteChangeNotice: notice,
+      }),
+    ).toEqual({
+      kind: "pathMismatch",
+      expectedPath: "/tmp/old.py",
+    });
+  });
+
+  it("begins saves with known remote-change conflict preflight", () => {
+    const session = markFileSessionDirty(
+      openEditorFileSession(createFileSession(), openFileResult()),
+    );
+    const notice: RemoteChangeNotice = {
+      kind: "changed",
+      path: "/tmp/app.py",
+      details: {
+        expectedMetadata: metadata(12, 1000),
+        currentMetadata: metadata(14, 2000),
+      },
+    };
+
+    expect(
+      beginSaveWorkflow({
+        session,
+        text: "changed\n",
+        remoteChangeNotice: notice,
+      }),
+    ).toEqual({
+      kind: "knownConflict",
+      path: "/tmp/app.py",
+      details: notice.details,
+    });
+  });
+
+  it("does not preflight scoped saves or explicit overwrites as known conflicts", () => {
+    const session = markFileSessionDirty(
+      openEditorFileSession(createFileSession(), openFileResult()),
+    );
+    const notice: RemoteChangeNotice = {
+      kind: "changed",
+      path: "/tmp/app.py",
+      details: {
+        expectedMetadata: metadata(12, 1000),
+        currentMetadata: metadata(14, 2000),
+      },
+    };
+
+    expect(
+      beginSaveWorkflow({
+        session,
+        text: "changed\n",
+        options: { expectedPath: "/tmp/app.py" },
+        remoteChangeNotice: notice,
+      }).kind,
+    ).toBe("ready");
+    expect(
+      beginSaveWorkflow({
+        session,
+        text: "changed\n",
+        options: { conflictPolicy: "overwrite" },
+        remoteChangeNotice: notice,
+      }).kind,
+    ).toBe("ready");
   });
 
   it("classifies normal saves and overwrites", () => {

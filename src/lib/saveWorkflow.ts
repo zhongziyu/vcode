@@ -11,12 +11,20 @@ import {
   type SaveActiveFileOptions,
   type SaveSnapshot,
 } from "./fileSession";
+import {
+  knownRemoteChangeConflict,
+  type RemoteChangeNotice,
+} from "./remoteChange";
 
 export type SavePrepareOutcome =
   | { kind: "ready"; snapshot: SaveSnapshot; request: SaveRequest }
   | { kind: "notEditor" }
   | { kind: "missingActiveFile" }
   | { kind: "pathMismatch"; expectedPath: string };
+
+export type BeginSaveWorkflowOutcome =
+  | SavePrepareOutcome
+  | { kind: "knownConflict"; path: string; details: SaveConflictDetails };
 
 export type SaveSuccessWorkflowOutcome =
   | { kind: "saved"; session: FileSession; metadata: RemoteMetadata }
@@ -33,6 +41,35 @@ export type SaveRetryState = {
   editorDocumentVersion: number;
   message: string;
 };
+
+export function beginSaveWorkflow({
+  session,
+  text,
+  options = {},
+  remoteChangeNotice,
+}: {
+  session: FileSession;
+  text: string;
+  options?: SaveActiveFileOptions;
+  remoteChangeNotice: RemoteChangeNotice;
+}): BeginSaveWorkflowOutcome {
+  const prepared = prepareSaveWorkflow(session, text, options);
+
+  if (prepared.kind !== "ready") {
+    return prepared;
+  }
+
+  const knownConflict = knownRemoteChangeConflict(session, remoteChangeNotice, options);
+  if (knownConflict.kind === "conflict") {
+    return {
+      kind: "knownConflict",
+      path: knownConflict.path,
+      details: knownConflict.details,
+    };
+  }
+
+  return prepared;
+}
 
 export function prepareSaveWorkflow(
   session: FileSession,

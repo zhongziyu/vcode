@@ -117,17 +117,14 @@
     type SaveActiveFileOptions,
   } from "./lib/fileSession";
   import {
+    beginSaveWorkflow,
     canRetrySaveFailure,
-    prepareSaveWorkflow,
     rememberSaveFailure,
     resolveSaveFailureWorkflow,
     resolveSaveSuccessWorkflow,
     type SaveRetryState,
   } from "./lib/saveWorkflow";
-  import {
-    knownRemoteChangeConflict,
-    type RemoteChangeNotice,
-  } from "./lib/remoteChange";
+  import type { RemoteChangeNotice } from "./lib/remoteChange";
   import {
     beginRemoteChangeCheck,
     createRemoteChangeWorkflowState,
@@ -1065,7 +1062,12 @@
       return false;
     }
 
-    const prepared = prepareSaveWorkflow(fileSession, currentEditorText(), options);
+    const prepared = beginSaveWorkflow({
+      session: fileSession,
+      text: currentEditorText(),
+      options,
+      remoteChangeNotice,
+    });
 
     if (prepared.kind === "missingActiveFile") {
       status = "No file to save";
@@ -1077,14 +1079,13 @@
       return false;
     }
 
-    if (prepared.kind !== "ready") {
-      return false;
+    if (prepared.kind === "knownConflict") {
+      status = "Remote file changed";
+      return resolveSaveConflict(prepared.path, prepared.details);
     }
 
-    const knownConflict = knownRemoteChangeConflict(fileSession, remoteChangeNotice, options);
-    if (knownConflict.kind === "conflict") {
-      status = "Remote file changed";
-      return resolveSaveConflict(knownConflict.path, knownConflict.details);
+    if (prepared.kind !== "ready") {
+      return false;
     }
 
     const operation = startOperation("savingFile", `saving ${prepared.snapshot.path}`);
