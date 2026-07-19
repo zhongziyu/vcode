@@ -179,6 +179,8 @@ Do not assign to `activeMetadata` directly.
 
 Opening a large file view should use `openLargeFileSession`. This switches the active mode to `largeView`, clears editor dirty state, and keeps the editor document version unchanged.
 
+`src/lib/largeFileViewModel.ts` owns pure UI state for `LargeFileViewer`: total pages, page labels, stream labels, and button enablement. App should keep the async SFTP reads, cache invalidation, stream polling, and prefetch scheduling, then pass raw large-file state into the view model. This keeps display rules testable without moving the riskier I/O flow.
+
 ## Future Multi-Tab Shape
 
 The current app has one active `FileSession`. Multi-tab editing should build on the same model:

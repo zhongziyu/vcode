@@ -12,24 +12,30 @@
     RefreshCw,
     RotateCcw,
   } from "lucide-svelte";
-  import type { FileWindowResult } from "./api";
-  import { formatBytes } from "./format";
-  import type { LargeFileScrollTarget, LargeViewMode, StreamBufferChunk } from "./largeFileTypes";
+  import {
+    createLargeFileViewerState,
+    type LargeFileViewerState,
+  } from "./largeFileViewModel";
+  import type { LargeFileScrollTarget } from "./largeFileTypes";
 
-  export let result: FileWindowResult | null = null;
-  export let busy = false;
-  export let mode: LargeViewMode = "page";
-  export let pageIndex = 1;
-  export let totalPages = 1;
-  export let streamChunks: StreamBufferChunk[] = [];
-  export let streamRunning = false;
-  export let streamFollow = true;
-  export let streamPolling = false;
-  export let streamBufferBytes = 0;
-  export let streamOffset = 0;
-  export let streamDroppedBytes = 0;
-  export let streamSkippedBytes = 0;
-  export let streamEncoding: "utf8" | "utf8Lossy" = "utf8";
+  export let state: LargeFileViewerState = createLargeFileViewerState({
+    result: null,
+    busy: false,
+    mode: "page",
+    pageIndex: 1,
+    metadata: null,
+    streamChunks: [],
+    streamRunning: false,
+    streamFollow: true,
+    streamPolling: false,
+    streamBufferBytes: 0,
+    streamOffset: 0,
+    streamDroppedBytes: 0,
+    streamSkippedBytes: 0,
+    streamEncoding: "utf8",
+    scrollTarget: "none",
+    scrollRequest: 0,
+  });
   export let onHead: () => void | Promise<void> = () => {};
   export let onPrevious: () => void | Promise<void> = () => {};
   export let onNext: () => void | Promise<void> = () => {};
@@ -42,8 +48,6 @@
   export let onResumeStream: () => void | Promise<void> = () => {};
   export let onSetStreamFollow: (follow: boolean) => void | Promise<void> = () => {};
   export let onBackToPage: () => void | Promise<void> = () => {};
-  export let scrollTarget: LargeFileScrollTarget = "none";
-  export let scrollRequest = 0;
 
   let content: HTMLPreElement | null = null;
   let appliedScrollRequest = 0;
@@ -51,29 +55,13 @@
   let syncedPageIndex = 0;
   let suppressScrollHandler = false;
 
-  $: if (content && scrollRequest !== appliedScrollRequest) {
-    applyRequestedScroll(scrollRequest, scrollTarget);
+  $: if (content && state.scrollRequest !== appliedScrollRequest) {
+    applyRequestedScroll(state.scrollRequest, state.scrollTarget);
   }
 
-  $: if (pageIndex !== syncedPageIndex) {
-    syncedPageIndex = pageIndex;
-    pageDraft = String(pageIndex);
-  }
-
-  function visibleRangeLabel() {
-    if (!result) {
-      return "-";
-    }
-
-    return `${formatBytes(result.startOffset)} - ${formatBytes(result.endOffset)}`;
-  }
-
-  function windowSizeLabel() {
-    if (!result) {
-      return "-";
-    }
-
-    return formatBytes(Math.max(0, result.endOffset - result.startOffset));
+  $: if (state.pageIndex !== syncedPageIndex) {
+    syncedPageIndex = state.pageIndex;
+    pageDraft = String(state.pageIndex);
   }
 
   function applyRequestedScroll(request: number, target: LargeFileScrollTarget) {
@@ -121,29 +109,29 @@
 
   function submitPage(event: SubmitEvent) {
     event.preventDefault();
-    if (!result || busy) {
+    if (!state.result || state.busy) {
       return;
     }
 
     const parsed = Number.parseInt(pageDraft.trim(), 10);
     if (!Number.isFinite(parsed)) {
-      pageDraft = String(pageIndex);
+      pageDraft = String(state.pageIndex);
       return;
     }
 
-    const targetPage = Math.min(totalPages, Math.max(1, parsed));
+    const targetPage = Math.min(state.totalPages, Math.max(1, parsed));
     pageDraft = String(targetPage);
     void onGoPage(targetPage);
   }
 
   function handleContentScroll() {
-    if (mode !== "stream" || !content || suppressScrollHandler) {
+    if (state.mode !== "stream" || !content || suppressScrollHandler) {
       return;
     }
 
     const bottomDistance = content.scrollHeight - content.clientHeight - content.scrollTop;
     const nearBottom = bottomDistance <= 24;
-    if (nearBottom !== streamFollow) {
+    if (nearBottom !== state.stream.follow) {
       void onSetStreamFollow(nearBottom);
     }
   }
@@ -151,12 +139,12 @@
 
 <section class="large-file-viewer">
   <div class="large-file-toolbar">
-    {#if mode === "page"}
-      <button type="button" title="Head" disabled={!result || busy || pageIndex <= 1} onclick={onHead}>
+    {#if state.mode === "page"}
+      <button type="button" title="Head" disabled={!state.page.canHead} onclick={onHead}>
         <ChevronsLeft size={15} />
         <span>Head</span>
       </button>
-      <button type="button" title="Previous page" disabled={!result || busy || pageIndex <= 1} onclick={onPrevious}>
+      <button type="button" title="Previous page" disabled={!state.page.canPrevious} onclick={onPrevious}>
         <ChevronLeft size={15} />
         <span>Prev</span>
       </button>
@@ -167,93 +155,93 @@
           type="text"
           inputmode="numeric"
           aria-label="Page number"
-          disabled={!result || busy}
+          disabled={!state.result || state.busy}
           bind:value={pageDraft}
         />
-        <span>/ {totalPages}</span>
-        <button type="submit" title="Go to page" disabled={!result || busy}>Go</button>
+        <span>/ {state.totalPages}</span>
+        <button type="submit" title="Go to page" disabled={!state.result || state.busy}>Go</button>
       </form>
 
-      <button type="button" title="Next page" disabled={!result || busy || pageIndex >= totalPages} onclick={onNext}>
+      <button type="button" title="Next page" disabled={!state.page.canNext} onclick={onNext}>
         <span>Next</span>
         <ChevronRight size={15} />
       </button>
-      <button type="button" title="Tail" disabled={!result || busy || pageIndex >= totalPages} onclick={onTail}>
+      <button type="button" title="Tail" disabled={!state.page.canTail} onclick={onTail}>
         <span>Tail</span>
         <ChevronsRight size={15} />
       </button>
-      <button type="button" title="Stream" disabled={!result || busy} onclick={onStream}>
+      <button type="button" title="Stream" disabled={!state.page.canStream} onclick={onStream}>
         <Radio size={15} />
         <span>Stream</span>
       </button>
-      <button type="button" title="Refresh" disabled={!result || busy} onclick={onRefresh}>
+      <button type="button" title="Refresh" disabled={!state.page.canRefresh} onclick={onRefresh}>
         <RefreshCw size={15} />
         <span>Refresh</span>
       </button>
     {:else}
-      {#if streamRunning}
-        <button type="button" title="Pause stream" disabled={busy} onclick={onPauseStream}>
+      {#if state.stream.running}
+        <button type="button" title="Pause stream" disabled={state.busy} onclick={onPauseStream}>
           <Pause size={15} />
           <span>Pause</span>
         </button>
       {:else}
-        <button type="button" title="Resume stream" disabled={busy} onclick={onResumeStream}>
+        <button type="button" title="Resume stream" disabled={state.busy} onclick={onResumeStream}>
           <Play size={15} />
           <span>Resume</span>
         </button>
       {/if}
       <button
         type="button"
-        class:active={streamFollow}
+        class:active={state.stream.follow}
         title="Follow stream output"
-        disabled={busy}
-        onclick={() => onSetStreamFollow(!streamFollow)}
+        disabled={state.busy}
+        onclick={() => onSetStreamFollow(!state.stream.follow)}
       >
         <Radio size={15} />
         <span>Follow</span>
       </button>
-      <button type="button" title="Back to paged view" disabled={busy} onclick={onBackToPage}>
+      <button type="button" title="Back to paged view" disabled={state.busy} onclick={onBackToPage}>
         <RotateCcw size={15} />
         <span>Page</span>
       </button>
     {/if}
-    <button type="button" title="Open in editor" disabled={!result || busy} onclick={onEdit}>
+    <button type="button" title="Open in editor" disabled={!state.page.canEdit} onclick={onEdit}>
       <Edit3 size={15} />
       <span>Edit</span>
     </button>
   </div>
 
-  {#if mode === "stream"}
+  {#if state.mode === "stream"}
     <div class="large-file-meta">
-      <span>{streamRunning ? "Stream running" : "Stream paused"}</span>
+      <span>{state.stream.statusLabel}</span>
       <span
         class="stream-poll-indicator"
-        class:active={streamPolling}
-        title={streamPolling ? "Polling" : "Waiting"}
-        aria-label={streamPolling ? "Polling remote file" : "Waiting for next poll"}
+        class:active={state.stream.polling}
+        title={state.stream.pollingTitle}
+        aria-label={state.stream.pollingAriaLabel}
       >
         <RefreshCw size={13} />
       </span>
-      <span>offset {formatBytes(streamOffset)}</span>
-      <span>buffer {formatBytes(streamBufferBytes)}</span>
-      {#if streamDroppedBytes > 0}
-        <span>dropped {formatBytes(streamDroppedBytes)}</span>
+      <span>offset {state.stream.offsetLabel}</span>
+      <span>buffer {state.stream.bufferLabel}</span>
+      {#if state.stream.droppedBytes > 0}
+        <span>dropped {state.stream.droppedLabel}</span>
       {/if}
-      {#if streamSkippedBytes > 0}
-        <span>skipped {formatBytes(streamSkippedBytes)}</span>
+      {#if state.stream.skippedBytes > 0}
+        <span>skipped {state.stream.skippedLabel}</span>
       {/if}
-      <span>{streamEncoding === "utf8Lossy" ? "UTF-8 lossy" : "UTF-8"}</span>
+      <span>{state.stream.encodingLabel}</span>
     </div>
-    <pre class="large-file-content" bind:this={content} onscroll={handleContentScroll}>{#each streamChunks as chunk}{chunk.text}{/each}</pre>
-  {:else if result}
+    <pre class="large-file-content" bind:this={content} onscroll={handleContentScroll}>{#each state.stream.chunks as chunk}{chunk.text}{/each}</pre>
+  {:else if state.result}
     <div class="large-file-meta">
-      <span>Page {pageIndex} / {totalPages}</span>
-      <span>{windowSizeLabel()} loaded</span>
-      <span>{visibleRangeLabel()}</span>
-      <span>{formatBytes(result.metadata.size)} total</span>
-      <span>{result.encoding === "utf8Lossy" ? "UTF-8 lossy" : "UTF-8"}</span>
+      <span>Page {state.pageIndex} / {state.totalPages}</span>
+      <span>{state.page.windowSizeLabel} loaded</span>
+      <span>{state.page.visibleRangeLabel}</span>
+      <span>{state.page.totalSizeLabel} total</span>
+      <span>{state.page.encodingLabel}</span>
     </div>
-    <pre class="large-file-content" bind:this={content}>{result.text}</pre>
+    <pre class="large-file-content" bind:this={content}>{state.result.text}</pre>
   {:else}
     <div class="large-file-empty">No window loaded</div>
   {/if}

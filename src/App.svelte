@@ -63,6 +63,10 @@
     nextLargeFileFillBytes,
     sameLargeFileRange,
   } from "./lib/largeFileModel";
+  import {
+    createLargeFileViewerState,
+    type LargeFileViewerState,
+  } from "./lib/largeFileViewModel";
   import type {
     FileOpenMode,
     LargeFileFillDirection,
@@ -151,6 +155,24 @@
   let activePath = fileSession.path;
   let activeMetadata = fileSession.metadata;
   let activeMode = fileSession.mode;
+  let largeFileViewerState: LargeFileViewerState = createLargeFileViewerState({
+    result: null,
+    busy: false,
+    mode: "page",
+    pageIndex: 1,
+    metadata: null,
+    streamChunks: [],
+    streamRunning: false,
+    streamFollow: true,
+    streamPolling: false,
+    streamBufferBytes: 0,
+    streamOffset: 0,
+    streamDroppedBytes: 0,
+    streamSkippedBytes: 0,
+    streamEncoding: "utf8",
+    scrollTarget: "none",
+    scrollRequest: 0,
+  });
   let largeViewMode: LargeViewMode = "page";
   let largeFileWindow: FileWindowResult | null = null;
   let largeFilePageIndex = 1;
@@ -224,6 +246,24 @@
     streamOffset,
     streamBufferBytes,
     status,
+  });
+  $: largeFileViewerState = createLargeFileViewerState({
+    result: largeFileWindow,
+    busy,
+    mode: largeViewMode,
+    pageIndex: largeFilePageIndex,
+    metadata: activeMetadata,
+    streamChunks,
+    streamRunning,
+    streamFollow,
+    streamPolling,
+    streamBufferBytes,
+    streamOffset,
+    streamDroppedBytes,
+    streamSkippedBytes,
+    streamEncoding,
+    scrollTarget: largeFileScrollTarget,
+    scrollRequest: largeFileScrollRequest,
   });
 
   onMount(() => {
@@ -2071,22 +2111,7 @@
       />
       {#if activeMode === "largeView"}
         <LargeFileViewer
-          result={largeFileWindow}
-          {busy}
-          mode={largeViewMode}
-          pageIndex={largeFilePageIndex}
-          totalPages={largeFileTotalPages(largeFileWindow?.metadata ?? activeMetadata)}
-          {streamChunks}
-          {streamRunning}
-          {streamFollow}
-          {streamPolling}
-          {streamBufferBytes}
-          {streamOffset}
-          {streamDroppedBytes}
-          {streamSkippedBytes}
-          {streamEncoding}
-          scrollTarget={largeFileScrollTarget}
-          scrollRequest={largeFileScrollRequest}
+          state={largeFileViewerState}
           onHead={loadLargeFileHead}
           onPrevious={loadLargeFilePrevious}
           onNext={loadLargeFileNext}
