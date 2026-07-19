@@ -137,20 +137,26 @@
     createStatusBarState,
     type StatusBarState,
   } from "./lib/statusBarModel";
+  import {
+    createDirtyPrompt,
+    createLargeFilePrompt,
+    createSaveConflictPrompt,
+    resolveDirtyPromptAnswer,
+    resolveFileOpenModeFromLargeFileChoice,
+    resolveRenameDirtyPromptAnswer,
+    resolveSaveConflictPromptAnswer,
+    type DirtyPromptState,
+    type LargeFilePromptState,
+    type SaveConflictPromptState,
+  } from "./lib/promptWorkflow";
 
-  type DirtyPrompt = {
-    filePath: string;
-    actionLabel: string;
+  type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
   };
-  type SaveConflictPrompt = {
-    filePath: string;
-    details: SaveConflictDetails | null;
+  type SaveConflictPrompt = SaveConflictPromptState & {
     resolve: (choice: SaveConflictChoice) => void;
   };
-  type LargeFilePrompt = {
-    filePath: string;
-    size: number;
+  type LargeFilePrompt = LargeFilePromptState & {
     resolve: (choice: LargeFileChoice) => void;
   };
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
@@ -1415,23 +1421,23 @@
     filePath: string,
     details: SaveConflictDetails | null,
   ) {
-    const choice = await requestSaveConflictChoice(filePath, details);
-    if (choice === "cancel") {
-      status = "Local changes kept";
-      return false;
-    }
+    const prompt = createSaveConflictPrompt(filePath, details);
+    const choice = await requestSaveConflictChoice(prompt);
+    const outcome = resolveSaveConflictPromptAnswer(activePath, prompt, choice);
 
-    if (activePath !== filePath) {
-      status = `Save conflict canceled; ${filePath} is no longer active`;
-      return false;
+    switch (outcome.kind) {
+      case "cancel":
+        status = "Local changes kept";
+        return false;
+      case "stale":
+        status = `Save conflict canceled; ${outcome.filePath} is no longer active`;
+        return false;
+      case "reload":
+        await reloadActiveFile(outcome.filePath);
+        return false;
+      case "overwrite":
+        return saveActiveFile({ conflictPolicy: "overwrite", expectedPath: outcome.filePath });
     }
-
-    if (choice === "reload") {
-      await reloadActiveFile(filePath);
-      return false;
-    }
-
-    return saveActiveFile({ conflictPolicy: "overwrite", expectedPath: filePath });
   }
 
   async function closeActiveFile() {
@@ -1648,22 +1654,22 @@
       return false;
     }
 
-    const choice = await requestDirtyChoice(filePath, actionLabel);
-    if (choice === "cancel") {
-      status = "Unsaved changes kept";
-      return false;
-    }
+    const prompt = createDirtyPrompt(filePath, actionLabel);
+    const choice = await requestDirtyChoice(prompt);
+    const outcome = resolveDirtyPromptAnswer(activePath, prompt, choice);
 
-    if (activePath !== filePath) {
-      status = `Action canceled; ${filePath} is no longer active`;
-      return false;
+    switch (outcome.kind) {
+      case "cancel":
+        status = "Unsaved changes kept";
+        return false;
+      case "stale":
+        status = `Action canceled; ${outcome.filePath} is no longer active`;
+        return false;
+      case "discard":
+        return true;
+      case "save":
+        return saveActiveFile({ expectedPath: outcome.filePath });
     }
-
-    if (choice === "discard") {
-      return true;
-    }
-
-    return saveActiveFile({ expectedPath: filePath });
   }
 
   async function resolveDirtyBeforeRenaming(entry: RemoteEntry) {
@@ -1677,33 +1683,32 @@
       return false;
     }
 
-    const choice = await requestDirtyChoice(filePath, "renaming the file");
-    if (choice === "cancel") {
-      status = "Unsaved changes kept";
-      return false;
-    }
+    const prompt = createDirtyPrompt(filePath, "renaming the file");
+    const choice = await requestDirtyChoice(prompt);
+    const outcome = resolveRenameDirtyPromptAnswer(activePath, prompt, choice);
 
-    if (activePath !== filePath) {
-      status = `Rename canceled; ${filePath} is no longer active`;
-      return false;
+    switch (outcome.kind) {
+      case "cancel":
+        status = "Unsaved changes kept";
+        return false;
+      case "stale":
+        status = `Rename canceled; ${outcome.filePath} is no longer active`;
+        return false;
+      case "reload":
+        return reloadActiveFile(outcome.filePath);
+      case "save":
+        return saveActiveFile({ expectedPath: outcome.filePath });
     }
-
-    if (choice === "discard") {
-      return reloadActiveFile(filePath);
-    }
-
-    return saveActiveFile({ expectedPath: filePath });
   }
 
-  function requestDirtyChoice(filePath: string, actionLabel: string) {
+  function requestDirtyChoice(prompt: DirtyPromptState) {
     if (dirtyPromptPromise) {
       return dirtyPromptPromise;
     }
 
     dirtyPromptPromise = new Promise<DirtyChoice>((resolve) => {
       dirtyPrompt = {
-        filePath,
-        actionLabel,
+        ...prompt,
         resolve: (choice) => {
           dirtyPromptPromise = null;
           resolve(choice);
@@ -1725,8 +1730,7 @@
   }
 
   function requestSaveConflictChoice(
-    filePath: string,
-    details: SaveConflictDetails | null,
+    prompt: SaveConflictPromptState,
   ) {
     if (saveConflictPromptPromise) {
       return saveConflictPromptPromise;
@@ -1734,8 +1738,7 @@
 
     saveConflictPromptPromise = new Promise<SaveConflictChoice>((resolve) => {
       saveConflictPrompt = {
-        filePath,
-        details,
+        ...prompt,
         resolve: (choice) => {
           saveConflictPromptPromise = null;
           resolve(choice);
@@ -1784,28 +1787,25 @@
       return "editor";
     }
 
-    const choice = await requestLargeFileChoice(entry);
-    if (choice === "view") {
-      return "largeView";
+    const prompt = createLargeFilePrompt(entry);
+    const choice = await requestLargeFileChoice(prompt);
+    const openMode = resolveFileOpenModeFromLargeFileChoice(choice);
+
+    if (openMode === "cancel") {
+      status = "Open canceled";
     }
 
-    if (choice === "edit") {
-      return "editor";
-    }
-
-    status = "Open canceled";
-    return "cancel";
+    return openMode;
   }
 
-  function requestLargeFileChoice(entry: RemoteEntry) {
+  function requestLargeFileChoice(prompt: LargeFilePromptState) {
     if (largeFilePromptPromise) {
       return largeFilePromptPromise;
     }
 
     largeFilePromptPromise = new Promise<LargeFileChoice>((resolve) => {
       largeFilePrompt = {
-        filePath: entry.path,
-        size: entry.metadata.size,
+        ...prompt,
         resolve: (choice) => {
           largeFilePromptPromise = null;
           resolve(choice);

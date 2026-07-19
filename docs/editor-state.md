@@ -175,6 +175,10 @@ Dirty prompts and save-conflict prompts must capture the file path at the time t
 
 Before applying a prompt answer, check that the active path still matches the captured path. If it does not, cancel the action. Old prompts must not close, reload, overwrite, or rename a newer active file.
 
+`src/lib/promptWorkflow.ts` owns the pure prompt state and answer decisions for dirty-file prompts, save-conflict prompts, and large-file open-mode prompts. It decides whether a prompt answer means cancel, stale, discard, reload, save, overwrite, editor open, or large-view open.
+
+`src/App.svelte` still owns the browser/Tauri side of prompts: dialog visibility, Promise resolver lifecycle, status text, and side effects such as `reloadActiveFile` and `saveActiveFile`. Keeping the Promise resolver in App avoids moving UI lifetime code while making the stale-answer safety rules testable.
+
 ## Large File View
 
 Large file page and stream modes still use the active file session for path and metadata. When a large-file operation sees newer metadata, update the session through:
