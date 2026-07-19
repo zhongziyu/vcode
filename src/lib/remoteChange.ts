@@ -1,5 +1,5 @@
 import type { RemoteMetadata, SaveConflictDetails } from "./api";
-import type { FileSession } from "./fileSession";
+import type { FileSession, SaveActiveFileOptions } from "./fileSession";
 
 export type RemoteChangeCheckResult =
   | { kind: "unchanged"; path: string; metadata: RemoteMetadata }
@@ -56,6 +56,26 @@ export function noticeMatchesSession(session: FileSession, notice: RemoteChangeN
     Boolean(session.path) &&
     notice.path === session.path
   );
+}
+
+export function knownRemoteChangeConflict(
+  session: FileSession,
+  notice: RemoteChangeNotice,
+  options: SaveActiveFileOptions = {},
+): { kind: "conflict"; path: string; details: SaveConflictDetails } | { kind: "none" } {
+  if (options.conflictPolicy === "overwrite" || options.expectedPath) {
+    return { kind: "none" };
+  }
+
+  if (notice.kind !== "changed" || !noticeMatchesSession(session, notice)) {
+    return { kind: "none" };
+  }
+
+  return {
+    kind: "conflict",
+    path: notice.path,
+    details: notice.details,
+  };
 }
 
 export function metadataChangedForSave(

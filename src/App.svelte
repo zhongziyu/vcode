@@ -94,6 +94,7 @@
   } from "./lib/saveWorkflow";
   import {
     checkRemoteMetadataChange,
+    knownRemoteChangeConflict,
     noticeMatchesSession,
     type RemoteChangeNotice,
   } from "./lib/remoteChange";
@@ -686,6 +687,12 @@
 
     if (prepared.kind !== "ready") {
       return false;
+    }
+
+    const knownConflict = knownRemoteChangeConflict(fileSession, remoteChangeNotice, options);
+    if (knownConflict.kind === "conflict") {
+      status = "Remote file changed";
+      return resolveSaveConflict(knownConflict.path, knownConflict.details);
     }
 
     busy = true;

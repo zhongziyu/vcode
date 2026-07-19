@@ -145,6 +145,8 @@ Manual checks call the backend `stat_path` command and compare the fresh metadat
 
 The check result is only a hint in the UI. It must not overwrite local text, clear dirty state, reload the file, or bypass `saveFile`. Saving still relies on the backend conflict guard as the final safety boundary.
 
+If the active editor session already has a matching `changed` notice, a normal Save should show the same conflict choice before calling the backend. This avoids a save attempt that is already known to be unsafe. Scoped saves such as Retry, Reload-triggered save prompts, or explicit Overwrite should keep using their existing paths and still rely on backend conflict handling.
+
 Late check results must be scoped to the same connection, path, editor document version, and metadata object they started with. If the user switches files, reloads, or saves while a check is in flight, App should ignore the stale result.
 
 ## Prompt Safety

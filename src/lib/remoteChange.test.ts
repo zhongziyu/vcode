@@ -4,6 +4,7 @@ import { createFileSession, openEditorFileSession, openLargeFileSession } from "
 import type { FileWindowResult } from "./api";
 import {
   checkRemoteMetadataChange,
+  knownRemoteChangeConflict,
   metadataChangedForSave,
   noticeMatchesSession,
   type RemoteChangeNotice,
@@ -102,5 +103,44 @@ describe("remoteChange", () => {
     expect(noticeMatchesSession(session, { ...notice, path: "/tmp/other.py" })).toBe(false);
     expect(noticeMatchesSession(session, { kind: "unknown" })).toBe(false);
     expect(noticeMatchesSession(openLargeFileSession(session, fileWindowResult()), notice)).toBe(false);
+  });
+
+  it("turns a known changed notice into a pre-save conflict only for normal saves", () => {
+    const session = openEditorFileSession(createFileSession(), openFileResult());
+    const notice: RemoteChangeNotice = {
+      kind: "changed",
+      path: "/tmp/app.py",
+      details: {
+        expectedMetadata: metadata(12, 1000),
+        currentMetadata: metadata(13, 2000),
+      },
+    };
+
+    expect(knownRemoteChangeConflict(session, notice)).toEqual({
+      kind: "conflict",
+      path: "/tmp/app.py",
+      details: notice.details,
+    });
+    expect(knownRemoteChangeConflict(session, notice, { expectedPath: "/tmp/app.py" })).toEqual({
+      kind: "none",
+    });
+    expect(knownRemoteChangeConflict(session, notice, { conflictPolicy: "overwrite" })).toEqual({
+      kind: "none",
+    });
+  });
+
+  it("does not report known conflicts for stale notices", () => {
+    const session = openEditorFileSession(createFileSession(), openFileResult());
+    const notice: RemoteChangeNotice = {
+      kind: "changed",
+      path: "/tmp/other.py",
+      details: {
+        expectedMetadata: metadata(12, 1000),
+        currentMetadata: metadata(13, 2000),
+      },
+    };
+
+    expect(knownRemoteChangeConflict(session, notice)).toEqual({ kind: "none" });
+    expect(knownRemoteChangeConflict(session, { kind: "unknown" })).toEqual({ kind: "none" });
   });
 });
