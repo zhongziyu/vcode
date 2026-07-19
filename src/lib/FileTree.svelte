@@ -4,6 +4,27 @@
   import ContextMenu from "./ContextMenu.svelte";
   import type { RemoteEntry } from "./api";
   import type { ContextMenuItem, CreateEntryKind, DirectoryChange, TreeRow } from "./fileTreeTypes";
+  import {
+    DEFAULT_MAX_CACHED_TREE_DIRECTORIES,
+    clearFileTreeSelection,
+    createFileTreeModelState,
+    currentFileTreeRowIndex,
+    fileTreeRowKey as treeRowKey,
+    findFileTreeParentRowIndex,
+    findVisibleFileTreeRow,
+    hasLoadedFileTreeChildren,
+    isFileTreePathExpanded,
+    isFileTreePathLoading,
+    parentTreeKey,
+    rebuildFileTreeRows,
+    resetFileTreeModelState,
+    selectFileTreeRowKey,
+    setFileTreeChildren,
+    setFileTreePathExpanded,
+    setFileTreePathLoading,
+    treeItemTabIndex,
+    type FileTreeModelState,
+  } from "./fileTreeModel";
 
   type TreeMenu =
     | { kind: "entry"; entry: RemoteEntry; x: number; y: number }
@@ -12,8 +33,6 @@
   type RefreshTreeDirectoryOptions = {
     announce?: boolean;
   };
-  const maxCachedTreeDirectories = 24;
-  const parentTreeKey = "__vcode_parent_directory__";
 
   export let connected = false;
   export let entries: RemoteEntry[] = [];
@@ -31,12 +50,9 @@
   export let onRefresh: () => void | Promise<void> = () => {};
   export let onStatus: (message: string) => void = () => {};
 
-  let selectedTreeKey = "";
-  let expandedTreePaths = new Set<string>();
-  let loadingTreePaths = new Set<string>();
-  let childEntriesByPath: Record<string, RemoteEntry[]> = {};
-  let loadedTreePathOrder: string[] = [];
-  let treeRows: TreeRow[] = [];
+  let treeState: FileTreeModelState = createFileTreeModelState();
+  let selectedTreeKey = treeState.selectedTreeKey;
+  let treeRows: TreeRow[] = treeState.treeRows;
   let contextMenu: TreeMenu | null = null;
   let activeContextMenuItems: ContextMenuItem[] = [];
   let previousEntries: RemoteEntry[] | null = null;
@@ -44,6 +60,9 @@
   let previousCanNavigateUp = false;
   let previousDirectoryChangeVersion = 0;
   let treeElement: HTMLDivElement | null = null;
+
+  $: selectedTreeKey = treeState.selectedTreeKey;
+  $: treeRows = treeState.treeRows;
 
   onMount(() => {
     const handleKeydown = (event: KeyboardEvent) => {
@@ -68,15 +87,13 @@
     previousPath = currentPath;
     previousCanNavigateUp = canNavigateUp;
     previousEntries = entries;
-    selectedTreeKey = "";
-    resetTreeExpansion();
-    rebuildVisibleTreeRows();
+    treeState = resetFileTreeModelState(treeModelInput());
   }
 
   $: if (currentPath === previousPath && (entries !== previousEntries || canNavigateUp !== previousCanNavigateUp)) {
     previousEntries = entries;
     previousCanNavigateUp = canNavigateUp;
-    rebuildVisibleTreeRows();
+    treeState = rebuildFileTreeRows(treeState, treeModelInput());
   }
 
   $: if (!busy && directoryChange && directoryChange.version !== previousDirectoryChangeVersion) {
@@ -84,89 +101,12 @@
     void refreshChangedDirectory(directoryChange.path);
   }
 
-  function resetTreeExpansion() {
-    expandedTreePaths = new Set<string>();
-    loadingTreePaths = new Set<string>();
-    childEntriesByPath = {};
-    loadedTreePathOrder = [];
-  }
-
-  function rebuildVisibleTreeRows() {
-    const rows: TreeRow[] = [];
-
-    if (canNavigateUp) {
-      rows.push({ kind: "parent", depth: 0 });
-    }
-
-    appendTreeRows(entries, 0, rows);
-    treeRows = rows;
-    pruneDetachedDirectoryState(rows);
-
-    if (selectedTreeKey && !findVisibleRow(selectedTreeKey)) {
-      selectedTreeKey = "";
-    }
-  }
-
-  function appendTreeRows(source: RemoteEntry[], depth: number, rows: TreeRow[]) {
-    for (const entry of source) {
-      rows.push({ kind: "entry", entry, depth });
-
-      if (entry.metadata.kind === "directory" && isTreePathExpanded(entry.path)) {
-        appendTreeRows(childEntriesByPath[entry.path] ?? [], depth + 1, rows);
-      }
-    }
-  }
-
-  function pruneDetachedDirectoryState(rows: TreeRow[]) {
-    const visibleDirectories = new Set(
-      rows
-        .filter((row): row is Extract<TreeRow, { kind: "entry" }> =>
-          row.kind === "entry" && row.entry.metadata.kind === "directory",
-        )
-        .map((row) => row.entry.path),
-    );
-
-    const nextExpandedPaths = intersectPathSet(expandedTreePaths, visibleDirectories);
-    if (nextExpandedPaths.size !== expandedTreePaths.size) {
-      expandedTreePaths = nextExpandedPaths;
-    }
-
-    const nextLoadingPaths = intersectPathSet(loadingTreePaths, visibleDirectories);
-    if (nextLoadingPaths.size !== loadingTreePaths.size) {
-      loadingTreePaths = nextLoadingPaths;
-    }
-
-    const nextChildEntriesByPath: Record<string, RemoteEntry[]> = {};
-    let childCacheChanged = false;
-
-    for (const [path, children] of Object.entries(childEntriesByPath)) {
-      if (visibleDirectories.has(path)) {
-        nextChildEntriesByPath[path] = children;
-      } else {
-        childCacheChanged = true;
-      }
-    }
-
-    if (childCacheChanged) {
-      childEntriesByPath = nextChildEntriesByPath;
-    }
-
-    const nextLoadedTreePathOrder = loadedTreePathOrder.filter((path) => visibleDirectories.has(path));
-    if (nextLoadedTreePathOrder.length !== loadedTreePathOrder.length) {
-      loadedTreePathOrder = nextLoadedTreePathOrder;
-    }
-  }
-
-  function intersectPathSet(source: Set<string>, allowedPaths: Set<string>) {
-    const next = new Set<string>();
-
-    for (const path of source) {
-      if (allowedPaths.has(path)) {
-        next.add(path);
-      }
-    }
-
-    return next;
+  function treeModelInput() {
+    return {
+      entries,
+      canNavigateUp,
+      maxCachedTreeDirectories: DEFAULT_MAX_CACHED_TREE_DIRECTORIES,
+    };
   }
 
   function selectTreeRow(row: TreeRow, focus = true) {
@@ -180,7 +120,7 @@
 
   function selectParentDirectoryRow(focus = true) {
     closeContextMenu();
-    selectedTreeKey = parentTreeKey;
+    treeState = selectFileTreeRowKey(treeState, parentTreeKey);
     if (focus) {
       void focusTreeRow(parentTreeKey);
     }
@@ -189,7 +129,7 @@
 
   function selectTreeEntry(entry: RemoteEntry, focus = true) {
     closeContextMenu();
-    selectedTreeKey = entry.path;
+    treeState = selectFileTreeRowKey(treeState, entry.path);
     if (focus) {
       void focusTreeRow(entry.path);
     }
@@ -295,7 +235,7 @@
     }
 
     closeContextMenu();
-    selectedTreeKey = parentTreeKey;
+    treeState = selectFileTreeRowKey(treeState, parentTreeKey);
     await onNavigateUp();
   }
 
@@ -332,7 +272,7 @@
     const index = currentTreeRowIndex(treeRowKey(row));
 
     if (!isTreePathExpanded(entry.path)) {
-      selectedTreeKey = entry.path;
+      treeState = selectFileTreeRowKey(treeState, entry.path);
       await toggleDirectoryExpansion(entry);
       await focusTreeRow(entry.path);
       return;
@@ -358,50 +298,21 @@
     }
 
     if (entry.metadata.kind === "directory" && isTreePathExpanded(entry.path)) {
-      selectedTreeKey = entry.path;
+      treeState = selectFileTreeRowKey(treeState, entry.path);
       setTreePathExpanded(entry.path, false);
       await focusTreeRow(entry.path);
       onStatus(`Collapsed ${entry.path}`);
       return;
     }
 
-    const parentIndex = findParentTreeRowIndex(index);
+    const parentIndex = findFileTreeParentRowIndex(treeRows, index);
     if (parentIndex >= 0) {
       selectTreeRow(treeRows[parentIndex]);
     }
   }
 
   function currentTreeRowIndex(fallbackKey = "") {
-    const preferredKey = selectedTreeKey || fallbackKey;
-    const index = treeRows.findIndex((row) => treeRowKey(row) === preferredKey);
-    return index >= 0 ? index : 0;
-  }
-
-  function findParentTreeRowIndex(index: number) {
-    const row = treeRows[index];
-    if (!row || row.kind === "parent") {
-      return -1;
-    }
-
-    if (row.depth === 0) {
-      return treeRows.findIndex((candidate) => candidate.kind === "parent");
-    }
-
-    for (let candidateIndex = index - 1; candidateIndex >= 0; candidateIndex -= 1) {
-      if (treeRows[candidateIndex].depth === row.depth - 1) {
-        return candidateIndex;
-      }
-    }
-
-    return -1;
-  }
-
-  function treeItemTabIndex(key: string, index: number) {
-    if (selectedTreeKey) {
-      return selectedTreeKey === key ? 0 : -1;
-    }
-
-    return index === 0 ? 0 : -1;
+    return currentFileTreeRowIndex(treeState, fallbackKey);
   }
 
   async function focusTreeRow(key: string) {
@@ -421,10 +332,6 @@
     ) ?? null;
   }
 
-  function treeRowKey(row: TreeRow) {
-    return row.kind === "parent" ? parentTreeKey : row.entry.path;
-  }
-
   async function openTreeEntry(entry: RemoteEntry) {
     if (!connected || busy) {
       onStatus(busy ? "Wait for the current operation" : "Not connected");
@@ -432,7 +339,7 @@
     }
 
     closeContextMenu();
-    selectedTreeKey = entry.path;
+    treeState = selectFileTreeRowKey(treeState, entry.path);
 
     if (entry.metadata.kind === "directory") {
       await onEnterDirectory(entry);
@@ -456,7 +363,7 @@
       return;
     }
 
-    selectedTreeKey = entry.path;
+    treeState = selectFileTreeRowKey(treeState, entry.path);
     await toggleDirectoryExpansion(entry);
   }
 
@@ -549,80 +456,27 @@
   }
 
   function isTreePathExpanded(path: string) {
-    return expandedTreePaths.has(path);
+    return isFileTreePathExpanded(treeState, path);
   }
 
   function isTreePathLoading(path: string) {
-    return loadingTreePaths.has(path);
+    return isFileTreePathLoading(treeState, path);
   }
 
   function hasLoadedTreeChildren(path: string) {
-    return Object.prototype.hasOwnProperty.call(childEntriesByPath, path);
+    return hasLoadedFileTreeChildren(treeState, path);
   }
 
   function setTreePathExpanded(path: string, expanded: boolean) {
-    const next = new Set(expandedTreePaths);
-
-    if (expanded) {
-      next.add(path);
-    } else {
-      next.delete(path);
-    }
-
-    expandedTreePaths = next;
-    rebuildVisibleTreeRows();
+    treeState = setFileTreePathExpanded(treeState, path, expanded, treeModelInput());
   }
 
   function setTreePathLoading(path: string, loading: boolean) {
-    const next = new Set(loadingTreePaths);
-
-    if (loading) {
-      next.add(path);
-    } else {
-      next.delete(path);
-    }
-
-    loadingTreePaths = next;
-    rebuildVisibleTreeRows();
+    treeState = setFileTreePathLoading(treeState, path, loading, treeModelInput());
   }
 
   function setTreeChildren(path: string, children: RemoteEntry[]) {
-    childEntriesByPath = {
-      ...childEntriesByPath,
-      [path]: children,
-    };
-    touchLoadedTreePath(path);
-    enforceLoadedTreePathLimit();
-    rebuildVisibleTreeRows();
-  }
-
-  function touchLoadedTreePath(path: string) {
-    loadedTreePathOrder = [...loadedTreePathOrder.filter((loadedPath) => loadedPath !== path), path];
-  }
-
-  function enforceLoadedTreePathLimit() {
-    if (loadedTreePathOrder.length <= maxCachedTreeDirectories) {
-      return;
-    }
-
-    const nextChildEntriesByPath = { ...childEntriesByPath };
-    const nextLoadedTreePathOrder = [...loadedTreePathOrder];
-
-    while (nextLoadedTreePathOrder.length > maxCachedTreeDirectories) {
-      const pathToEvict = nextLoadedTreePathOrder.find(
-        (path) => !isTreePathExpanded(path) && !isTreePathLoading(path),
-      );
-
-      if (!pathToEvict) {
-        break;
-      }
-
-      delete nextChildEntriesByPath[pathToEvict];
-      nextLoadedTreePathOrder.splice(nextLoadedTreePathOrder.indexOf(pathToEvict), 1);
-    }
-
-    childEntriesByPath = nextChildEntriesByPath;
-    loadedTreePathOrder = nextLoadedTreePathOrder;
+    treeState = setFileTreeChildren(treeState, path, children, treeModelInput());
   }
 
   function openEntryContextMenu(event: MouseEvent, entry: RemoteEntry) {
@@ -663,7 +517,7 @@
   }
 
   function showEntryContextMenu(entry: RemoteEntry, clientX: number, clientY: number) {
-    selectedTreeKey = entry.path;
+    treeState = selectFileTreeRowKey(treeState, entry.path);
     const { x, y } = clampContextMenuPosition(clientX, clientY);
     contextMenu = { kind: "entry", entry, x, y };
     activeContextMenuItems = entryContextMenuItems(entry);
@@ -724,7 +578,7 @@
   }
 
   function findVisibleRow(key: string) {
-    return treeRows.find((row) => treeRowKey(row) === key) ?? null;
+    return findVisibleFileTreeRow(treeState, key);
   }
 
   function clearTreeSelection(event: MouseEvent) {
@@ -735,7 +589,7 @@
       return;
     }
 
-    selectedTreeKey = "";
+    treeState = clearFileTreeSelection(treeState);
     onStatus("Selection cleared");
   }
 
@@ -746,7 +600,7 @@
 
     event.preventDefault();
     closeContextMenu();
-    selectedTreeKey = "";
+    treeState = clearFileTreeSelection(treeState);
     onStatus("Selection cleared");
   }
 
@@ -827,13 +681,13 @@
 
     if (id === "open") {
       if (entry.metadata.kind === "directory") {
-        selectedTreeKey = entry.path;
+        treeState = selectFileTreeRowKey(treeState, entry.path);
         await toggleDirectoryExpansion(entry);
       } else {
         await openTreeEntry(entry);
       }
     } else if (id === "openViewer" && entry.metadata.kind === "file") {
-      selectedTreeKey = entry.path;
+      treeState = selectFileTreeRowKey(treeState, entry.path);
       await onOpenWithViewer(entry);
     } else if (id === "newFile" && entry.metadata.kind === "directory") {
       await onCreate("file", entry.path);
@@ -957,7 +811,7 @@
           style={`--tree-indent: ${row.depth * 16}px`}
           data-tree-key={treeRowKey(row)}
           role="treeitem"
-          tabindex={treeItemTabIndex(treeRowKey(row), index)}
+          tabindex={treeItemTabIndex(treeState, treeRowKey(row), index)}
           aria-level={row.depth + 1}
           aria-selected={selectedTreeKey === treeRowKey(row)}
           aria-expanded={row.kind === "entry" && row.entry.metadata.kind === "directory"

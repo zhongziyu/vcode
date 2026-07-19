@@ -72,6 +72,12 @@ Calling pure functions with explicit arguments is fine. For example, formatting 
 
 `src/App.svelte` should pass raw state into the model instead of formatting status bar strings inline. This keeps directory, editor, large-view, and stream status text from becoming another mixed state machine inside App.
 
+## File Tree State
+
+`src/lib/fileTreeModel.ts` owns the pure state for visible tree rows, selected row key, expanded directories, loading directories, lazily loaded child entries, and the soft cache limit for loaded tree directories.
+
+`src/lib/FileTree.svelte` should keep browser-coupled behavior such as focus, scroll, keyboard event handling, context menu positioning, clipboard writes, and invoking parent callbacks. Row generation and cache pruning should go through the model so virtual scrolling and richer keyboard navigation can be added without rewriting tree state rules.
+
 ## Editor Text
 
 `editorText` is the last loaded or successfully saved baseline text for the session. It is not updated on every keystroke.
