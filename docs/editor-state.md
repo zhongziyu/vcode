@@ -134,6 +134,19 @@ Non-conflict save failures may be remembered for Retry. The retry state must cap
 
 Retry is valid only while the active session is still the same editor document. It should save the current live CodeMirror text, not the stale text from the failed attempt. This lets the user keep editing after a transient network or SFTP failure and retry the latest local contents safely.
 
+## Remote Change Checks
+
+`src/lib/remoteChange.ts` owns the pure comparison logic for lightweight remote-change notices.
+
+Manual checks call the backend `stat_path` command and compare the fresh metadata with the active editor session metadata. The comparison intentionally matches the backend save-conflict rule:
+
+- size differences are conflicts
+- mtime differences are conflicts only when the opened metadata had a known mtime
+
+The check result is only a hint in the UI. It must not overwrite local text, clear dirty state, reload the file, or bypass `saveFile`. Saving still relies on the backend conflict guard as the final safety boundary.
+
+Late check results must be scoped to the same connection, path, editor document version, and metadata object they started with. If the user switches files, reloads, or saves while a check is in flight, App should ignore the stale result.
+
 ## Prompt Safety
 
 Dirty prompts and save-conflict prompts must capture the file path at the time the prompt opens.

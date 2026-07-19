@@ -92,6 +92,11 @@
     resolveSaveSuccessWorkflow,
     type SaveRetryState,
   } from "./lib/saveWorkflow";
+  import {
+    checkRemoteMetadataChange,
+    noticeMatchesSession,
+    type RemoteChangeNotice,
+  } from "./lib/remoteChange";
 
   type DirtyPrompt = {
     filePath: string;
@@ -119,6 +124,10 @@
   let fileMetaText = "0 entries";
   let hasRetryableSaveFailure = false;
   let canRetryLastSave = false;
+  let remoteChangeNoticeText = "";
+  let remoteChangeNoticeTitle = "";
+  let hasRemoteChangedNotice = false;
+  let canCheckRemoteChange = false;
   let fileSession: FileSession = createFileSession();
   let editorText = fileSession.editorText;
   let activePath = fileSession.path;
@@ -159,6 +168,8 @@
   let saveConflictPrompt: SaveConflictPrompt | null = null;
   let saveConflictPromptPromise: Promise<SaveConflictChoice> | null = null;
   let lastSaveFailure: SaveRetryState | null = null;
+  let remoteChangeNotice: RemoteChangeNotice = { kind: "unknown" };
+  let checkingRemoteChange = false;
   let largeFilePrompt: LargeFilePrompt | null = null;
   let largeFilePromptPromise: Promise<LargeFileChoice> | null = null;
   let createEntryKind: CreateEntryKind | null = null;
@@ -181,7 +192,19 @@
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
   $: hasRetryableSaveFailure = canRetrySaveFailure(fileSession, lastSaveFailure);
-  $: canRetryLastSave = Boolean(connectionId) && !busy && hasRetryableSaveFailure;
+  $: canRetryLastSave = Boolean(connectionId)
+    && !busy
+    && !checkingRemoteChange
+    && hasRetryableSaveFailure;
+  $: hasRemoteChangedNotice = noticeMatchesSession(fileSession, remoteChangeNotice)
+    && remoteChangeNotice.kind === "changed";
+  $: canCheckRemoteChange = Boolean(connectionId)
+    && activeMode === "editor"
+    && Boolean(activePath)
+    && !busy
+    && !checkingRemoteChange;
+  $: remoteChangeNoticeText = remoteChangeNoticeLabel(fileSession, remoteChangeNotice);
+  $: remoteChangeNoticeTitle = remoteChangeNoticeTooltip(fileSession, remoteChangeNotice);
   $: activeTabText = activePath
     ? `${remoteBaseName(activePath)}${activeMode === "largeView" ? " (view)" : ""}`
     : "No file";
@@ -644,6 +667,11 @@
       return false;
     }
 
+    if (checkingRemoteChange) {
+      status = "Wait for remote check";
+      return false;
+    }
+
     const prepared = prepareSaveWorkflow(fileSession, currentEditorText(), options);
 
     if (prepared.kind === "missingActiveFile") {
@@ -671,6 +699,7 @@
       const saveOutcome = resolveSaveSuccessWorkflow(fileSession, prepared.snapshot, result);
       fileSession = saveOutcome.session;
       lastSaveFailure = null;
+      remoteChangeNotice = { kind: "unknown" };
 
       if (saveOutcome.kind === "staleActiveFile") {
         status = `Saved ${saveOutcome.path}; active file changed`;
@@ -706,6 +735,13 @@
 
     if (conflictPath) {
       lastSaveFailure = null;
+      if (conflictDetails) {
+        remoteChangeNotice = {
+          kind: "changed",
+          path: conflictPath,
+          details: conflictDetails,
+        };
+      }
       status = "Remote file changed";
       return resolveSaveConflict(conflictPath, conflictDetails);
     }
@@ -717,6 +753,79 @@
     }
 
     return true;
+  }
+
+  async function checkActiveRemoteChange() {
+    if (!connectionId || activeMode !== "editor" || !activePath || !activeMetadata) {
+      status = activeMode === "largeView" ? "Large file view is read-only" : "No file to check";
+      return false;
+    }
+
+    if (busy || checkingRemoteChange) {
+      status = "Wait for the current operation";
+      return false;
+    }
+
+    const checkConnectionId = connectionId;
+    const checkPath = activePath;
+    const checkMetadata = activeMetadata;
+    const checkDocumentVersion = editorDocumentVersion;
+    checkingRemoteChange = true;
+    status = `Checking ${checkPath}`;
+
+    try {
+      const metadata = await statPath(checkConnectionId, checkPath);
+      if (
+        connectionId !== checkConnectionId ||
+        activePath !== checkPath ||
+        editorDocumentVersion !== checkDocumentVersion ||
+        fileSession.metadata !== checkMetadata
+      ) {
+        return false;
+      }
+
+      const result = checkRemoteMetadataChange(fileSession, metadata, checkPath);
+      switch (result.kind) {
+        case "unchanged":
+          remoteChangeNotice = {
+            kind: "unchanged",
+            path: result.path,
+            metadata: result.metadata,
+          };
+          status = "Remote unchanged";
+          return true;
+        case "changed":
+          remoteChangeNotice = {
+            kind: "changed",
+            path: result.path,
+            details: result.details,
+          };
+          status = "Remote file changed";
+          return false;
+        case "staleActiveFile":
+          status = `Check canceled; ${result.expectedPath} is no longer active`;
+          return false;
+        case "missingActiveFile":
+          status = "No file to check";
+          return false;
+        case "notEditor":
+          status = "Only editor files can be checked";
+          return false;
+      }
+    } catch (error) {
+      if (activePath === checkPath && connectionId === checkConnectionId) {
+        const message = errorMessage(error);
+        remoteChangeNotice = {
+          kind: "unavailable",
+          path: checkPath,
+          message,
+        };
+        status = message;
+      }
+      return false;
+    } finally {
+      checkingRemoteChange = false;
+    }
   }
 
   async function reloadActiveFile(expectedPath = activePath) {
@@ -1288,6 +1397,9 @@
 
   function markDirty() {
     fileSession = markFileSessionDirty(fileSession);
+    if (remoteChangeNotice.kind === "unchanged") {
+      remoteChangeNotice = { kind: "unknown" };
+    }
   }
 
   function currentEditorText() {
@@ -1607,6 +1719,10 @@
     void saveActiveFile();
   }
 
+  function requestRemoteChangeCheck() {
+    void checkActiveRemoteChange();
+  }
+
   function retryLastSaveFailure() {
     if (!canRetrySaveFailure(fileSession, lastSaveFailure)) {
       lastSaveFailure = null;
@@ -1678,6 +1794,8 @@
     largeFileScrollTarget = "none";
     largeFileAutoFillKey = "";
     resetLargeFileCache();
+    remoteChangeNotice = { kind: "unknown" };
+    lastSaveFailure = null;
     if (nextStatus) {
       status = nextStatus;
     }
@@ -1692,6 +1810,8 @@
     largeFileScrollTarget = "none";
     largeFileAutoFillKey = "";
     resetLargeFileCache();
+    remoteChangeNotice = { kind: "unknown" };
+    lastSaveFailure = null;
   }
 
   function applyLargeFileWindowResult(
@@ -1707,6 +1827,8 @@
     largeFilePageIndex = clampLargeFilePageIndex(pageIndex, result.metadata);
     largeViewMode = "page";
     largeFileWindow = result;
+    remoteChangeNotice = { kind: "unknown" };
+    lastSaveFailure = null;
   }
 
   function applyRenamedActivePath(oldPath: string, renamed: RemoteEntry) {
@@ -1716,6 +1838,8 @@
 
     const previousPath = activePath;
     fileSession = renameFileSessionPath(fileSession, oldPath, renamed.path, renamed.metadata);
+    remoteChangeNotice = { kind: "unknown" };
+    lastSaveFailure = null;
 
     if (previousPath === oldPath) {
       if (largeFileWindow) {
@@ -1882,6 +2006,35 @@
     return commandErrorKind(error) === "conflict";
   }
 
+  function remoteChangeNoticeLabel(session: FileSession, notice: RemoteChangeNotice) {
+    if (!noticeMatchesSession(session, notice)) {
+      return "";
+    }
+
+    switch (notice.kind) {
+      case "changed":
+        return "Remote changed";
+      case "unchanged":
+        return "Remote unchanged";
+      case "unavailable":
+        return "Check failed";
+      case "unknown":
+        return "";
+    }
+  }
+
+  function remoteChangeNoticeTooltip(session: FileSession, notice: RemoteChangeNotice) {
+    if (!noticeMatchesSession(session, notice)) {
+      return "";
+    }
+
+    if (notice.kind === "unavailable") {
+      return notice.message;
+    }
+
+    return remoteChangeNoticeLabel(session, notice);
+  }
+
   function validateEntryName(name: string) {
     if (!name) {
       return "Name is required";
@@ -1982,12 +2135,33 @@
           class="save-button"
           type="button"
           title="Save"
-          disabled={!activePath || activeMode !== "editor" || !dirty || busy}
+          disabled={!activePath || activeMode !== "editor" || !dirty || busy || checkingRemoteChange}
           onclick={requestActiveSave}
         >
           <Save size={15} />
           <span>Save</span>
         </button>
+        <button
+          class="save-button check-remote-button"
+          type="button"
+          title="Check remote changes"
+          disabled={!canCheckRemoteChange}
+          onclick={requestRemoteChangeCheck}
+        >
+          <span class="check-remote-icon" class:spin={checkingRemoteChange}>
+            <RefreshCw size={15} />
+          </span>
+          <span>Check</span>
+        </button>
+        {#if remoteChangeNoticeText}
+          <span
+            class="remote-change-notice"
+            class:changed={hasRemoteChangedNotice}
+            title={remoteChangeNoticeTitle}
+          >
+            {remoteChangeNoticeText}
+          </span>
+        {/if}
         {#if hasRetryableSaveFailure}
           <button
             class="save-button retry-save-button"

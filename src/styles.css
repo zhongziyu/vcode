@@ -106,6 +106,41 @@ textarea {
   margin-left: 0;
 }
 
+.check-remote-button {
+  margin-left: 0;
+}
+
+.spin {
+  animation: stream-poll-spin 0.9s linear infinite;
+}
+
+.check-remote-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+}
+
+.remote-change-notice {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  margin-left: 2px;
+  padding: 0 8px;
+  border: 1px solid #3c3c3c;
+  border-radius: 6px;
+  background: #2d2d30;
+  color: #9cdcfe;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.remote-change-notice.changed {
+  border-color: #6b5730;
+  color: #dcdcaa;
+}
+
 .connect-button {
   padding: 0 12px;
 }
