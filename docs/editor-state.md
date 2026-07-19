@@ -108,6 +108,21 @@ Every directory load captures the connection id, requested path, and generation 
 
 Current-directory refreshes after create/rename should use the same guarded load path. Changes in cached but non-active directories should emit a `DirectoryChange` notice so `FileTree.svelte` can refresh already loaded children without forcing navigation.
 
+## Connection Workflow
+
+`src/lib/connectionWorkflow.ts` owns the pure state for SSH connection attempts: start generation, host alias, backend attempt id, and whether the attempt is starting, connecting, stopping, or waiting for an already-finished cancel result.
+
+`src/App.svelte` should keep the actual backend calls:
+
+- `startConnectHost`
+- `runConnectHost`
+- `cancelConnectHost`
+- `disconnectHost`
+
+Connection state changes should go through `connectionWorkflow.ts`. Every started attempt captures a generation and, once available, the backend attempt id. Late start, run, stop, or failure results must be ignored if they no longer match the current workflow state.
+
+If `cancelConnectHost` reports that the attempt was canceled, App may clear `busy` and keep the app disconnected. If it reports that the connection already finished, App should not clear the attempt. It should move the workflow into the `finishing` phase and wait for the already-running `runConnectHost` result, because that result may still be a successful connection.
+
 ## Editor Text
 
 `editorText` is the last loaded or successfully saved baseline text for the session. It is not updated on every keystroke.

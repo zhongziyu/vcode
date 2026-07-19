@@ -149,6 +149,21 @@
     type DirectorySession,
   } from "./lib/directorySession";
   import {
+    applyConnectAttemptStarted,
+    beginConnectAttempt,
+    beginDisconnect,
+    beginStopConnect,
+    canStopConnecting,
+    createConnectionWorkflowState,
+    resolveConnectAttemptFailure,
+    resolveConnectAttemptFinished,
+    resolveStopConnect,
+    resolveStopConnectFailure,
+    type ConnectionWorkflowState,
+    type ConnectRunRequest,
+    type ConnectStartRequest,
+  } from "./lib/connectionWorkflow";
+  import {
     createDirtyPrompt,
     createLargeFilePrompt,
     createSaveConflictPrompt,
@@ -179,6 +194,8 @@
   let entries: RemoteEntry[] = directorySession.entries;
   let directoryChange: DirectoryChange | null = directorySession.directoryChange;
   let canGoUp = false;
+  let connectionWorkflow: ConnectionWorkflowState = createConnectionWorkflowState();
+  let canStopConnection = false;
   let status = "Idle";
   let fileSession: FileSession = createFileSession();
   let editorToolbarState: EditorToolbarState = createEditorToolbarState({
@@ -245,8 +262,6 @@
   let dirty = fileSession.dirty;
   let busy = false;
   let closingWindow = false;
-  let connectAttemptId = "";
-  let connectingHost = "";
   let dirtyPrompt: DirtyPrompt | null = null;
   let dirtyPromptPromise: Promise<DirtyChoice> | null = null;
   let saveConflictPrompt: SaveConflictPrompt | null = null;
@@ -270,6 +285,7 @@
   $: activeMode = fileSession.mode;
   $: dirty = fileSession.dirty;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
+  $: canStopConnection = canStopConnecting(connectionWorkflow);
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
   $: editorToolbarState = createEditorToolbarState({
     session: fileSession,
@@ -379,45 +395,82 @@
       return;
     }
 
-    const hostAlias = selectedHost;
+    const connect = beginConnectAttempt(connectionWorkflow, selectedHost);
+    if (connect.kind === "missingHost") {
+      return;
+    }
+
+    let activeRequest: ConnectStartRequest | ConnectRunRequest = connect.request;
+    connectionWorkflow = connect.state;
     busy = true;
-    connectingHost = hostAlias;
-    status = `Connecting to ${hostAlias}`;
+    status = `Connecting to ${connect.request.hostAlias}`;
 
     try {
-      const result = await startConnectHost(hostAlias);
-      connectAttemptId = result.attemptId;
-      status = `Connecting to ${hostAlias}`;
-      const outcome = await runConnectHost(result.attemptId);
-      await handleConnectAttemptFinished(outcome);
+      const result = await startConnectHost(connect.request.hostAlias);
+      const started = applyConnectAttemptStarted(
+        connectionWorkflow,
+        connect.request,
+        result.attemptId,
+      );
+      if (started.kind === "stale") {
+        return;
+      }
+
+      connectionWorkflow = started.state;
+      activeRequest = started.request;
+      status = `Connecting to ${started.request.hostAlias}`;
+
+      const outcome = await runConnectHost(started.request.attemptId);
+      await handleConnectAttemptFinished(outcome, started.request);
     } catch (error) {
-      connectingHost = "";
-      connectAttemptId = "";
+      const failure = resolveConnectAttemptFailure(connectionWorkflow, activeRequest);
+      if (failure.kind === "stale") {
+        return;
+      }
+
+      connectionWorkflow = failure.state;
       busy = false;
       status = errorMessage(error);
     }
   }
 
   async function stopConnecting() {
-    if (!connectAttemptId) {
+    const stop = beginStopConnect(connectionWorkflow);
+    if (stop.kind === "notConnecting") {
       return;
     }
 
-    const attemptId = connectAttemptId;
-    const hostAlias = connectingHost || selectedHost;
+    if (stop.kind === "alreadyStopping") {
+      status = "Connection stop already in progress";
+      return;
+    }
+
+    connectionWorkflow = stop.state;
+    const hostAlias = stop.request.hostAlias || selectedHost;
     status = `Stopping connection to ${hostAlias}`;
 
     try {
-      const canceled = await cancelConnectHost(attemptId);
-      if (connectAttemptId !== attemptId) {
+      const canceled = await cancelConnectHost(stop.request.attemptId);
+      const outcome = resolveStopConnect(connectionWorkflow, stop.request, canceled);
+      if (outcome.kind === "stale") {
         return;
       }
 
-      connectAttemptId = "";
-      connectingHost = "";
-      busy = false;
-      status = canceled ? `Stopped connecting to ${hostAlias}` : "Connection already finished";
+      connectionWorkflow = outcome.state;
+      if (outcome.kind === "stopped") {
+        busy = false;
+        status = `Stopped connecting to ${outcome.hostAlias}`;
+        return;
+      }
+
+      status = `Connection to ${outcome.hostAlias} already finished; waiting for result`;
     } catch (error) {
+      const failure = resolveStopConnectFailure(connectionWorkflow, stop.request);
+      if (failure.kind === "stale") {
+        return;
+      }
+
+      connectionWorkflow = failure.state;
       status = errorMessage(error);
     }
   }
@@ -431,15 +484,18 @@
       return;
     }
 
-    const nextConnectionId = connectionId;
-    const hostAlias = selectedHost || "host";
+    const disconnect = beginDisconnect(connectionId, selectedHost);
+    if (disconnect.kind === "notConnected") {
+      return;
+    }
+
     busy = true;
-    status = `Disconnecting from ${hostAlias}`;
+    status = `Disconnecting from ${disconnect.request.hostAlias}`;
 
     try {
-      await disconnectHost(nextConnectionId);
+      await disconnectHost(disconnect.request.connectionId);
       resetConnection();
-      status = `Disconnected from ${hostAlias}`;
+      status = `Disconnected from ${disconnect.request.hostAlias}`;
     } catch (error) {
       status = errorMessage(error);
     } finally {
@@ -447,31 +503,34 @@
     }
   }
 
-  async function handleConnectAttemptFinished(payload: ConnectAttemptFinished) {
-    if (payload.attemptId !== connectAttemptId) {
+  async function handleConnectAttemptFinished(
+    payload: ConnectAttemptFinished,
+    request: ConnectRunRequest,
+  ) {
+    const outcome = resolveConnectAttemptFinished(connectionWorkflow, request, payload);
+    if (outcome.kind === "stale") {
       return;
     }
 
-    connectAttemptId = "";
-    connectingHost = "";
+    connectionWorkflow = outcome.state;
     busy = false;
 
-    if (payload.status === "connected" && payload.connectionId && payload.rootPath) {
+    if (outcome.kind === "connected") {
       applyDirectorySession(
-        connectDirectorySession(directorySession, payload.connectionId, payload.rootPath),
+        connectDirectorySession(directorySession, outcome.connectionId, outcome.rootPath),
       );
       clearActiveFile("");
-      status = `Connected to ${payload.hostAlias}`;
-      await loadDirectory(payload.rootPath);
+      status = `Connected to ${outcome.hostAlias}`;
+      await loadDirectory(outcome.rootPath);
       return;
     }
 
-    if (payload.status === "canceled") {
-      status = payload.hostAlias ? `Stopped connecting to ${payload.hostAlias}` : "Connection stopped";
+    if (outcome.kind === "canceled") {
+      status = outcome.hostAlias ? `Stopped connecting to ${outcome.hostAlias}` : "Connection stopped";
       return;
     }
 
-    status = payload.error ? `Connection failed: ${payload.error}` : "Connection failed";
+    status = outcome.message;
   }
 
   async function loadDirectory(path: string) {
@@ -2097,7 +2156,7 @@
     <button class="connect-button" type="button" disabled={!selectedHost || busy} onclick={connectSelectedHost}>
       Connect
     </button>
-    <button class="stop-button" type="button" disabled={!connectAttemptId} onclick={stopConnecting}>
+    <button class="stop-button" type="button" disabled={!canStopConnection} onclick={stopConnecting}>
       <Square size={12} />
       <span>Stop</span>
     </button>
