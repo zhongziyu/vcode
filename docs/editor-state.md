@@ -258,7 +258,22 @@ The check result is only a hint in the UI. It must not overwrite local text, cle
 
 If the active editor session already has a matching `changed` notice, a normal Save should show the same conflict choice before calling the backend. This avoids a save attempt that is already known to be unsafe. Scoped saves such as Retry, Reload-triggered save prompts, or explicit Overwrite should keep using their existing paths and still rely on backend conflict handling.
 
-Late check results must be scoped to the same connection, path, editor document version, and metadata object they started with. If the user switches files, reloads, or saves while a check is in flight, App should ignore the stale result.
+`src/lib/remoteChangeWorkflow.ts` owns the freshness rules for manual remote-change checks. A check request captures:
+
+- connection id
+- path
+- metadata object
+- editor document version
+- generation
+
+`src/App.svelte` should keep the actual `statPath` call, then apply success or failure only through:
+
+- `resolveRemoteChangeCheckSuccess`
+- `resolveRemoteChangeCheckFailure`
+
+Late check results must be scoped to the same connection, path, editor document version, and metadata object they started with. If the user switches files, reloads, saves, renames the active file, or opens a large-file view while a check is in flight, App should ignore the stale result.
+
+Opening, closing, or renaming the active file should call `invalidateRemoteChangeChecks` so an old `statPath` result cannot attach an unavailable or changed notice to the wrong file.
 
 ## Prompt Safety
 

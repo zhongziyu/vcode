@@ -125,10 +125,17 @@
     type SaveRetryState,
   } from "./lib/saveWorkflow";
   import {
-    checkRemoteMetadataChange,
     knownRemoteChangeConflict,
     type RemoteChangeNotice,
   } from "./lib/remoteChange";
+  import {
+    beginRemoteChangeCheck,
+    createRemoteChangeWorkflowState,
+    invalidateRemoteChangeChecks,
+    resolveRemoteChangeCheckFailure,
+    resolveRemoteChangeCheckSuccess,
+    type RemoteChangeWorkflowState,
+  } from "./lib/remoteChangeWorkflow";
   import {
     createEditorToolbarState,
     type EditorToolbarState,
@@ -292,6 +299,7 @@
   let saveConflictPromptPromise: Promise<SaveConflictChoice> | null = null;
   let lastSaveFailure: SaveRetryState | null = null;
   let remoteChangeNotice: RemoteChangeNotice = { kind: "unknown" };
+  let remoteChangeWorkflow: RemoteChangeWorkflowState = createRemoteChangeWorkflowState();
   let checkingRemoteChange = false;
   let largeFilePrompt: LargeFilePrompt | null = null;
   let largeFilePromptPromise: Promise<LargeFileChoice> | null = null;
@@ -1151,54 +1159,57 @@
   }
 
   async function checkActiveRemoteChange() {
-    if (!connectionId || activeMode !== "editor" || !activePath || !activeMetadata) {
-      status = activeMode === "largeView" ? "Large file view is read-only" : "No file to check";
-      return false;
-    }
-
     if (busy || checkingRemoteChange) {
       status = "Wait for the current operation";
       return false;
     }
 
-    const checkConnectionId = connectionId;
-    const checkPath = activePath;
-    const checkMetadata = activeMetadata;
-    const checkDocumentVersion = editorDocumentVersion;
+    const check = beginRemoteChangeCheck({
+      state: remoteChangeWorkflow,
+      session: fileSession,
+      connectionId,
+    });
+    remoteChangeWorkflow = check.state;
+
+    switch (check.kind) {
+      case "notConnected":
+        status = "Not connected";
+        return false;
+      case "notEditor":
+        status = activeMode === "largeView" ? "Large file view is read-only" : "No file to check";
+        return false;
+      case "missingActiveFile":
+        status = "No file to check";
+        return false;
+      case "ready":
+        break;
+    }
+
+    const request = check.request;
     checkingRemoteChange = true;
-    status = `Checking ${checkPath}`;
+    status = `Checking ${request.path}`;
 
     try {
-      const metadata = await statPath(checkConnectionId, checkPath);
-      if (
-        connectionId !== checkConnectionId ||
-        activePath !== checkPath ||
-        editorDocumentVersion !== checkDocumentVersion ||
-        fileSession.metadata !== checkMetadata
-      ) {
-        return false;
-      }
+      const metadata = await statPath(request.connectionId, request.path);
+      const result = resolveRemoteChangeCheckSuccess(
+        remoteChangeWorkflow,
+        request,
+        connectionId,
+        fileSession,
+        metadata,
+      );
+      remoteChangeWorkflow = result.state;
 
-      const result = checkRemoteMetadataChange(fileSession, metadata, checkPath);
       switch (result.kind) {
         case "unchanged":
-          remoteChangeNotice = {
-            kind: "unchanged",
-            path: result.path,
-            metadata: result.metadata,
-          };
+          remoteChangeNotice = result.notice;
           status = "Remote unchanged";
           return true;
         case "changed":
-          remoteChangeNotice = {
-            kind: "changed",
-            path: result.path,
-            details: result.details,
-          };
+          remoteChangeNotice = result.notice;
           status = "Remote file changed";
           return false;
-        case "staleActiveFile":
-          status = `Check canceled; ${result.expectedPath} is no longer active`;
+        case "stale":
           return false;
         case "missingActiveFile":
           status = "No file to check";
@@ -1208,14 +1219,18 @@
           return false;
       }
     } catch (error) {
-      if (activePath === checkPath && connectionId === checkConnectionId) {
-        const message = errorMessage(error);
-        remoteChangeNotice = {
-          kind: "unavailable",
-          path: checkPath,
-          message,
-        };
-        status = message;
+      const result = resolveRemoteChangeCheckFailure(
+        remoteChangeWorkflow,
+        request,
+        connectionId,
+        fileSession,
+        errorMessage(error),
+      );
+      remoteChangeWorkflow = result.state;
+
+      if (result.kind === "failed") {
+        remoteChangeNotice = result.notice;
+        status = result.notice.message;
       }
       return false;
     } finally {
@@ -2215,6 +2230,7 @@
 
   function clearActiveFile(nextStatus: string) {
     openFileWorkflow = invalidateOpenFileRequests(openFileWorkflow);
+    remoteChangeWorkflow = invalidateRemoteChangeChecks(remoteChangeWorkflow);
     stopLargeFileStream("reset");
     fileSession = clearFileSession(fileSession);
     largeViewMode = "page";
@@ -2230,6 +2246,7 @@
   }
 
   function applyOpenFileResult(result: OpenFileResult) {
+    remoteChangeWorkflow = invalidateRemoteChangeChecks(remoteChangeWorkflow);
     stopLargeFileStream("reset");
     fileSession = openEditorFileSession(fileSession, result);
     largeViewMode = "page";
@@ -2245,6 +2262,7 @@
     result: FileWindowResult,
     pageIndex = largeFilePageIndexFromResult(result),
   ) {
+    remoteChangeWorkflow = invalidateRemoteChangeChecks(remoteChangeWorkflow);
     stopLargeFileStream("reset");
     if (activePath !== result.path || largeFileCache.snapshot !== largeFileSnapshotKey(result.metadata)) {
       resetLargeFileCache(result.metadata);
@@ -2263,6 +2281,7 @@
       return;
     }
 
+    remoteChangeWorkflow = invalidateRemoteChangeChecks(remoteChangeWorkflow);
     const previousPath = activePath;
     fileSession = renameFileSessionPath(fileSession, oldPath, renamed.path, renamed.metadata);
     remoteChangeNotice = { kind: "unknown" };
