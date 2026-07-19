@@ -25,6 +25,10 @@
     treeItemTabIndex,
     type FileTreeModelState,
   } from "./fileTreeModel";
+  import {
+    createBlankTreeContextMenuItems,
+    createEntryTreeContextMenuItems,
+  } from "./treeContextMenuModel";
 
   type TreeMenu =
     | { kind: "entry"; entry: RemoteEntry; x: number; y: number }
@@ -520,14 +524,19 @@
     treeState = selectFileTreeRowKey(treeState, entry.path);
     const { x, y } = clampContextMenuPosition(clientX, clientY);
     contextMenu = { kind: "entry", entry, x, y };
-    activeContextMenuItems = entryContextMenuItems(entry);
+    activeContextMenuItems = createEntryTreeContextMenuItems({
+      entry,
+      expanded: isTreePathExpanded(entry.path),
+      loaded: hasLoadedTreeChildren(entry.path),
+      loading: isTreePathLoading(entry.path),
+    });
     onStatus(`Selected ${entry.path}`);
   }
 
   function showBlankContextMenu(clientX: number, clientY: number) {
     const { x, y } = clampContextMenuPosition(clientX, clientY);
     contextMenu = { kind: "blank", x, y };
-    activeContextMenuItems = blankContextMenuItems();
+    activeContextMenuItems = createBlankTreeContextMenuItems();
   }
 
   function findTreeContextTargetAt(clientX: number, clientY: number): TreeContextTarget | null {
@@ -607,52 +616,6 @@
   function closeContextMenu() {
     contextMenu = null;
     activeContextMenuItems = [];
-  }
-
-  function blankContextMenuItems(): ContextMenuItem[] {
-    return [
-      { id: "newFile", label: "New File" },
-      { id: "newDirectory", label: "New Folder" },
-      { id: "refresh", label: "Refresh", separatorBefore: true },
-    ];
-  }
-
-  function entryContextMenuItems(entry: RemoteEntry): ContextMenuItem[] {
-    const items: ContextMenuItem[] = [
-      {
-        id: "open",
-        label:
-          entry.metadata.kind === "directory"
-            ? isTreePathExpanded(entry.path)
-              ? "Collapse"
-              : "Expand"
-            : "Open",
-      },
-    ];
-
-    if (entry.metadata.kind === "directory") {
-      items.push(
-        { id: "newFile", label: "New File", separatorBefore: true },
-        { id: "newDirectory", label: "New Folder" },
-      );
-    } else if (entry.metadata.kind === "file") {
-      items.push({ id: "openViewer", label: "Open with Viewer" });
-    }
-
-    items.push(
-      { id: "rename", label: "Rename", separatorBefore: entry.metadata.kind !== "directory" },
-      { id: "copyPath", label: "Copy Path" },
-      {
-        id: "refresh",
-        label: "Refresh",
-        separatorBefore: true,
-        disabled:
-          entry.metadata.kind === "directory" &&
-          (!hasLoadedTreeChildren(entry.path) || isTreePathLoading(entry.path)),
-      },
-    );
-
-    return items;
   }
 
   async function selectContextMenuItem(id: string) {

@@ -76,7 +76,9 @@ Calling pure functions with explicit arguments is fine. For example, formatting 
 
 `src/lib/fileTreeModel.ts` owns the pure state for visible tree rows, selected row key, expanded directories, loading directories, lazily loaded child entries, and the soft cache limit for loaded tree directories.
 
-`src/lib/FileTree.svelte` should keep browser-coupled behavior such as focus, scroll, keyboard event handling, context menu positioning, clipboard writes, and invoking parent callbacks. Row generation and cache pruning should go through the model so virtual scrolling and richer keyboard navigation can be added without rewriting tree state rules.
+`src/lib/treeContextMenuModel.ts` owns the pure context menu rules for blank areas, files, directories, loaded directory refresh state, and viewer entry points.
+
+`src/lib/FileTree.svelte` should keep browser-coupled behavior such as focus, scroll, keyboard event handling, context menu positioning, clipboard writes, and invoking parent callbacks. Row generation, cache pruning, and menu item generation should go through models so virtual scrolling and richer keyboard navigation can be added without rewriting tree state rules.
 
 ## Editor Text
 
