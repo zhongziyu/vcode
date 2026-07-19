@@ -66,6 +66,12 @@ Calling pure functions with explicit arguments is fine. For example, formatting 
 
 `src/App.svelte` should keep the actual behavior functions, such as save, close, check, and retry. App should not duplicate toolbar button enablement rules or notice labels in reactive statements. Keeping this as a model makes the current single active file easier to grow into multi-tab sessions later.
 
+## Status Bar State
+
+`src/lib/statusBarModel.ts` owns the pure text state for the bottom status bar, including host, path, editor metadata, large-view page metadata, and stream buffer summaries. `src/lib/StatusBar.svelte` should render only those four text fields.
+
+`src/App.svelte` should pass raw state into the model instead of formatting status bar strings inline. This keeps directory, editor, large-view, and stream status text from becoming another mixed state machine inside App.
+
 ## Editor Text
 
 `editorText` is the last loaded or successfully saved baseline text for the session. It is not updated on every keystroke.

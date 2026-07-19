@@ -12,6 +12,7 @@
   import EditorToolbar from "./lib/EditorToolbar.svelte";
   import FileTree from "./lib/FileTree.svelte";
   import LargeFileViewer from "./lib/LargeFileViewer.svelte";
+  import StatusBar from "./lib/StatusBar.svelte";
   import CreateEntryDialog from "./lib/dialogs/CreateEntryDialog.svelte";
   import DirtyChangesDialog from "./lib/dialogs/DirtyChangesDialog.svelte";
   import LargeFileDialog from "./lib/dialogs/LargeFileDialog.svelte";
@@ -41,13 +42,11 @@
     type ConnectAttemptFinished,
     type FileWindowEncoding,
     type FileWindowResult,
-    type LineEnding,
     type OpenFileResult,
     type RemoteEntry,
     type RemoteMetadata,
     type SaveConflictDetails,
     type SshHost,
-    type TextEncoding,
   } from "./lib/api";
   import type { CreateEntryKind, DirectoryChange } from "./lib/fileTreeTypes";
   import {
@@ -100,6 +99,10 @@
     createEditorToolbarState,
     type EditorToolbarState,
   } from "./lib/editorToolbarModel";
+  import {
+    createStatusBarState,
+    type StatusBarState,
+  } from "./lib/statusBarModel";
 
   type DirtyPrompt = {
     filePath: string;
@@ -123,7 +126,6 @@
   let currentPath = ".";
   let canGoUp = false;
   let status = "Idle";
-  let fileMetaText = "0 entries";
   let fileSession: FileSession = createFileSession();
   let editorToolbarState: EditorToolbarState = createEditorToolbarState({
     session: fileSession,
@@ -133,11 +135,21 @@
     remoteChangeNotice: { kind: "unknown" },
     lastSaveFailure: null,
   });
+  let statusBarState: StatusBarState = createStatusBarState({
+    selectedHost,
+    currentPath,
+    entryCount: 0,
+    session: fileSession,
+    largeViewMode: "page",
+    largeFileWindow: null,
+    largeFilePageIndex: 1,
+    streamOffset: 0,
+    streamBufferBytes: 0,
+    status,
+  });
   let editorText = fileSession.editorText;
   let activePath = fileSession.path;
   let activeMetadata = fileSession.metadata;
-  let activeEncoding = fileSession.encoding;
-  let activeLineEnding = fileSession.lineEnding;
   let activeMode = fileSession.mode;
   let largeViewMode: LargeViewMode = "page";
   let largeFileWindow: FileWindowResult | null = null;
@@ -189,8 +201,6 @@
   $: editorText = fileSession.editorText;
   $: activePath = fileSession.path;
   $: activeMetadata = fileSession.metadata;
-  $: activeEncoding = fileSession.encoding;
-  $: activeLineEnding = fileSession.lineEnding;
   $: activeMode = fileSession.mode;
   $: dirty = fileSession.dirty;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
@@ -203,17 +213,18 @@
     remoteChangeNotice,
     lastSaveFailure,
   });
-  $: {
-    if (!activePath || !activeMetadata) {
-      fileMetaText = `${entries.length} entries`;
-    } else if (activeMode === "largeView" && largeFileWindow) {
-      fileMetaText = largeViewMode === "stream"
-        ? `Stream | ${formatBytes(streamOffset)} | buffer ${formatBytes(streamBufferBytes)}`
-        : `View ${largeFilePageIndex}/${largeFileTotalPages(activeMetadata)} | ${formatBytes(activeMetadata.size)}`;
-    } else {
-      fileMetaText = `${formatEncoding(activeEncoding)} | ${formatLineEnding(activeLineEnding)} | ${formatBytes(activeMetadata.size)}`;
-    }
-  }
+  $: statusBarState = createStatusBarState({
+    selectedHost,
+    currentPath,
+    entryCount: entries.length,
+    session: fileSession,
+    largeViewMode,
+    largeFileWindow,
+    largeFilePageIndex,
+    streamOffset,
+    streamBufferBytes,
+    status,
+  });
 
   onMount(() => {
     const handleKeydown = (event: KeyboardEvent) => {
@@ -1898,31 +1909,6 @@
     return path.startsWith(parent);
   }
 
-  function formatEncoding(encoding: TextEncoding) {
-    if (encoding === "utf8") {
-      return "UTF-8";
-    }
-
-    if (encoding === "utf8Bom") {
-      return "UTF-8 BOM";
-    }
-
-    return encoding.other.label;
-  }
-
-  function formatLineEnding(lineEnding: LineEnding) {
-    switch (lineEnding) {
-      case "lf":
-        return "LF";
-      case "crlf":
-        return "CRLF";
-      case "cr":
-        return "CR";
-      case "mixed":
-        return "Mixed";
-    }
-  }
-
   function errorMessage(error: unknown) {
     if (typeof error === "string") {
       return error;
@@ -2129,12 +2115,7 @@
     </section>
   </section>
 
-  <footer class="statusbar">
-    <span>{selectedHost || "Disconnected"}</span>
-    <span>{activePath ? `${dirty ? "* " : ""}${activePath}` : currentPath || "-"}</span>
-    <span>{fileMetaText}</span>
-    <span>{status}</span>
-  </footer>
+  <StatusBar state={statusBarState} />
 
   {#if dirtyPrompt}
     <DirtyChangesDialog
