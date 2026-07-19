@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { RemoteEntry, RemoteFileKind, RemoteMetadata } from "./api";
 import {
+  applyFileTreeChildrenLoadFailure,
+  applyFileTreeChildrenLoadSuccess,
+  beginFileTreeChildrenLoad,
   createFileTreeModelState,
   currentFileTreeRowIndex,
   fileTreeRowKey,
   findFileTreeParentRowIndex,
   hasLoadedFileTreeChildren,
+  isFileTreeChildrenLoadCurrent,
   isFileTreePathExpanded,
   isFileTreePathLoading,
   parentTreeKey,
@@ -87,7 +91,8 @@ describe("fileTreeModel", () => {
     let state = resetFileTreeModelState(input);
 
     state = setFileTreePathExpanded(state, src.path, true, input);
-    state = setFileTreePathLoading(state, src.path, true, input);
+    const load = beginFileTreeChildrenLoad(state, src.path, input);
+    state = load.state;
     state = setFileTreeChildren(state, src.path, [entry("/work/src/main.py", "file")], input);
     state = selectFileTreeRowKey(state, src.path);
 
@@ -99,6 +104,7 @@ describe("fileTreeModel", () => {
     expect(state.selectedTreeKey).toBe("");
     expect(isFileTreePathExpanded(state, src.path)).toBe(false);
     expect(isFileTreePathLoading(state, src.path)).toBe(false);
+    expect(isFileTreeChildrenLoadCurrent(state, load.request)).toBe(false);
     expect(hasLoadedFileTreeChildren(state, src.path)).toBe(false);
     expect(state.loadedTreePathOrder).toEqual([]);
   });
@@ -144,6 +150,95 @@ describe("fileTreeModel", () => {
     expect(hasLoadedFileTreeChildren(state, two.path)).toBe(false);
     expect(hasLoadedFileTreeChildren(state, three.path)).toBe(true);
     expect(state.loadedTreePathOrder).toEqual([one.path, three.path]);
+  });
+
+  it("starts child loads with per-path request generations", () => {
+    const src = entry("/work/src", "directory");
+    const input = { entries: [src], canNavigateUp: false };
+    const state = setFileTreePathExpanded(resetFileTreeModelState(input), src.path, true, input);
+
+    const load = beginFileTreeChildrenLoad(state, src.path, input);
+
+    expect(load.request).toEqual({ path: src.path, generation: 1 });
+    expect(load.state.childLoadGeneration).toBe(1);
+    expect(isFileTreePathLoading(load.state, src.path)).toBe(true);
+    expect(isFileTreeChildrenLoadCurrent(load.state, load.request)).toBe(true);
+  });
+
+  it("applies fresh child load results and clears the loading request", () => {
+    const src = entry("/work/src", "directory");
+    const main = entry("/work/src/main.py", "file");
+    const input = { entries: [src], canNavigateUp: false };
+    const expanded = setFileTreePathExpanded(resetFileTreeModelState(input), src.path, true, input);
+    const load = beginFileTreeChildrenLoad(expanded, src.path, input);
+
+    const result = applyFileTreeChildrenLoadSuccess(load.state, load.request, [main], input);
+
+    expect(result.kind).toBe("loaded");
+    expect(isFileTreePathLoading(result.state, src.path)).toBe(false);
+    expect(isFileTreeChildrenLoadCurrent(result.state, load.request)).toBe(false);
+    expect(hasLoadedFileTreeChildren(result.state, src.path)).toBe(true);
+    expect(rowKeys(result.state.treeRows)).toEqual([src.path, main.path]);
+  });
+
+  it("ignores stale child load results after a later request starts for the same path", () => {
+    const src = entry("/work/src", "directory");
+    const main = entry("/work/src/main.py", "file");
+    const input = { entries: [src], canNavigateUp: false };
+    let state = setFileTreePathExpanded(resetFileTreeModelState(input), src.path, true, input);
+    const firstLoad = beginFileTreeChildrenLoad(state, src.path, input);
+    const secondLoad = beginFileTreeChildrenLoad(firstLoad.state, src.path, input);
+    state = secondLoad.state;
+
+    const stale = applyFileTreeChildrenLoadSuccess(state, firstLoad.request, [main], input);
+
+    expect(stale.kind).toBe("stale");
+    expect(isFileTreePathLoading(stale.state, src.path)).toBe(true);
+    expect(hasLoadedFileTreeChildren(stale.state, src.path)).toBe(false);
+    expect(isFileTreeChildrenLoadCurrent(stale.state, secondLoad.request)).toBe(true);
+  });
+
+  it("ignores child load results after the directory view resets", () => {
+    const src = entry("/work/src", "directory");
+    const input = { entries: [src], canNavigateUp: false };
+    const expanded = setFileTreePathExpanded(resetFileTreeModelState(input), src.path, true, input);
+    const load = beginFileTreeChildrenLoad(expanded, src.path, input);
+    const reset = resetFileTreeModelState({
+      entries: [entry("/tmp/app.log", "file")],
+      canNavigateUp: true,
+    });
+
+    const stale = applyFileTreeChildrenLoadSuccess(
+      reset,
+      load.request,
+      [entry("/work/src/main.py", "file")],
+      {
+        entries: [entry("/tmp/app.log", "file")],
+        canNavigateUp: true,
+      },
+    );
+
+    expect(stale.kind).toBe("stale");
+    expect(rowKeys(stale.state.treeRows)).toEqual([parentTreeKey, "/tmp/app.log"]);
+  });
+
+  it("clears current child load failures and can collapse initial expansions", () => {
+    const src = entry("/work/src", "directory");
+    const input = { entries: [src], canNavigateUp: false };
+    const expanded = setFileTreePathExpanded(resetFileTreeModelState(input), src.path, true, input);
+    const load = beginFileTreeChildrenLoad(expanded, src.path, input);
+
+    const failed = applyFileTreeChildrenLoadFailure(
+      load.state,
+      load.request,
+      input,
+      { collapse: true },
+    );
+
+    expect(failed.kind).toBe("failed");
+    expect(isFileTreePathLoading(failed.state, src.path)).toBe(false);
+    expect(isFileTreePathExpanded(failed.state, src.path)).toBe(false);
+    expect(isFileTreeChildrenLoadCurrent(failed.state, load.request)).toBe(false);
   });
 
   it("derives keyboard navigation indexes and tab stops", () => {

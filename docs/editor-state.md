@@ -80,6 +80,16 @@ Calling pure functions with explicit arguments is fine. For example, formatting 
 
 `src/lib/FileTree.svelte` should keep browser-coupled behavior such as focus, scroll, keyboard event handling, context menu positioning, clipboard writes, and invoking parent callbacks. Row generation, cache pruning, and menu item generation should go through models so virtual scrolling and richer keyboard navigation can be added without rewriting tree state rules.
 
+Subdirectory loads inside the tree should use the per-path request generation helpers in `fileTreeModel.ts`:
+
+- `beginFileTreeChildrenLoad`
+- `applyFileTreeChildrenLoadSuccess`
+- `applyFileTreeChildrenLoadFailure`
+
+Do not apply `onLoadChildren` results directly. A slow child-load or refresh result should be ignored if the tree reset, the host session changed, the directory path detached from the visible tree, or a newer request for the same path started first.
+
+`FileTree.svelte` receives a `treeSessionKey` from App and resets tree state when that key changes. This prevents expanded state, child caches, or in-flight child loads from crossing between SSH sessions even when two hosts report the same root path.
+
 ## Directory Session
 
 `src/lib/directorySession.ts` owns the pure state for the current remote directory: connection id, current path, top-level entries, directory load generation, and directory-change notices for cached tree folders.

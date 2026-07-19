@@ -2116,6 +2116,7 @@
   <section class="workspace">
     <FileTree
       connected={Boolean(connectionId)}
+      treeSessionKey={connectionId}
       {entries}
       {currentPath}
       {directoryChange}

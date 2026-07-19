@@ -14,16 +14,37 @@ export type FileTreeModelState = {
   selectedTreeKey: string;
   expandedTreePaths: Set<string>;
   loadingTreePaths: Set<string>;
+  childLoadGeneration: number;
+  childLoadRequestsByPath: Record<string, number>;
   childEntriesByPath: Record<string, RemoteEntry[]>;
   loadedTreePathOrder: string[];
   treeRows: TreeRow[];
 };
+
+export type FileTreeChildrenLoadRequest = {
+  path: string;
+  generation: number;
+};
+
+export type ApplyFileTreeChildrenLoadResult =
+  | { kind: "loaded"; state: FileTreeModelState }
+  | { kind: "stale"; state: FileTreeModelState };
+
+export type FileTreeChildrenLoadFailureOptions = {
+  collapse?: boolean;
+};
+
+export type ApplyFileTreeChildrenLoadFailureResult =
+  | { kind: "failed"; state: FileTreeModelState }
+  | { kind: "stale"; state: FileTreeModelState };
 
 export function createFileTreeModelState(): FileTreeModelState {
   return {
     selectedTreeKey: "",
     expandedTreePaths: new Set(),
     loadingTreePaths: new Set(),
+    childLoadGeneration: 0,
+    childLoadRequestsByPath: {},
     childEntriesByPath: {},
     loadedTreePathOrder: [],
     treeRows: [],
@@ -98,9 +119,108 @@ export function setFileTreePathLoading(
     {
       ...state,
       loadingTreePaths: setPathMembership(state.loadingTreePaths, path, loading),
+      childLoadRequestsByPath: loading
+        ? state.childLoadRequestsByPath
+        : omitPath(state.childLoadRequestsByPath, path),
     },
     input,
   );
+}
+
+export function beginFileTreeChildrenLoad(
+  state: FileTreeModelState,
+  path: string,
+  input: FileTreeModelInput,
+): { state: FileTreeModelState; request: FileTreeChildrenLoadRequest } {
+  const generation = state.childLoadGeneration + 1;
+  const request = { path, generation };
+  const nextState = rebuildFileTreeRows(
+    {
+      ...state,
+      childLoadGeneration: generation,
+      childLoadRequestsByPath: {
+        ...state.childLoadRequestsByPath,
+        [path]: generation,
+      },
+      loadingTreePaths: setPathMembership(state.loadingTreePaths, path, true),
+    },
+    input,
+  );
+
+  return { state: nextState, request };
+}
+
+export function applyFileTreeChildrenLoadSuccess(
+  state: FileTreeModelState,
+  request: FileTreeChildrenLoadRequest,
+  children: RemoteEntry[],
+  input: FileTreeModelInput,
+): ApplyFileTreeChildrenLoadResult {
+  if (!isFileTreeChildrenLoadCurrent(state, request)) {
+    return { kind: "stale", state };
+  }
+
+  const childEntriesByPath = {
+    ...state.childEntriesByPath,
+    [request.path]: children,
+  };
+  const loadedTreePathOrder = touchLoadedTreePath(state.loadedTreePathOrder, request.path);
+  const loadingTreePaths = setPathMembership(state.loadingTreePaths, request.path, false);
+  const childLoadRequestsByPath = omitPath(state.childLoadRequestsByPath, request.path);
+  const limitedCache = enforceLoadedTreePathLimit(
+    childEntriesByPath,
+    loadedTreePathOrder,
+    state.expandedTreePaths,
+    loadingTreePaths,
+    input.maxCachedTreeDirectories ?? DEFAULT_MAX_CACHED_TREE_DIRECTORIES,
+  );
+
+  return {
+    kind: "loaded",
+    state: rebuildFileTreeRows(
+      {
+        ...state,
+        loadingTreePaths,
+        childLoadRequestsByPath,
+        childEntriesByPath: limitedCache.childEntriesByPath,
+        loadedTreePathOrder: limitedCache.loadedTreePathOrder,
+      },
+      input,
+    ),
+  };
+}
+
+export function applyFileTreeChildrenLoadFailure(
+  state: FileTreeModelState,
+  request: FileTreeChildrenLoadRequest,
+  input: FileTreeModelInput,
+  options: FileTreeChildrenLoadFailureOptions = {},
+): ApplyFileTreeChildrenLoadFailureResult {
+  if (!isFileTreeChildrenLoadCurrent(state, request)) {
+    return { kind: "stale", state };
+  }
+
+  return {
+    kind: "failed",
+    state: rebuildFileTreeRows(
+      {
+        ...state,
+        expandedTreePaths: options.collapse
+          ? setPathMembership(state.expandedTreePaths, request.path, false)
+          : state.expandedTreePaths,
+        loadingTreePaths: setPathMembership(state.loadingTreePaths, request.path, false),
+        childLoadRequestsByPath: omitPath(state.childLoadRequestsByPath, request.path),
+      },
+      input,
+    ),
+  };
+}
+
+export function isFileTreeChildrenLoadCurrent(
+  state: FileTreeModelState,
+  request: FileTreeChildrenLoadRequest,
+) {
+  return state.childLoadRequestsByPath[request.path] === request.generation;
 }
 
 export function setFileTreeChildren(
@@ -231,6 +351,7 @@ function pruneDetachedDirectoryState(
     ...state,
     expandedTreePaths: intersectPathSet(state.expandedTreePaths, visibleDirectories),
     loadingTreePaths: intersectPathSet(state.loadingTreePaths, visibleDirectories),
+    childLoadRequestsByPath: prunePathRecord(state.childLoadRequestsByPath, visibleDirectories),
     childEntriesByPath: pruneChildEntries(state.childEntriesByPath, visibleDirectories),
     loadedTreePathOrder: state.loadedTreePathOrder.filter((path) => visibleDirectories.has(path)),
   };
@@ -277,6 +398,28 @@ function setPathMembership(source: Set<string>, path: string, present: boolean) 
 
 function touchLoadedTreePath(loadedTreePathOrder: string[], path: string) {
   return [...loadedTreePathOrder.filter((loadedPath) => loadedPath !== path), path];
+}
+
+function omitPath<T>(source: Record<string, T>, path: string) {
+  if (!Object.prototype.hasOwnProperty.call(source, path)) {
+    return source;
+  }
+
+  const next = { ...source };
+  delete next[path];
+  return next;
+}
+
+function prunePathRecord<T>(source: Record<string, T>, allowedPaths: Set<string>) {
+  const next: Record<string, T> = {};
+
+  for (const [path, value] of Object.entries(source)) {
+    if (allowedPaths.has(path)) {
+      next[path] = value;
+    }
+  }
+
+  return next;
 }
 
 function enforceLoadedTreePathLimit(

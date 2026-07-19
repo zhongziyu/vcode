@@ -6,6 +6,9 @@
   import type { ContextMenuItem, CreateEntryKind, DirectoryChange, TreeRow } from "./fileTreeTypes";
   import {
     DEFAULT_MAX_CACHED_TREE_DIRECTORIES,
+    applyFileTreeChildrenLoadFailure,
+    applyFileTreeChildrenLoadSuccess,
+    beginFileTreeChildrenLoad,
     clearFileTreeSelection,
     createFileTreeModelState,
     currentFileTreeRowIndex,
@@ -19,9 +22,7 @@
     rebuildFileTreeRows,
     resetFileTreeModelState,
     selectFileTreeRowKey,
-    setFileTreeChildren,
     setFileTreePathExpanded,
-    setFileTreePathLoading,
     treeItemTabIndex,
     type FileTreeModelState,
   } from "./fileTreeModel";
@@ -39,6 +40,7 @@
   };
 
   export let connected = false;
+  export let treeSessionKey = "";
   export let entries: RemoteEntry[] = [];
   export let currentPath = ".";
   export let directoryChange: DirectoryChange | null = null;
@@ -61,6 +63,7 @@
   let activeContextMenuItems: ContextMenuItem[] = [];
   let previousEntries: RemoteEntry[] | null = null;
   let previousPath = "";
+  let previousTreeSessionKey = "";
   let previousCanNavigateUp = false;
   let previousDirectoryChangeVersion = 0;
   let treeElement: HTMLDivElement | null = null;
@@ -87,10 +90,12 @@
     };
   });
 
-  $: if (currentPath !== previousPath) {
+  $: if (treeSessionKey !== previousTreeSessionKey || currentPath !== previousPath) {
+    previousTreeSessionKey = treeSessionKey;
     previousPath = currentPath;
     previousCanNavigateUp = canNavigateUp;
     previousEntries = entries;
+    previousDirectoryChangeVersion = directoryChange?.version ?? 0;
     treeState = resetFileTreeModelState(treeModelInput());
   }
 
@@ -401,18 +406,37 @@
       return;
     }
 
-    setTreePathLoading(path, true);
+    const load = beginFileTreeChildrenLoad(treeState, path, treeModelInput());
+    treeState = load.state;
     onStatus(`Loading ${path}`);
 
     try {
       const children = await onLoadChildren(path);
-      setTreeChildren(path, children);
+      const result = applyFileTreeChildrenLoadSuccess(
+        treeState,
+        load.request,
+        children,
+        treeModelInput(),
+      );
+      if (result.kind === "stale") {
+        return;
+      }
+
+      treeState = result.state;
       onStatus(`${children.length} entries in ${path}`);
     } catch (error) {
-      setTreePathExpanded(path, false);
+      const result = applyFileTreeChildrenLoadFailure(
+        treeState,
+        load.request,
+        treeModelInput(),
+        { collapse: true },
+      );
+      if (result.kind === "stale") {
+        return;
+      }
+
+      treeState = result.state;
       onStatus(errorMessage(error));
-    } finally {
-      setTreePathLoading(path, false);
     }
   }
 
@@ -441,21 +465,36 @@
       return;
     }
 
-    setTreePathLoading(path, true);
+    const load = beginFileTreeChildrenLoad(treeState, path, treeModelInput());
+    treeState = load.state;
     if (announce) {
       onStatus(`Refreshing ${path}`);
     }
 
     try {
       const children = await onLoadChildren(path);
-      setTreeChildren(path, children);
+      const result = applyFileTreeChildrenLoadSuccess(
+        treeState,
+        load.request,
+        children,
+        treeModelInput(),
+      );
+      if (result.kind === "stale") {
+        return;
+      }
+
+      treeState = result.state;
       if (announce) {
         onStatus(`Refreshed ${children.length} entries in ${path}`);
       }
     } catch (error) {
+      const result = applyFileTreeChildrenLoadFailure(treeState, load.request, treeModelInput());
+      if (result.kind === "stale") {
+        return;
+      }
+
+      treeState = result.state;
       onStatus(errorMessage(error));
-    } finally {
-      setTreePathLoading(path, false);
     }
   }
 
@@ -473,14 +512,6 @@
 
   function setTreePathExpanded(path: string, expanded: boolean) {
     treeState = setFileTreePathExpanded(treeState, path, expanded, treeModelInput());
-  }
-
-  function setTreePathLoading(path: string, loading: boolean) {
-    treeState = setFileTreePathLoading(treeState, path, loading, treeModelInput());
-  }
-
-  function setTreeChildren(path: string, children: RemoteEntry[]) {
-    treeState = setFileTreeChildren(treeState, path, children, treeModelInput());
   }
 
   function openEntryContextMenu(event: MouseEvent, entry: RemoteEntry) {
