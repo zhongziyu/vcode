@@ -53,7 +53,6 @@
     adjacentLargeFilePageRanges,
     appendStreamChunk,
     clampLargeFilePageIndex,
-    largeFilePageBounds,
     largeFilePageIndexFromResult,
     largeFileSnapshotKey,
     largeFileTotalPages,
@@ -78,6 +77,10 @@
     startLargeFilePrefetch,
     type LargeFileCacheState,
   } from "./lib/largeFileCacheModel";
+  import {
+    createLargeFilePageLoadPlan,
+    type LargeFileFirstPaint,
+  } from "./lib/largeFileLoadPlan";
   import type {
     FileOpenMode,
     LargeFileFillDirection,
@@ -933,45 +936,49 @@
     requestedPageIndex: number,
     scrollTarget: LargeFileScrollTarget,
     metadata: RemoteMetadata | null,
-    firstPaint: "top" | "bottom" = "top",
+    firstPaint: LargeFileFirstPaint = "top",
   ) {
     if (!connectionId || busy || !metadata) {
       return false;
     }
 
-    const pageIndex = clampLargeFilePageIndex(requestedPageIndex, metadata);
-    const bounds = largeFilePageBounds(pageIndex, metadata.size);
-    const startOffset = firstPaint === "bottom"
-      ? Math.max(bounds.startOffset, bounds.endOffset - LARGE_FILE_INITIAL_WINDOW_BYTES)
-      : bounds.startOffset;
-    const endOffset = firstPaint === "bottom"
-      ? bounds.endOffset
-      : Math.min(bounds.endOffset, bounds.startOffset + LARGE_FILE_INITIAL_WINDOW_BYTES);
-    const readEndOffset = endOffset > startOffset ? endOffset : startOffset + 1;
+    const plan = createLargeFilePageLoadPlan({
+      requestedPageIndex,
+      metadata,
+      firstPaint,
+    });
 
-    if (metadata.size > 0 && endOffset <= startOffset) {
+    if (!plan.hasPageContent) {
       status = "No page content to load";
       return false;
     }
 
     busy = true;
     beginLargeFileViewOperation();
-    status = `Loading page ${pageIndex}`;
+    status = `Loading page ${plan.pageIndex}`;
 
     try {
-      const cachedPage = cachedLargeFileWindow(path, bounds.startOffset, bounds.endOffset);
+      const cachedPage = cachedLargeFileWindow(
+        path,
+        plan.pageRange.startOffset,
+        plan.pageRange.endOffset,
+      );
       if (cachedPage) {
-        applyLargeFileWindowResult(cachedPage, pageIndex);
+        applyLargeFileWindowResult(cachedPage, plan.pageIndex);
         requestLargeFileScroll(scrollTarget);
-        scheduleLargeFilePrefetch(cachedPage, pageIndex);
+        scheduleLargeFilePrefetch(cachedPage, plan.pageIndex);
         status = `Loaded page ${largeFilePageIndex}/${largeFileTotalPages(cachedPage.metadata)}`;
         return true;
       }
 
-      const result = await readLargeFileRange(path, startOffset, readEndOffset);
-      applyLargeFileWindowResult(result, pageIndex);
+      const result = await readLargeFileRange(
+        path,
+        plan.initialReadRange.startOffset,
+        plan.initialReadRange.endOffset,
+      );
+      applyLargeFileWindowResult(result, plan.pageIndex);
       requestLargeFileScroll(scrollTarget);
-      scheduleLargeFileAutoFill(result, firstPaint === "bottom" ? "before" : "after", pageIndex);
+      scheduleLargeFileAutoFill(result, plan.fillDirection, plan.pageIndex);
       status = `Loaded page ${largeFilePageIndex}/${largeFileTotalPages(result.metadata)}`;
       return true;
     } catch (error) {
