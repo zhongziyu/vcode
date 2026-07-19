@@ -4,13 +4,12 @@
   import {
     Power,
     RefreshCw,
-    Save,
     Server,
     Settings,
     Square,
-    X,
   } from "lucide-svelte";
   import Editor from "./lib/Editor.svelte";
+  import EditorToolbar from "./lib/EditorToolbar.svelte";
   import FileTree from "./lib/FileTree.svelte";
   import LargeFileViewer from "./lib/LargeFileViewer.svelte";
   import CreateEntryDialog from "./lib/dialogs/CreateEntryDialog.svelte";
@@ -95,9 +94,12 @@
   import {
     checkRemoteMetadataChange,
     knownRemoteChangeConflict,
-    noticeMatchesSession,
     type RemoteChangeNotice,
   } from "./lib/remoteChange";
+  import {
+    createEditorToolbarState,
+    type EditorToolbarState,
+  } from "./lib/editorToolbarModel";
 
   type DirtyPrompt = {
     filePath: string;
@@ -121,15 +123,16 @@
   let currentPath = ".";
   let canGoUp = false;
   let status = "Idle";
-  let activeTabText = "No file";
   let fileMetaText = "0 entries";
-  let hasRetryableSaveFailure = false;
-  let canRetryLastSave = false;
-  let remoteChangeNoticeText = "";
-  let remoteChangeNoticeTitle = "";
-  let hasRemoteChangedNotice = false;
-  let canCheckRemoteChange = false;
   let fileSession: FileSession = createFileSession();
+  let editorToolbarState: EditorToolbarState = createEditorToolbarState({
+    session: fileSession,
+    connected: false,
+    busy: false,
+    checkingRemoteChange: false,
+    remoteChangeNotice: { kind: "unknown" },
+    lastSaveFailure: null,
+  });
   let editorText = fileSession.editorText;
   let activePath = fileSession.path;
   let activeMetadata = fileSession.metadata;
@@ -192,23 +195,14 @@
   $: dirty = fileSession.dirty;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
-  $: hasRetryableSaveFailure = canRetrySaveFailure(fileSession, lastSaveFailure);
-  $: canRetryLastSave = Boolean(connectionId)
-    && !busy
-    && !checkingRemoteChange
-    && hasRetryableSaveFailure;
-  $: hasRemoteChangedNotice = noticeMatchesSession(fileSession, remoteChangeNotice)
-    && remoteChangeNotice.kind === "changed";
-  $: canCheckRemoteChange = Boolean(connectionId)
-    && activeMode === "editor"
-    && Boolean(activePath)
-    && !busy
-    && !checkingRemoteChange;
-  $: remoteChangeNoticeText = remoteChangeNoticeLabel(fileSession, remoteChangeNotice);
-  $: remoteChangeNoticeTitle = remoteChangeNoticeTooltip(fileSession, remoteChangeNotice);
-  $: activeTabText = activePath
-    ? `${remoteBaseName(activePath)}${activeMode === "largeView" ? " (view)" : ""}`
-    : "No file";
+  $: editorToolbarState = createEditorToolbarState({
+    session: fileSession,
+    connected: Boolean(connectionId),
+    busy,
+    checkingRemoteChange,
+    remoteChangeNotice,
+    lastSaveFailure,
+  });
   $: {
     if (!activePath || !activeMetadata) {
       fileMetaText = `${entries.length} entries`;
@@ -1899,17 +1893,6 @@
     return normalized.slice(0, slashIndex);
   }
 
-  function remoteBaseName(path: string) {
-    const normalized = path.replace(/\/+$/, "");
-    const slashIndex = normalized.lastIndexOf("/");
-
-    if (slashIndex < 0) {
-      return normalized || path;
-    }
-
-    return normalized.slice(slashIndex + 1) || normalized;
-  }
-
   function isRemotePathInside(path: string, possibleParent: string) {
     const parent = possibleParent.endsWith("/") ? possibleParent : `${possibleParent}/`;
     return path.startsWith(parent);
@@ -2013,35 +1996,6 @@
     return commandErrorKind(error) === "conflict";
   }
 
-  function remoteChangeNoticeLabel(session: FileSession, notice: RemoteChangeNotice) {
-    if (!noticeMatchesSession(session, notice)) {
-      return "";
-    }
-
-    switch (notice.kind) {
-      case "changed":
-        return "Remote changed";
-      case "unchanged":
-        return "Remote unchanged";
-      case "unavailable":
-        return "Check failed";
-      case "unknown":
-        return "";
-    }
-  }
-
-  function remoteChangeNoticeTooltip(session: FileSession, notice: RemoteChangeNotice) {
-    if (!noticeMatchesSession(session, notice)) {
-      return "";
-    }
-
-    if (notice.kind === "unavailable") {
-      return notice.message;
-    }
-
-    return remoteChangeNoticeLabel(session, notice);
-  }
-
   function validateEntryName(name: string) {
     if (!name) {
       return "Name is required";
@@ -2122,66 +2076,13 @@
     />
 
     <section class="editor-pane">
-      <div class="tabs">
-        <div class="tab" class:empty={!activePath} title={activePath || "No file"}>
-          <span class="tab-label">{activeTabText}</span>
-          {#if activePath}
-            <button
-              class="tab-close-button"
-              type="button"
-              title="Close file"
-              aria-label="Close file"
-              disabled={busy}
-              onclick={closeActiveFile}
-            >
-              <X size={13} />
-            </button>
-          {/if}
-        </div>
-        <button
-          class="save-button"
-          type="button"
-          title="Save"
-          disabled={!activePath || activeMode !== "editor" || !dirty || busy || checkingRemoteChange}
-          onclick={requestActiveSave}
-        >
-          <Save size={15} />
-          <span>Save</span>
-        </button>
-        <button
-          class="save-button check-remote-button"
-          type="button"
-          title="Check remote changes"
-          disabled={!canCheckRemoteChange}
-          onclick={requestRemoteChangeCheck}
-        >
-          <span class="check-remote-icon" class:spin={checkingRemoteChange}>
-            <RefreshCw size={15} />
-          </span>
-          <span>Check</span>
-        </button>
-        {#if remoteChangeNoticeText}
-          <span
-            class="remote-change-notice"
-            class:changed={hasRemoteChangedNotice}
-            title={remoteChangeNoticeTitle}
-          >
-            {remoteChangeNoticeText}
-          </span>
-        {/if}
-        {#if hasRetryableSaveFailure}
-          <button
-            class="save-button retry-save-button"
-            type="button"
-            title={lastSaveFailure?.message ?? "Retry save"}
-            disabled={!canRetryLastSave}
-            onclick={retryLastSaveFailure}
-          >
-            <RefreshCw size={15} />
-            <span>Retry</span>
-          </button>
-        {/if}
-      </div>
+      <EditorToolbar
+        state={editorToolbarState}
+        onClose={closeActiveFile}
+        onSave={requestActiveSave}
+        onCheckRemoteChange={requestRemoteChangeCheck}
+        onRetrySave={retryLastSaveFailure}
+      />
       {#if activeMode === "largeView"}
         <LargeFileViewer
           result={largeFileWindow}

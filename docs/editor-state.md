@@ -60,6 +60,12 @@ Calling pure functions with explicit arguments is fine. For example, formatting 
 
 `src/lib/appReactivity.test.ts` guards against no-argument state helper calls returning to App markup.
 
+## Editor Toolbar State
+
+`src/lib/editorToolbarModel.ts` owns the pure UI state for the active tab, Save, Check, Retry, and remote-change notice controls. `src/lib/EditorToolbar.svelte` renders that state and emits user actions.
+
+`src/App.svelte` should keep the actual behavior functions, such as save, close, check, and retry. App should not duplicate toolbar button enablement rules or notice labels in reactive statements. Keeping this as a model makes the current single active file easier to grow into multi-tab sessions later.
+
 ## Editor Text
 
 `editorText` is the last loaded or successfully saved baseline text for the session. It is not updated on every keystroke.
