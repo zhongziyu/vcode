@@ -193,6 +193,8 @@ Opening a large file view should use `openLargeFileSession`. This switches the a
 
 `src/lib/largeFileLoadPlan.ts` owns the pure page-load plan: clamped page index, whole-page cache range, first-paint read range, and the background fill direction for top-first and tail-first page opens.
 
+`src/lib/largeFileStreamModel.ts` owns the pure stream state for running/follow/polling, generation, metadata, offset, buffer chunks, dropped/skipped bytes, read-limit backlog planning, truncation reset, and conservative lossy encoding propagation. `src/App.svelte` should keep SFTP polling, timers, and path/session freshness checks.
+
 `src/lib/LargeFileToolbar.svelte` renders the page and stream controls from that viewer state. `LargeFileViewer.svelte` still owns page input sync, scroll application, and stream follow detection because those depend on the content viewport rather than pure toolbar display.
 
 ## Future Multi-Tab Shape

@@ -51,7 +51,6 @@
   import type { CreateEntryKind, DirectoryChange } from "./lib/fileTreeTypes";
   import {
     adjacentLargeFilePageRanges,
-    appendStreamChunk,
     clampLargeFilePageIndex,
     largeFilePageIndexFromResult,
     largeFileSnapshotKey,
@@ -81,6 +80,23 @@
     createLargeFilePageLoadPlan,
     type LargeFileFirstPaint,
   } from "./lib/largeFileLoadPlan";
+  import {
+    addLargeFileStreamSkippedBytes,
+    appendLargeFileStreamResult,
+    createLargeFileStreamReadPlan,
+    createLargeFileStreamState,
+    resetLargeFileStreamBuffer,
+    resetLargeFileStreamForTruncate,
+    resumeLargeFileStreamState,
+    setLargeFileStreamFollow as setLargeFileStreamFollowState,
+    setLargeFileStreamMetadata,
+    setLargeFileStreamPolling,
+    setLargeFileStreamRunning,
+    startLargeFileStreamState,
+    stopLargeFileStreamState,
+    type LargeFileStreamState,
+    type LargeFileStreamStopMode,
+  } from "./lib/largeFileStreamModel";
   import type {
     FileOpenMode,
     LargeFileFillDirection,
@@ -193,18 +209,19 @@
   let largeFileScrollTarget: LargeFileScrollTarget = "none";
   let largeFileScrollRequest = 0;
   let largeFileCache: LargeFileCacheState = createLargeFileCacheState();
-  let streamChunks: StreamBufferChunk[] = [];
-  let streamMetadata: RemoteMetadata | null = null;
-  let streamOffset = 0;
-  let streamBufferBytes = 0;
-  let streamDroppedBytes = 0;
-  let streamSkippedBytes = 0;
-  let streamRunning = false;
-  let streamFollow = true;
-  let streamPolling = false;
-  let streamGeneration = 0;
+  let streamState: LargeFileStreamState = createLargeFileStreamState();
+  let streamChunks: StreamBufferChunk[] = streamState.chunks;
+  let streamMetadata: RemoteMetadata | null = streamState.metadata;
+  let streamOffset = streamState.offset;
+  let streamBufferBytes = streamState.bufferBytes;
+  let streamDroppedBytes = streamState.droppedBytes;
+  let streamSkippedBytes = streamState.skippedBytes;
+  let streamRunning = streamState.running;
+  let streamFollow = streamState.follow;
+  let streamPolling = streamState.polling;
+  let streamGeneration = streamState.generation;
   let streamTimer: ReturnType<typeof window.setTimeout> | null = null;
-  let streamEncoding: FileWindowEncoding = "utf8";
+  let streamEncoding: FileWindowEncoding = streamState.encoding;
   let dirty = fileSession.dirty;
   let entries: RemoteEntry[] = [];
   let busy = false;
@@ -1147,6 +1164,21 @@
     await openFileInEditor(activePath);
   }
 
+  function applyLargeFileStreamState(nextState: LargeFileStreamState) {
+    streamState = nextState;
+    streamChunks = nextState.chunks;
+    streamMetadata = nextState.metadata;
+    streamOffset = nextState.offset;
+    streamBufferBytes = nextState.bufferBytes;
+    streamDroppedBytes = nextState.droppedBytes;
+    streamSkippedBytes = nextState.skippedBytes;
+    streamRunning = nextState.running;
+    streamFollow = nextState.follow;
+    streamPolling = nextState.polling;
+    streamGeneration = nextState.generation;
+    streamEncoding = nextState.encoding;
+  }
+
   async function startLargeFileStream() {
     if (!connectionId || !activePath || busy) {
       return false;
@@ -1156,28 +1188,22 @@
     busy = true;
     stopLargeFileStream("reset");
     largeViewMode = "stream";
-    streamRunning = true;
-    streamFollow = true;
+    applyLargeFileStreamState(startLargeFileStreamState(streamState));
     status = `Starting stream ${path}`;
 
     try {
       const metadata = await statPath(connectionId, path);
-      streamMetadata = metadata;
+      applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, metadata));
       fileSession = updateFileSessionMetadata(fileSession, metadata);
 
       if (metadata.size <= 0) {
-        resetStreamBuffer();
-        streamOffset = 0;
-        streamEncoding = "utf8";
+        applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
       } else {
         const startOffset = Math.max(0, metadata.size - LARGE_FILE_INITIAL_WINDOW_BYTES);
         const result = await readLargeFileStreamRange(path, startOffset, metadata.size);
-        resetStreamBuffer();
-        appendStreamText(result.text, result.endOffset - result.startOffset);
-        streamOffset = result.endOffset;
-        streamMetadata = result.metadata;
+        applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
+        applyLargeFileStreamState(appendLargeFileStreamResult(streamState, result));
         fileSession = updateFileSessionMetadata(fileSession, result.metadata);
-        streamEncoding = result.encoding;
       }
 
       requestLargeFileScroll("bottom");
@@ -1185,7 +1211,7 @@
       status = "Stream running";
       return true;
     } catch (error) {
-      streamRunning = false;
+      applyLargeFileStreamState(setLargeFileStreamRunning(streamState, false));
       status = openFileErrorMessage(error);
       return false;
     } finally {
@@ -1207,13 +1233,13 @@
       return;
     }
 
-    streamRunning = true;
+    applyLargeFileStreamState(resumeLargeFileStreamState(streamState));
     status = "Stream running";
     scheduleStreamPoll(streamGeneration);
   }
 
   function setLargeFileStreamFollow(nextFollow: boolean) {
-    streamFollow = nextFollow;
+    applyLargeFileStreamState(setLargeFileStreamFollowState(streamState, nextFollow));
     if (streamFollow) {
       requestLargeFileScroll("bottom");
     }
@@ -1241,19 +1267,9 @@
     );
   }
 
-  function stopLargeFileStream(mode: "pause" | "reset") {
+  function stopLargeFileStream(mode: LargeFileStreamStopMode) {
     clearStreamTimer();
-    streamRunning = false;
-    streamPolling = false;
-    streamGeneration += 1;
-
-    if (mode === "reset") {
-      resetStreamBuffer();
-      streamMetadata = null;
-      streamOffset = 0;
-      streamEncoding = "utf8";
-      streamFollow = true;
-    }
+    applyLargeFileStreamState(stopLargeFileStreamState(streamState, mode));
   }
 
   function clearStreamTimer() {
@@ -1288,7 +1304,7 @@
     }
 
     const path = activePath;
-    streamPolling = true;
+    applyLargeFileStreamState(setLargeFileStreamPolling(streamState, true));
 
     try {
       const metadata = await statPath(connectionId, path);
@@ -1296,7 +1312,7 @@
         return;
       }
 
-      streamMetadata = metadata;
+      applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, metadata));
       fileSession = updateFileSessionMetadata(fileSession, metadata);
 
       if (metadata.size < streamOffset) {
@@ -1305,27 +1321,25 @@
       }
 
       if (metadata.size > streamOffset) {
-        const pendingBytes = metadata.size - streamOffset;
-        const readStart = pendingBytes > STREAM_READ_LIMIT_BYTES
-          ? metadata.size - STREAM_READ_LIMIT_BYTES
-          : streamOffset;
+        const readPlan = createLargeFileStreamReadPlan({
+          fileSize: metadata.size,
+          offset: streamOffset,
+          readLimitBytes: STREAM_READ_LIMIT_BYTES,
+        });
 
-        if (readStart > streamOffset) {
-          streamSkippedBytes += readStart - streamOffset;
+        if (readPlan.skippedBytes > 0) {
+          applyLargeFileStreamState(
+            addLargeFileStreamSkippedBytes(streamState, readPlan.skippedBytes),
+          );
         }
 
-        const result = await readLargeFileStreamRange(path, readStart, metadata.size);
+        const result = await readLargeFileStreamRange(path, readPlan.readStart, metadata.size);
         if (!streamIsCurrent(generation, path)) {
           return;
         }
 
-        appendStreamText(result.text, result.endOffset - result.startOffset);
-        streamOffset = result.endOffset;
-        streamMetadata = result.metadata;
+        applyLargeFileStreamState(appendLargeFileStreamResult(streamState, result));
         fileSession = updateFileSessionMetadata(fileSession, result.metadata);
-        streamEncoding = result.encoding === "utf8Lossy" || streamEncoding === "utf8Lossy"
-          ? "utf8Lossy"
-          : "utf8";
         status = `Stream read ${formatBytes(result.endOffset - result.startOffset)}`;
         if (streamFollow) {
           requestLargeFileScroll("bottom");
@@ -1334,7 +1348,7 @@
     } catch (error) {
       status = openFileErrorMessage(error);
     } finally {
-      streamPolling = false;
+      applyLargeFileStreamState(setLargeFileStreamPolling(streamState, false));
       if (streamIsCurrent(generation, path) && streamRunning) {
         scheduleStreamPoll(generation);
       }
@@ -1346,11 +1360,8 @@
     metadata: RemoteMetadata,
     generation: number,
   ) {
-    resetStreamBuffer();
-    streamOffset = 0;
-    streamMetadata = metadata;
+    applyLargeFileStreamState(resetLargeFileStreamForTruncate(streamState, metadata));
     fileSession = updateFileSessionMetadata(fileSession, metadata);
-    streamEncoding = "utf8";
 
     if (metadata.size > 0) {
       const startOffset = Math.max(0, metadata.size - LARGE_FILE_INITIAL_WINDOW_BYTES);
@@ -1359,11 +1370,8 @@
         return;
       }
 
-      appendStreamText(result.text, result.endOffset - result.startOffset);
-      streamOffset = result.endOffset;
-      streamMetadata = result.metadata;
+      applyLargeFileStreamState(appendLargeFileStreamResult(streamState, result));
       fileSession = updateFileSessionMetadata(fileSession, result.metadata);
-      streamEncoding = result.encoding;
     }
 
     status = "Stream reset after remote truncation";
@@ -1401,28 +1409,6 @@
     }
 
     return result;
-  }
-
-  function resetStreamBuffer() {
-    streamChunks = [];
-    streamBufferBytes = 0;
-    streamDroppedBytes = 0;
-    streamSkippedBytes = 0;
-  }
-
-  function appendStreamText(text: string, byteLength: number) {
-    const nextBuffer = appendStreamChunk(
-      {
-        chunks: streamChunks,
-        bufferBytes: streamBufferBytes,
-        droppedBytes: streamDroppedBytes,
-      },
-      text,
-      byteLength,
-    );
-    streamChunks = nextBuffer.chunks;
-    streamBufferBytes = nextBuffer.bufferBytes;
-    streamDroppedBytes = nextBuffer.droppedBytes;
   }
 
   async function resolveSaveConflict(
