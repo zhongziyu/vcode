@@ -80,6 +80,24 @@ Calling pure functions with explicit arguments is fine. For example, formatting 
 
 `src/lib/FileTree.svelte` should keep browser-coupled behavior such as focus, scroll, keyboard event handling, context menu positioning, clipboard writes, and invoking parent callbacks. Row generation, cache pruning, and menu item generation should go through models so virtual scrolling and richer keyboard navigation can be added without rewriting tree state rules.
 
+## Directory Session
+
+`src/lib/directorySession.ts` owns the pure state for the current remote directory: connection id, current path, top-level entries, directory load generation, and directory-change notices for cached tree folders.
+
+`src/App.svelte` should keep SFTP calls such as `listDir`, but directory state changes should go through the directory session helpers:
+
+- `connectDirectorySession`
+- `resetDirectorySession`
+- `beginDirectoryLoad`
+- `applyDirectoryLoadSuccess`
+- `resolveDirectoryLoadFailure`
+- `beginDirectoryRefreshAfterChange`
+- `markDirectoryChanged`
+
+Every directory load captures the connection id, requested path, and generation before the backend call starts. When the result returns, App should apply it only if the request still matches the current directory session. This prevents slow directory reads, old connections, or later navigation from overwriting the current path and entries.
+
+Current-directory refreshes after create/rename should use the same guarded load path. Changes in cached but non-active directories should emit a `DirectoryChange` notice so `FileTree.svelte` can refresh already loaded children without forcing navigation.
+
 ## Editor Text
 
 `editorText` is the last loaded or successfully saved baseline text for the session. It is not updated on every keystroke.

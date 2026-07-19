@@ -138,6 +138,17 @@
     type StatusBarState,
   } from "./lib/statusBarModel";
   import {
+    applyDirectoryLoadSuccess,
+    beginDirectoryLoad,
+    beginDirectoryRefreshAfterChange,
+    connectDirectorySession,
+    createDirectorySession,
+    isCurrentDirectoryLoadRequest,
+    resetDirectorySession,
+    resolveDirectoryLoadFailure,
+    type DirectorySession,
+  } from "./lib/directorySession";
+  import {
     createDirtyPrompt,
     createLargeFilePrompt,
     createSaveConflictPrompt,
@@ -162,8 +173,11 @@
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
   let selectedHost = "";
-  let connectionId = "";
-  let currentPath = ".";
+  let directorySession: DirectorySession = createDirectorySession();
+  let connectionId = directorySession.connectionId;
+  let currentPath = directorySession.currentPath;
+  let entries: RemoteEntry[] = directorySession.entries;
+  let directoryChange: DirectoryChange | null = directorySession.directoryChange;
   let canGoUp = false;
   let status = "Idle";
   let fileSession: FileSession = createFileSession();
@@ -229,7 +243,6 @@
   let streamTimer: ReturnType<typeof window.setTimeout> | null = null;
   let streamEncoding: FileWindowEncoding = streamState.encoding;
   let dirty = fileSession.dirty;
-  let entries: RemoteEntry[] = [];
   let busy = false;
   let closingWindow = false;
   let connectAttemptId = "";
@@ -248,8 +261,6 @@
   let createEntryError = "";
   let renameEntryTarget: RemoteEntry | null = null;
   let renameEntryError = "";
-  let directoryChange: DirectoryChange | null = null;
-  let directoryChangeVersion = 0;
   let editorComponent: { getText: () => string } | null = null;
   let editorDocumentVersion = fileSession.editorDocumentVersion;
 
@@ -446,11 +457,12 @@
     busy = false;
 
     if (payload.status === "connected" && payload.connectionId && payload.rootPath) {
-      connectionId = payload.connectionId;
-      currentPath = payload.rootPath;
+      applyDirectorySession(
+        connectDirectorySession(directorySession, payload.connectionId, payload.rootPath),
+      );
       clearActiveFile("");
       status = `Connected to ${payload.hostAlias}`;
-      await loadDirectory(currentPath);
+      await loadDirectory(payload.rootPath);
       return;
     }
 
@@ -463,22 +475,37 @@
   }
 
   async function loadDirectory(path: string) {
-    if (!connectionId) {
+    const load = beginDirectoryLoad(directorySession, path);
+    if (load.kind === "notConnected") {
       status = "Not connected";
-      return;
+      return false;
     }
 
+    applyDirectorySession(load.session);
     busy = true;
     status = `Loading ${path}`;
 
     try {
-      entries = await listDir(connectionId, path);
-      currentPath = path;
-      status = `${entries.length} entries`;
+      const nextEntries = await listDir(load.request.connectionId, load.request.path);
+      const result = applyDirectoryLoadSuccess(directorySession, load.request, nextEntries);
+      if (result.kind === "stale") {
+        return false;
+      }
+
+      applyDirectorySession(result.session);
+      status = `${nextEntries.length} entries`;
+      return true;
     } catch (error) {
+      if (resolveDirectoryLoadFailure(directorySession, load.request).kind === "stale") {
+        return false;
+      }
+
       status = errorMessage(error);
+      return false;
     } finally {
-      busy = false;
+      if (isCurrentDirectoryLoadRequest(directorySession, load.request)) {
+        busy = false;
+      }
     }
   }
 
@@ -601,8 +628,7 @@
 
     try {
       const renamed = await renameEntry(connectionId, oldPath, newName);
-      entries = await listDir(connectionId, currentPath);
-      markDirectoryChanged(parentRemotePath(oldPath));
+      await refreshDirectoryAfterChange(parentRemotePath(oldPath));
       applyRenamedActivePath(oldPath, renamed);
       renameEntryTarget = null;
       status = `Renamed ${target.name} to ${renamed.name}`;
@@ -623,29 +649,49 @@
   }
 
   async function loadRemoteChildren(path: string) {
-    if (!connectionId) {
+    const requestConnectionId = connectionId;
+    if (!requestConnectionId) {
       throw new Error("Not connected");
     }
 
-    return listDir(connectionId, path);
+    const children = await listDir(requestConnectionId, path);
+    if (connectionId !== requestConnectionId) {
+      throw new Error(`Connection changed while loading ${path}`);
+    }
+
+    return children;
   }
 
   function updateStatus(message: string) {
     status = message;
   }
 
+  function applyDirectorySession(nextSession: DirectorySession) {
+    directorySession = nextSession;
+    connectionId = nextSession.connectionId;
+    currentPath = nextSession.currentPath;
+    entries = nextSession.entries;
+    directoryChange = nextSession.directoryChange;
+  }
+
   async function refreshDirectoryAfterChange(path: string) {
-    if (path === currentPath) {
-      entries = await listDir(connectionId, path);
+    const plan = beginDirectoryRefreshAfterChange(directorySession, path);
+
+    if (plan.kind === "notConnected") {
+      throw new Error("Not connected");
+    }
+
+    if (plan.kind === "markChanged") {
+      applyDirectorySession(plan.session);
       return;
     }
 
-    markDirectoryChanged(path);
-  }
-
-  function markDirectoryChanged(path: string) {
-    directoryChangeVersion += 1;
-    directoryChange = { path, version: directoryChangeVersion };
+    applyDirectorySession(plan.session);
+    const nextEntries = await listDir(plan.request.connectionId, plan.request.path);
+    const result = applyDirectoryLoadSuccess(directorySession, plan.request, nextEntries);
+    if (result.kind === "loaded") {
+      applyDirectorySession(result.session);
+    }
   }
 
   async function selectFile(entry: RemoteEntry) {
@@ -1902,9 +1948,7 @@
   }
 
   function resetConnection() {
-    connectionId = "";
-    currentPath = ".";
-    entries = [];
+    applyDirectorySession(resetDirectorySession(directorySession));
     clearActiveFile("");
   }
 
