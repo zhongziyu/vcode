@@ -288,6 +288,15 @@ Before applying a prompt answer, check that the active path still matches the ca
 
 `src/App.svelte` still owns the browser/Tauri side of prompts: dialog visibility, Promise resolver lifecycle, status text, and side effects such as `reloadActiveFile` and `saveActiveFile`. Keeping the Promise resolver in App avoids moving UI lifetime code while making the stale-answer safety rules testable.
 
+`src/lib/saveConflictWorkflow.ts` owns the save-conflict prompt outcome mapping. It builds on `promptWorkflow.ts` path-scoped prompt answers and maps them into App-executable actions:
+
+- keep local changes
+- ignore stale answers
+- reload the captured file path
+- overwrite with scoped save options
+
+App should execute these outcomes instead of rebuilding overwrite options or stale status text inline.
+
 ## Large File View
 
 Large file page and stream modes still use the active file session for path and metadata. When a large-file operation sees newer metadata, update the session through:

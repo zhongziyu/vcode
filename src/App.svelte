@@ -180,15 +180,17 @@
   import {
     createDirtyPrompt,
     createLargeFilePrompt,
-    createSaveConflictPrompt,
     resolveDirtyPromptAnswer,
     resolveFileOpenModeFromLargeFileChoice,
     resolveRenameDirtyPromptAnswer,
-    resolveSaveConflictPromptAnswer,
     type DirtyPromptState,
     type LargeFilePromptState,
     type SaveConflictPromptState,
   } from "./lib/promptWorkflow";
+  import {
+    createSaveConflictWorkflowPrompt,
+    resolveSaveConflictWorkflow,
+  } from "./lib/saveConflictWorkflow";
   import {
     beginOpenFileRequest,
     createOpenFileWorkflowState,
@@ -1807,22 +1809,26 @@
     filePath: string,
     details: SaveConflictDetails | null,
   ) {
-    const prompt = createSaveConflictPrompt(filePath, details);
+    const prompt = createSaveConflictWorkflowPrompt(filePath, details);
     const choice = await requestSaveConflictChoice(prompt);
-    const outcome = resolveSaveConflictPromptAnswer(activePath, prompt, choice);
+    const outcome = resolveSaveConflictWorkflow({
+      activePath,
+      prompt,
+      choice,
+    });
 
     switch (outcome.kind) {
       case "cancel":
-        status = "Local changes kept";
+        status = outcome.status;
         return false;
       case "stale":
-        status = `Save conflict canceled; ${outcome.filePath} is no longer active`;
+        status = outcome.status;
         return false;
       case "reload":
         await reloadActiveFile(outcome.filePath);
         return false;
       case "overwrite":
-        return saveActiveFile({ conflictPolicy: "overwrite", expectedPath: outcome.filePath });
+        return saveActiveFile(outcome.saveOptions);
     }
   }
 
