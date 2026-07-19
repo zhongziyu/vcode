@@ -164,6 +164,17 @@
     type ConnectStartRequest,
   } from "./lib/connectionWorkflow";
   import {
+    appOperationBusyMessage,
+    beginAppOperation,
+    createAppOperationState,
+    finishAppOperation as finishAppOperationState,
+    isAppOperationBusy,
+    replaceAppOperation,
+    type AppOperationKind,
+    type AppOperationState,
+    type AppOperationToken,
+  } from "./lib/appOperation";
+  import {
     createDirtyPrompt,
     createLargeFilePrompt,
     createSaveConflictPrompt,
@@ -195,6 +206,8 @@
   let directoryChange: DirectoryChange | null = directorySession.directoryChange;
   let canGoUp = false;
   let connectionWorkflow: ConnectionWorkflowState = createConnectionWorkflowState();
+  let connectionOperationToken: AppOperationToken | null = null;
+  let appOperation: AppOperationState = createAppOperationState();
   let canStopConnection = false;
   let status = "Idle";
   let fileSession: FileSession = createFileSession();
@@ -260,7 +273,7 @@
   let streamTimer: ReturnType<typeof window.setTimeout> | null = null;
   let streamEncoding: FileWindowEncoding = streamState.encoding;
   let dirty = fileSession.dirty;
-  let busy = false;
+  let busy = isAppOperationBusy(appOperation);
   let closingWindow = false;
   let dirtyPrompt: DirtyPrompt | null = null;
   let dirtyPromptPromise: Promise<DirtyChoice> | null = null;
@@ -401,8 +414,13 @@
     }
 
     let activeRequest: ConnectStartRequest | ConnectRunRequest = connect.request;
+    const operation = startOperation("connecting", `connecting to ${connect.request.hostAlias}`);
+    if (!operation) {
+      return;
+    }
+
+    connectionOperationToken = operation;
     connectionWorkflow = connect.state;
-    busy = true;
     status = `Connecting to ${connect.request.hostAlias}`;
 
     try {
@@ -429,7 +447,8 @@
       }
 
       connectionWorkflow = failure.state;
-      busy = false;
+      finishOperation(connectionOperationToken);
+      connectionOperationToken = null;
       status = errorMessage(error);
     }
   }
@@ -445,8 +464,18 @@
       return;
     }
 
-    connectionWorkflow = stop.state;
     const hostAlias = stop.request.hostAlias || selectedHost;
+    const operation = replaceOperation(
+      connectionOperationToken,
+      "stoppingConnection",
+      `stopping connection to ${hostAlias}`,
+    );
+    if (!operation) {
+      return;
+    }
+
+    connectionOperationToken = operation;
+    connectionWorkflow = stop.state;
     status = `Stopping connection to ${hostAlias}`;
 
     try {
@@ -458,11 +487,20 @@
 
       connectionWorkflow = outcome.state;
       if (outcome.kind === "stopped") {
-        busy = false;
+        finishOperation(connectionOperationToken);
+        connectionOperationToken = null;
         status = `Stopped connecting to ${outcome.hostAlias}`;
         return;
       }
 
+      const finishingOperation = replaceOperation(
+        connectionOperationToken,
+        "finishingConnection",
+        `finishing connection to ${outcome.hostAlias}`,
+      );
+      if (finishingOperation) {
+        connectionOperationToken = finishingOperation;
+      }
       status = `Connection to ${outcome.hostAlias} already finished; waiting for result`;
     } catch (error) {
       const failure = resolveStopConnectFailure(connectionWorkflow, stop.request);
@@ -471,6 +509,14 @@
       }
 
       connectionWorkflow = failure.state;
+      const connectingOperation = replaceOperation(
+        connectionOperationToken,
+        "connecting",
+        `connecting to ${hostAlias}`,
+      );
+      if (connectingOperation) {
+        connectionOperationToken = connectingOperation;
+      }
       status = errorMessage(error);
     }
   }
@@ -489,7 +535,14 @@
       return;
     }
 
-    busy = true;
+    const operation = startOperation(
+      "disconnecting",
+      `disconnecting from ${disconnect.request.hostAlias}`,
+    );
+    if (!operation) {
+      return;
+    }
+
     status = `Disconnecting from ${disconnect.request.hostAlias}`;
 
     try {
@@ -499,7 +552,7 @@
     } catch (error) {
       status = errorMessage(error);
     } finally {
-      busy = false;
+      finishOperation(operation);
     }
   }
 
@@ -513,7 +566,8 @@
     }
 
     connectionWorkflow = outcome.state;
-    busy = false;
+    finishOperation(connectionOperationToken);
+    connectionOperationToken = null;
 
     if (outcome.kind === "connected") {
       applyDirectorySession(
@@ -540,8 +594,12 @@
       return false;
     }
 
+    const operation = startOperation("loadingDirectory", `loading ${path}`);
+    if (!operation) {
+      return false;
+    }
+
     applyDirectorySession(load.session);
-    busy = true;
     status = `Loading ${path}`;
 
     try {
@@ -562,9 +620,7 @@
       status = errorMessage(error);
       return false;
     } finally {
-      if (isCurrentDirectoryLoadRequest(directorySession, load.request)) {
-        busy = false;
-      }
+      finishOperation(operation);
     }
   }
 
@@ -609,7 +665,14 @@
 
     const parent = createEntryParentPath || currentPath || ".";
     const kind = createEntryKind;
-    busy = true;
+    const operation = startOperation(
+      "creatingEntry",
+      `creating ${kind === "file" ? "file" : "directory"} ${name}`,
+    );
+    if (!operation) {
+      return;
+    }
+
     createEntryError = "";
     status = `Creating ${kind === "file" ? "file" : "directory"} ${name}`;
 
@@ -632,7 +695,7 @@
       createEntryError = errorMessage(error);
       status = createEntryError;
     } finally {
-      busy = false;
+      finishOperation(operation);
     }
   }
 
@@ -681,7 +744,11 @@
       return;
     }
 
-    busy = true;
+    const operation = startOperation("renamingEntry", `renaming ${target.name}`);
+    if (!operation) {
+      return;
+    }
+
     renameEntryError = "";
     status = `Renaming ${target.name}`;
 
@@ -695,7 +762,7 @@
       renameEntryError = errorMessage(error);
       status = renameEntryError;
     } finally {
-      busy = false;
+      finishOperation(operation);
     }
   }
 
@@ -723,6 +790,54 @@
 
   function updateStatus(message: string) {
     status = message;
+  }
+
+  function applyAppOperation(nextOperation: AppOperationState) {
+    appOperation = nextOperation;
+    busy = isAppOperationBusy(nextOperation);
+  }
+
+  function startOperation(kind: AppOperationKind, label = "") {
+    const operation = beginAppOperation(appOperation, kind, label);
+    if (operation.kind === "busy") {
+      status = appOperationBusyMessage(operation.state) || "Wait for the current operation";
+      return null;
+    }
+
+    applyAppOperation(operation.state);
+    return operation.token;
+  }
+
+  function replaceOperation(
+    token: AppOperationToken | null,
+    kind: AppOperationKind,
+    label = "",
+  ) {
+    if (!token) {
+      return null;
+    }
+
+    const operation = replaceAppOperation(appOperation, token, kind, label);
+    if (operation.kind === "stale") {
+      return null;
+    }
+
+    applyAppOperation(operation.state);
+    return operation.token;
+  }
+
+  function finishOperation(token: AppOperationToken | null) {
+    if (!token) {
+      return false;
+    }
+
+    const operation = finishAppOperationState(appOperation, token);
+    if (operation.kind === "stale") {
+      return false;
+    }
+
+    applyAppOperation(operation.state);
+    return true;
   }
 
   function applyDirectorySession(nextSession: DirectorySession) {
@@ -825,7 +940,11 @@
       return false;
     }
 
-    busy = true;
+    const operation = startOperation("openingFile", `opening ${path}`);
+    if (!operation) {
+      return false;
+    }
+
     status = `Opening ${path}`;
 
     try {
@@ -837,7 +956,7 @@
       status = openFileErrorMessage(error);
       return false;
     } finally {
-      busy = false;
+      finishOperation(operation);
     }
   }
 
@@ -878,7 +997,11 @@
       return resolveSaveConflict(knownConflict.path, knownConflict.details);
     }
 
-    busy = true;
+    const operation = startOperation("savingFile", `saving ${prepared.snapshot.path}`);
+    if (!operation) {
+      return false;
+    }
+
     status = `Saving ${prepared.snapshot.path}`;
     let conflictPath = "";
     let conflictDetails: SaveConflictDetails | null = null;
@@ -920,7 +1043,7 @@
         failureMessage = failure.message;
       }
     } finally {
-      busy = false;
+      finishOperation(operation);
     }
 
     if (conflictPath) {
@@ -1043,7 +1166,11 @@
     }
 
     const path = activePath;
-    busy = true;
+    const operation = startOperation("reloadingFile", `reloading ${path}`);
+    if (!operation) {
+      return false;
+    }
+
     status = `Reloading ${path}`;
 
     try {
@@ -1055,7 +1182,7 @@
       status = openFileErrorMessage(error);
       return false;
     } finally {
-      busy = false;
+      finishOperation(operation);
     }
   }
 
@@ -1081,7 +1208,11 @@
       return false;
     }
 
-    busy = true;
+    const operation = startOperation("loadingLargeFile", `loading page ${plan.pageIndex}`);
+    if (!operation) {
+      return false;
+    }
+
     beginLargeFileViewOperation();
     status = `Loading page ${plan.pageIndex}`;
 
@@ -1113,7 +1244,7 @@
       status = openFileErrorMessage(error);
       return false;
     } finally {
-      busy = false;
+      finishOperation(operation);
     }
   }
 
@@ -1296,7 +1427,11 @@
     }
 
     const path = activePath;
-    busy = true;
+    const operation = startOperation("startingLargeFileStream", `starting stream ${path}`);
+    if (!operation) {
+      return false;
+    }
+
     stopLargeFileStream("reset");
     largeViewMode = "stream";
     applyLargeFileStreamState(startLargeFileStreamState(streamState));
@@ -1326,7 +1461,7 @@
       status = openFileErrorMessage(error);
       return false;
     } finally {
-      busy = false;
+      finishOperation(operation);
     }
   }
 

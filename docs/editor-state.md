@@ -123,6 +123,20 @@ Connection state changes should go through `connectionWorkflow.ts`. Every starte
 
 If `cancelConnectHost` reports that the attempt was canceled, App may clear `busy` and keep the app disconnected. If it reports that the connection already finished, App should not clear the attempt. It should move the workflow into the `finishing` phase and wait for the already-running `runConnectHost` result, because that result may still be a successful connection.
 
+## App Operation Lock
+
+`src/lib/appOperation.ts` owns the pure global operation lock. The current app still uses conservative single-operation locking, but the lock records why the app is busy instead of using anonymous boolean assignments.
+
+`src/App.svelte` should derive `busy` from `appOperation`, and operations should use the local helpers around the model:
+
+- `startOperation`
+- `replaceOperation`
+- `finishOperation`
+
+Do not assign `busy = true` or `busy = false` directly. Every foreground async operation that blocks the UI should receive an `AppOperationToken`, and only the matching token should release the lock.
+
+Connection Stop is the one foreground operation that intentionally changes the active operation while it is busy: it replaces `connecting` with `stoppingConnection`, and may then replace that with `finishingConnection` if cancellation reports the backend attempt already completed. This keeps the UI conservative while preventing late async results from clearing a newer or unrelated operation.
+
 ## Editor Text
 
 `editorText` is the last loaded or successfully saved baseline text for the session. It is not updated on every keystroke.
