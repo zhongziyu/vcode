@@ -137,6 +137,40 @@ Do not assign `busy = true` or `busy = false` directly. Every foreground async o
 
 Connection Stop is the one foreground operation that intentionally changes the active operation while it is busy: it replaces `connecting` with `stoppingConnection`, and may then replace that with `finishingConnection` if cancellation reports the backend attempt already completed. This keeps the UI conservative while preventing late async results from clearing a newer or unrelated operation.
 
+## Open File Workflow
+
+`src/lib/openFileWorkflow.ts` owns the pure freshness rules for foreground remote file reads.
+
+It covers:
+
+- opening a file into the editor
+- reloading the active editor file
+- loading a foreground large-file viewer page
+
+Every open request captures:
+
+- request kind
+- connection id
+- path
+- generation
+
+`src/App.svelte` should still keep the actual backend calls:
+
+- `openFile`
+- `readFileWindow`
+
+App should begin an open request before the backend read starts, use the captured connection id and path for the backend call, then apply the result only through:
+
+- `resolveEditorOpenSuccess`
+- `resolveLargeFileWindowSuccess`
+- `resolveOpenFileFailure`
+
+Late results must be ignored if the user disconnected, opened another file, changed viewer target, or the backend returned a different path than requested.
+
+Closing the active file or resetting the connection should call `invalidateOpenFileRequests` so an in-flight open cannot resurrect stale content after the UI has been cleared.
+
+Large-file background fill and neighbor prefetch still use `largeFileCacheModel.ts` generations and snapshots. The open-file workflow is for foreground reads that can change the visible active session.
+
 ## Editor Text
 
 `editorText` is the last loaded or successfully saved baseline text for the session. It is not updated on every keystroke.

@@ -143,7 +143,6 @@
     beginDirectoryRefreshAfterChange,
     connectDirectorySession,
     createDirectorySession,
-    isCurrentDirectoryLoadRequest,
     resetDirectorySession,
     resolveDirectoryLoadFailure,
     type DirectorySession,
@@ -186,6 +185,17 @@
     type LargeFilePromptState,
     type SaveConflictPromptState,
   } from "./lib/promptWorkflow";
+  import {
+    beginOpenFileRequest,
+    createOpenFileWorkflowState,
+    invalidateOpenFileRequests,
+    resolveEditorOpenSuccess,
+    resolveLargeFileWindowSuccess,
+    resolveOpenFileFailure,
+    type OpenFileRequest,
+    type OpenFileRequestKind,
+    type OpenFileWorkflowState,
+  } from "./lib/openFileWorkflow";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
@@ -210,6 +220,7 @@
   let appOperation: AppOperationState = createAppOperationState();
   let canStopConnection = false;
   let status = "Idle";
+  let openFileWorkflow: OpenFileWorkflowState = createOpenFileWorkflowState();
   let fileSession: FileSession = createFileSession();
   let editorToolbarState: EditorToolbarState = createEditorToolbarState({
     session: fileSession,
@@ -680,9 +691,17 @@
       if (kind === "file") {
         const entry = await createFile(connectionId, parent, name);
         await refreshDirectoryAfterChange(parent);
-        const result = await openFile(connectionId, entry.path);
-        applyOpenFileResult(result);
-        status = `Created ${entry.name}`;
+        const request = beginRemoteOpenRequest("editorOpen", entry.path);
+        if (request) {
+          const openResult = await readEditorFileForRequest(request);
+          if (openResult.kind === "loaded") {
+            status = `Created ${entry.name}`;
+          } else if (openResult.kind === "failed") {
+            status = `Created ${entry.name}; open failed: ${openResult.message}`;
+          }
+        } else {
+          status = `Created ${entry.name}`;
+        }
       } else {
         const entry = await createDir(connectionId, parent, name);
         await refreshDirectoryAfterChange(parent);
@@ -848,6 +867,58 @@
     directoryChange = nextSession.directoryChange;
   }
 
+  function beginRemoteOpenRequest(kind: OpenFileRequestKind, path: string) {
+    const result = beginOpenFileRequest({
+      state: openFileWorkflow,
+      kind,
+      connectionId,
+      path,
+    });
+
+    openFileWorkflow = result.state;
+
+    if (result.kind === "notConnected") {
+      status = "Not connected";
+      return null;
+    }
+
+    if (result.kind === "missingPath") {
+      status = "No file to open";
+      return null;
+    }
+
+    return result.request;
+  }
+
+  async function readEditorFileForRequest(request: OpenFileRequest) {
+    try {
+      const result = await openFile(request.connectionId, request.path);
+      const outcome = resolveEditorOpenSuccess(
+        openFileWorkflow,
+        request,
+        connectionId,
+        result,
+      );
+      openFileWorkflow = outcome.state;
+
+      if (outcome.kind === "stale") {
+        return { kind: "stale" as const };
+      }
+
+      applyOpenFileResult(outcome.result);
+      return { kind: "loaded" as const, result: outcome.result };
+    } catch (error) {
+      const failure = resolveOpenFileFailure(openFileWorkflow, request, connectionId);
+      openFileWorkflow = failure.state;
+
+      if (failure.kind === "stale") {
+        return { kind: "stale" as const };
+      }
+
+      return { kind: "failed" as const, message: openFileErrorMessage(error) };
+    }
+  }
+
   async function refreshDirectoryAfterChange(path: string) {
     const plan = beginDirectoryRefreshAfterChange(directorySession, path);
 
@@ -945,16 +1016,27 @@
       return false;
     }
 
+    const request = beginRemoteOpenRequest("editorOpen", path);
+    if (!request) {
+      finishOperation(operation);
+      return false;
+    }
+
     status = `Opening ${path}`;
 
     try {
-      const result = await openFile(connectionId, path);
-      applyOpenFileResult(result);
-      status = `Opened ${formatBytes(result.metadata.size)}`;
+      const result = await readEditorFileForRequest(request);
+      if (result.kind === "stale") {
+        return false;
+      }
+
+      if (result.kind === "failed") {
+        status = result.message;
+        return false;
+      }
+
+      status = `Opened ${formatBytes(result.result.metadata.size)}`;
       return true;
-    } catch (error) {
-      status = openFileErrorMessage(error);
-      return false;
     } finally {
       finishOperation(operation);
     }
@@ -1171,16 +1253,27 @@
       return false;
     }
 
+    const request = beginRemoteOpenRequest("editorReload", path);
+    if (!request) {
+      finishOperation(operation);
+      return false;
+    }
+
     status = `Reloading ${path}`;
 
     try {
-      const result = await openFile(connectionId, path);
-      applyOpenFileResult(result);
-      status = `Reloaded ${formatBytes(result.metadata.size)}`;
+      const result = await readEditorFileForRequest(request);
+      if (result.kind === "stale") {
+        return false;
+      }
+
+      if (result.kind === "failed") {
+        status = result.message;
+        return false;
+      }
+
+      status = `Reloaded ${formatBytes(result.result.metadata.size)}`;
       return true;
-    } catch (error) {
-      status = openFileErrorMessage(error);
-      return false;
     } finally {
       finishOperation(operation);
     }
@@ -1213,6 +1306,12 @@
       return false;
     }
 
+    const request = beginRemoteOpenRequest("largeFilePage", path);
+    if (!request) {
+      finishOperation(operation);
+      return false;
+    }
+
     beginLargeFileViewOperation();
     status = `Loading page ${plan.pageIndex}`;
 
@@ -1223,24 +1322,55 @@
         plan.pageRange.endOffset,
       );
       if (cachedPage) {
-        applyLargeFileWindowResult(cachedPage, plan.pageIndex);
+        const outcome = resolveLargeFileWindowSuccess(
+          openFileWorkflow,
+          request,
+          connectionId,
+          cachedPage,
+        );
+        openFileWorkflow = outcome.state;
+        if (outcome.kind === "stale") {
+          return false;
+        }
+
+        applyLargeFileWindowResult(outcome.result, plan.pageIndex);
         requestLargeFileScroll(scrollTarget);
-        scheduleLargeFilePrefetch(cachedPage, plan.pageIndex);
-        status = `Loaded page ${largeFilePageIndex}/${largeFileTotalPages(cachedPage.metadata)}`;
+        scheduleLargeFilePrefetch(outcome.result, plan.pageIndex);
+        status = `Loaded page ${largeFilePageIndex}/${largeFileTotalPages(outcome.result.metadata)}`;
         return true;
       }
 
-      const result = await readLargeFileRange(
-        path,
+      const result = await readLargeFileRangeForConnection(
+        request.connectionId,
+        request.path,
         plan.initialReadRange.startOffset,
         plan.initialReadRange.endOffset,
+        { cache: false },
       );
-      applyLargeFileWindowResult(result, plan.pageIndex);
+      const outcome = resolveLargeFileWindowSuccess(
+        openFileWorkflow,
+        request,
+        connectionId,
+        result,
+      );
+      openFileWorkflow = outcome.state;
+      if (outcome.kind === "stale") {
+        return false;
+      }
+
+      applyLargeFileWindowResult(outcome.result, plan.pageIndex);
+      cacheLargeFileWindow(outcome.result);
       requestLargeFileScroll(scrollTarget);
-      scheduleLargeFileAutoFill(result, plan.fillDirection, plan.pageIndex);
-      status = `Loaded page ${largeFilePageIndex}/${largeFileTotalPages(result.metadata)}`;
+      scheduleLargeFileAutoFill(outcome.result, plan.fillDirection, plan.pageIndex);
+      status = `Loaded page ${largeFilePageIndex}/${largeFileTotalPages(outcome.result.metadata)}`;
       return true;
     } catch (error) {
+      const failure = resolveOpenFileFailure(openFileWorkflow, request, connectionId);
+      openFileWorkflow = failure.state;
+      if (failure.kind === "stale") {
+        return false;
+      }
+
       status = openFileErrorMessage(error);
       return false;
     } finally {
@@ -1711,8 +1841,22 @@
   }
 
   async function readLargeFileRange(path: string, startOffset: number, endOffset: number) {
+    if (!connectionId) {
+      throw new Error("No large file range to read");
+    }
+
+    return readLargeFileRangeForConnection(connectionId, path, startOffset, endOffset);
+  }
+
+  async function readLargeFileRangeForConnection(
+    readConnectionId: string,
+    path: string,
+    startOffset: number,
+    endOffset: number,
+    options: { cache?: boolean } = {},
+  ) {
     const maxBytes = Math.max(0, endOffset - startOffset);
-    if (!connectionId || maxBytes <= 0) {
+    if (!readConnectionId || maxBytes <= 0) {
       throw new Error("No large file range to read");
     }
 
@@ -1721,7 +1865,7 @@
       return cached;
     }
 
-    const result = await readFileWindow(connectionId, {
+    const result = await readFileWindow(readConnectionId, {
       path: { raw: path },
       anchor: "offset",
       offset: startOffset,
@@ -1733,7 +1877,10 @@
       throw new Error("Remote file changed while reading the view window");
     }
 
-    cacheLargeFileWindow(result);
+    if (options.cache !== false) {
+      cacheLargeFileWindow(result);
+    }
+
     return result;
   }
 
@@ -2067,6 +2214,7 @@
   }
 
   function clearActiveFile(nextStatus: string) {
+    openFileWorkflow = invalidateOpenFileRequests(openFileWorkflow);
     stopLargeFileStream("reset");
     fileSession = clearFileSession(fileSession);
     largeViewMode = "page";
