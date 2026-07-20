@@ -64,7 +64,6 @@
     type LargeFileViewerState,
   } from "./lib/largeFileViewModel";
   import {
-    beginLargeFileCacheOperation,
     cacheLargeFileWindowResult,
     completeLargeFilePrefetch,
     createLargeFileCacheState,
@@ -80,6 +79,11 @@
     createLargeFilePageLoadPlan,
     type LargeFileFirstPaint,
   } from "./lib/largeFileLoadPlan";
+  import {
+    beginLargeFilePageLoad,
+    loadLargeFilePageWindow,
+    readLargeFileRangeForConnection as readLargeFileRangeForConnectionController,
+  } from "./lib/largeFilePageController";
   import {
     addLargeFileStreamSkippedBytes,
     appendLargeFileStreamResult,
@@ -199,7 +203,6 @@
     createOpenFileWorkflowState,
     invalidateOpenFileRequests,
     resolveEditorOpenSuccess,
-    resolveLargeFileWindowSuccess,
     resolveOpenFileFailure,
     type OpenFileRequest,
     type OpenFileRequestKind,
@@ -1327,73 +1330,70 @@
       return false;
     }
 
-    const request = beginRemoteOpenRequest("largeFilePage", path);
-    if (!request) {
+    const pageLoad = beginLargeFilePageLoad({
+      connectionId,
+      path,
+      openFileWorkflow,
+      largeFileCache,
+    });
+    openFileWorkflow = pageLoad.openFileWorkflow;
+    largeFileCache = pageLoad.largeFileCache;
+
+    if (pageLoad.kind === "notConnected") {
+      status = "Not connected";
       finishOperation(operation);
       return false;
     }
 
-    beginLargeFileViewOperation();
+    if (pageLoad.kind === "missingPath") {
+      status = "No file to open";
+      finishOperation(operation);
+      return false;
+    }
+
     status = `Loading page ${plan.pageIndex}`;
 
     try {
-      const cachedPage = cachedLargeFileWindow(
-        path,
-        plan.pageRange.startOffset,
-        plan.pageRange.endOffset,
-      );
-      if (cachedPage) {
-        const outcome = resolveLargeFileWindowSuccess(
-          openFileWorkflow,
-          request,
-          connectionId,
-          cachedPage,
-        );
-        openFileWorkflow = outcome.state;
-        if (outcome.kind === "stale") {
-          return false;
-        }
+      const outcome = await loadLargeFilePageWindow({
+        request: pageLoad.request,
+        plan,
+        getCachedWindow: cachedLargeFileWindow,
+        readRange: (readConnectionId, readPath, startOffset, endOffset) =>
+          readLargeFileRangeForConnection(
+            readConnectionId,
+            readPath,
+            startOffset,
+            endOffset,
+            { cache: false },
+          ),
+        getOpenFileWorkflow: () => openFileWorkflow,
+        getCurrentConnectionId: () => connectionId,
+      });
+      openFileWorkflow = outcome.openFileWorkflow;
 
-        applyLargeFileWindowResult(outcome.result, plan.pageIndex);
-        requestLargeFileScroll(scrollTarget);
-        scheduleLargeFilePrefetch(outcome.result, plan.pageIndex);
-        status = `Loaded page ${largeFilePageIndex}/${largeFileTotalPages(outcome.result.metadata)}`;
-        return true;
-      }
-
-      const result = await readLargeFileRangeForConnection(
-        request.connectionId,
-        request.path,
-        plan.initialReadRange.startOffset,
-        plan.initialReadRange.endOffset,
-        { cache: false },
-      );
-      const outcome = resolveLargeFileWindowSuccess(
-        openFileWorkflow,
-        request,
-        connectionId,
-        result,
-      );
-      openFileWorkflow = outcome.state;
       if (outcome.kind === "stale") {
         return false;
       }
 
-      applyLargeFileWindowResult(outcome.result, plan.pageIndex);
-      cacheLargeFileWindow(outcome.result);
-      requestLargeFileScroll(scrollTarget);
-      scheduleLargeFileAutoFill(outcome.result, plan.fillDirection, plan.pageIndex);
-      status = `Loaded page ${largeFilePageIndex}/${largeFileTotalPages(outcome.result.metadata)}`;
-      return true;
-    } catch (error) {
-      const failure = resolveOpenFileFailure(openFileWorkflow, request, connectionId);
-      openFileWorkflow = failure.state;
-      if (failure.kind === "stale") {
+      if (outcome.kind === "failed") {
+        status = openFileErrorMessage(outcome.error);
         return false;
       }
 
-      status = openFileErrorMessage(error);
-      return false;
+      applyLargeFileWindowResult(outcome.result, outcome.pageIndex);
+      if (outcome.source === "remote") {
+        cacheLargeFileWindow(outcome.result);
+      }
+      requestLargeFileScroll(scrollTarget);
+      status = `Loaded page ${largeFilePageIndex}/${largeFileTotalPages(outcome.result.metadata)}`;
+
+      if (outcome.source === "cache") {
+        scheduleLargeFilePrefetch(outcome.result, outcome.pageIndex);
+        return true;
+      }
+
+      scheduleLargeFileAutoFill(outcome.result, plan.fillDirection, outcome.pageIndex);
+      return true;
     } finally {
       finishOperation(operation);
     }
@@ -1880,33 +1880,15 @@
     endOffset: number,
     options: { cache?: boolean } = {},
   ) {
-    const maxBytes = Math.max(0, endOffset - startOffset);
-    if (!readConnectionId || maxBytes <= 0) {
-      throw new Error("No large file range to read");
-    }
-
-    const cached = cachedLargeFileWindow(path, startOffset, endOffset);
-    if (cached) {
-      return cached;
-    }
-
-    const result = await readFileWindow(readConnectionId, {
-      path: { raw: path },
-      anchor: "offset",
-      offset: startOffset,
-      maxBytes,
+    return readLargeFileRangeForConnectionController({
+      connectionId: readConnectionId,
+      path,
+      startOffset,
+      endOffset,
+      readFileWindow,
+      getCachedWindow: cachedLargeFileWindow,
+      cacheWindow: options.cache === false ? undefined : cacheLargeFileWindow,
     });
-
-    const expectedEndOffset = Math.min(endOffset, result.metadata.size);
-    if (result.startOffset !== startOffset || result.endOffset !== expectedEndOffset) {
-      throw new Error("Remote file changed while reading the view window");
-    }
-
-    if (options.cache !== false) {
-      cacheLargeFileWindow(result);
-    }
-
-    return result;
   }
 
   function cachedLargeFileWindow(path: string, startOffset: number, endOffset: number) {
@@ -1922,10 +1904,6 @@
     options: { clearAutoFill?: boolean } = {},
   ) {
     largeFileCache = resetLargeFileCacheState(largeFileCache, metadata, options);
-  }
-
-  function beginLargeFileViewOperation() {
-    largeFileCache = beginLargeFileCacheOperation(largeFileCache);
   }
 
   function scheduleLargeFileAutoFill(
