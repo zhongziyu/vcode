@@ -157,7 +157,7 @@
       return;
     }
 
-    selectTreeRow(row);
+    selectTreeRow(row, false);
   }
 
   async function handleTreeItemKeydown(event: KeyboardEvent, row: TreeRow) {
@@ -175,7 +175,7 @@
     if (event.key === " ") {
       event.preventDefault();
       event.stopPropagation();
-      selectTreeRow(row);
+      selectTreeRow(row, false);
       return;
     }
 

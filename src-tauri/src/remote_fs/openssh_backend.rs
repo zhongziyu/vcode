@@ -2,9 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bytes::BytesMut;
-use futures_util::pin_mut;
-use futures_util::StreamExt;
-use openssh_sftp_client::fs::Fs;
+use futures_util::{pin_mut, stream, StreamExt};
 use openssh_sftp_client::metadata::{MetaData, Permissions};
 use openssh_sftp_client::Sftp;
 use tokio::io::AsyncSeekExt;
@@ -18,6 +16,7 @@ use crate::remote_fs::types::{
 
 const BINARY_SAMPLE_BYTES: usize = 8 * 1024;
 const MAX_FILE_WINDOW_BYTES: u64 = 512 * 1024;
+const MAX_CONCURRENT_SYMLINK_STATS: usize = 8;
 
 pub async fn list_dir(sftp: &Arc<Sftp>, path: &str) -> Result<Vec<RemoteEntry>, CommandError> {
     let mut fs = sftp.fs();
@@ -25,6 +24,7 @@ pub async fn list_dir(sftp: &Arc<Sftp>, path: &str) -> Result<Vec<RemoteEntry>, 
     let read_dir = dir.read_dir();
     pin_mut!(read_dir);
     let mut entries = Vec::new();
+    let mut symlink_entries = Vec::new();
 
     while let Some(entry) = read_dir.next().await {
         let entry = entry?;
@@ -35,7 +35,11 @@ pub async fn list_dir(sftp: &Arc<Sftp>, path: &str) -> Result<Vec<RemoteEntry>, 
         }
 
         let entry_path = join_remote_path(path, &name);
-        let metadata = resolve_list_entry_metadata(&mut fs, &entry_path, entry.metadata()).await;
+        let metadata = metadata_to_remote(entry.metadata());
+
+        if matches!(metadata.kind, RemoteFileKind::Symlink) {
+            symlink_entries.push((entries.len(), entry_path.clone()));
+        }
 
         entries.push(RemoteEntry {
             path: entry_path,
@@ -43,6 +47,8 @@ pub async fn list_dir(sftp: &Arc<Sftp>, path: &str) -> Result<Vec<RemoteEntry>, 
             metadata,
         });
     }
+
+    resolve_list_symlink_metadata(sftp, &mut entries, symlink_entries).await;
 
     entries.sort_by(|left, right| {
         let left_is_dir = matches!(left.metadata.kind, RemoteFileKind::Directory);
@@ -397,21 +403,37 @@ pub(crate) fn metadata_to_remote(metadata: MetaData) -> RemoteMetadata {
     }
 }
 
-async fn resolve_list_entry_metadata(
-    fs: &mut Fs,
-    path: &str,
-    metadata: MetaData,
-) -> RemoteMetadata {
-    let listed_metadata = metadata_to_remote(metadata);
-
-    if !matches!(listed_metadata.kind, RemoteFileKind::Symlink) {
-        return listed_metadata;
+async fn resolve_list_symlink_metadata(
+    sftp: &Arc<Sftp>,
+    entries: &mut [RemoteEntry],
+    symlink_entries: Vec<(usize, String)>,
+) {
+    if symlink_entries.is_empty() {
+        return;
     }
 
-    fs.metadata(Path::new(path))
-        .await
-        .map(metadata_to_remote)
-        .unwrap_or(listed_metadata)
+    let resolved = stream::iter(symlink_entries)
+        .map(|(index, path)| {
+            let sftp = Arc::clone(sftp);
+            async move {
+                let mut fs = sftp.fs();
+                let metadata = fs
+                    .metadata(Path::new(&path))
+                    .await
+                    .ok()
+                    .map(metadata_to_remote);
+                (index, metadata)
+            }
+        })
+        .buffer_unordered(MAX_CONCURRENT_SYMLINK_STATS)
+        .collect::<Vec<_>>()
+        .await;
+
+    for (index, metadata) in resolved {
+        if let (Some(entry), Some(metadata)) = (entries.get_mut(index), metadata) {
+            entry.metadata = metadata;
+        }
+    }
 }
 
 fn metadata_changed(current: &RemoteMetadata, expected: &RemoteMetadata) -> bool {
