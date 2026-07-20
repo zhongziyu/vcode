@@ -380,14 +380,17 @@ Opening a large file view should use `openLargeFileSession`. This switches the a
 
 `src/lib/large-file/LargeFileToolbar.svelte` renders the page and stream controls from that viewer state. `src/lib/large-file/LargeFileViewer.svelte` still owns page input sync, scroll application, and stream follow detection because those depend on the content viewport rather than pure toolbar display.
 
-## Future Multi-Tab Shape
+## File Session Registry
 
-The current app has one active `FileSession`. Multi-tab editing should build on the same model:
+`src/lib/active-file/fileSessionRegistry.ts` owns the pure multi-session container model:
 
-```ts
-activeSessionId: string;
-sessionsById: Record<string, FileSession>;
-```
+- `activeSessionId`
+- `sessionOrder`
+- `sessionsById`
+
+The registry can create, reuse, activate, close, rename, and remove file sessions without touching Tauri, CodeMirror, dialogs, large-file cache state, or timers. It also provides a session-scoped save-success application path so a late save result can update only the session that issued the snapshot.
+
+`src/App.svelte` still uses one active `FileSession` today. The next migration step is to derive that active session from the registry while keeping the visible UI single-tab. Once that is stable, the tab bar can render `sessionOrder` and activate sessions by id.
 
 The same rules should remain:
 
