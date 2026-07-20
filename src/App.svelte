@@ -8,11 +8,11 @@
     Settings,
     Square,
   } from "lucide-svelte";
-  import Editor from "./lib/Editor.svelte";
-  import EditorToolbar from "./lib/EditorToolbar.svelte";
-  import FileTree from "./lib/FileTree.svelte";
-  import LargeFileViewer from "./lib/LargeFileViewer.svelte";
-  import StatusBar from "./lib/StatusBar.svelte";
+  import Editor from "./lib/editor/Editor.svelte";
+  import EditorToolbar from "./lib/editor/EditorToolbar.svelte";
+  import FileTree from "./lib/tree/FileTree.svelte";
+  import LargeFileViewer from "./lib/large-file/LargeFileViewer.svelte";
+  import StatusBar from "./lib/status/StatusBar.svelte";
   import CreateEntryDialog from "./lib/dialogs/CreateEntryDialog.svelte";
   import DirtyChangesDialog from "./lib/dialogs/DirtyChangesDialog.svelte";
   import LargeFileDialog from "./lib/dialogs/LargeFileDialog.svelte";
@@ -44,8 +44,8 @@
     type RemoteMetadata,
     type SaveConflictDetails,
     type SshHost,
-  } from "./lib/api";
-  import type { CreateEntryKind, DirectoryChange } from "./lib/fileTreeTypes";
+  } from "./lib/api/api";
+  import type { CreateEntryKind, DirectoryChange } from "./lib/tree/fileTreeTypes";
   import {
     adjacentLargeFilePageRanges,
     largeFilePageIndexFromResult,
@@ -54,11 +54,11 @@
     mergeLargeFileWindows,
     nextLargeFileFillBytes,
     sameLargeFileRange,
-  } from "./lib/largeFileModel";
+  } from "./lib/large-file/largeFileModel";
   import {
     createLargeFileViewerState,
     type LargeFileViewerState,
-  } from "./lib/largeFileViewModel";
+  } from "./lib/large-file/largeFileViewModel";
   import {
     cacheLargeFileWindowResult,
     completeLargeFilePrefetch,
@@ -70,16 +70,16 @@
     startLargeFileAutoFill,
     startLargeFilePrefetch,
     type LargeFileCacheState,
-  } from "./lib/largeFileCacheModel";
+  } from "./lib/large-file/largeFileCacheModel";
   import {
     createLargeFilePageLoadPlan,
     type LargeFileFirstPaint,
-  } from "./lib/largeFileLoadPlan";
+  } from "./lib/large-file/largeFileLoadPlan";
   import {
     beginLargeFilePageLoad,
     loadLargeFilePageWindow,
     readLargeFileRangeForConnection as readLargeFileRangeForConnectionController,
-  } from "./lib/largeFilePageController";
+  } from "./lib/large-file/largeFilePageController";
   import {
     addLargeFileStreamSkippedBytes,
     appendLargeFileStreamResult,
@@ -95,29 +95,29 @@
     stopLargeFileStreamState,
     type LargeFileStreamState,
     type LargeFileStreamStopMode,
-  } from "./lib/largeFileStreamModel";
+  } from "./lib/large-file/largeFileStreamModel";
   import {
     isLargeFileStreamCurrent,
-  } from "./lib/largeFileStreamController";
+  } from "./lib/large-file/largeFileStreamController";
   import {
     pollLargeFileStreamRun,
     startLargeFileStreamRun,
     type LargeFileStreamPollResult,
-  } from "./lib/largeFileStreamRunner";
+  } from "./lib/large-file/largeFileStreamRunner";
   import type {
     LargeFileFillDirection,
     LargeFileScrollTarget,
     LargeViewMode,
     StreamBufferChunk,
-  } from "./lib/largeFileTypes";
-  import { formatBytes } from "./lib/format";
+  } from "./lib/large-file/largeFileTypes";
+  import { formatBytes } from "./lib/shared/format";
   import {
     createFileSession,
     markFileSessionDirty,
     updateFileSessionMetadata,
     type FileSession,
     type SaveActiveFileOptions,
-  } from "./lib/fileSession";
+  } from "./lib/active-file/fileSession";
   import {
     beginSaveWorkflow,
     canRetrySaveFailure,
@@ -125,8 +125,8 @@
     resolveSaveFailureWorkflow,
     resolveSaveSuccessWorkflow,
     type SaveRetryState,
-  } from "./lib/saveWorkflow";
-  import type { RemoteChangeNotice } from "./lib/remoteChange";
+  } from "./lib/save/saveWorkflow";
+  import type { RemoteChangeNotice } from "./lib/save/remoteChange";
   import {
     beginRemoteChangeCheck,
     createRemoteChangeWorkflowState,
@@ -134,15 +134,15 @@
     resolveRemoteChangeCheckFailure,
     resolveRemoteChangeCheckSuccess,
     type RemoteChangeWorkflowState,
-  } from "./lib/remoteChangeWorkflow";
+  } from "./lib/save/remoteChangeWorkflow";
   import {
     createEditorToolbarState,
     type EditorToolbarState,
-  } from "./lib/editorToolbarModel";
+  } from "./lib/editor/editorToolbarModel";
   import {
     createStatusBarState,
     type StatusBarState,
-  } from "./lib/statusBarModel";
+  } from "./lib/status/statusBarModel";
   import {
     applyDirectoryLoadSuccess,
     beginDirectoryLoad,
@@ -152,7 +152,7 @@
     resetDirectorySession,
     resolveDirectoryLoadFailure,
     type DirectorySession,
-  } from "./lib/directorySession";
+  } from "./lib/directory/directorySession";
   import {
     applyConnectAttemptStarted,
     beginConnectAttempt,
@@ -167,7 +167,7 @@
     type ConnectionWorkflowState,
     type ConnectRunRequest,
     type ConnectStartRequest,
-  } from "./lib/connectionWorkflow";
+  } from "./lib/connection/connectionWorkflow";
   import {
     appOperationBusyMessage,
     beginAppOperation,
@@ -178,22 +178,22 @@
     type AppOperationKind,
     type AppOperationState,
     type AppOperationToken,
-  } from "./lib/appOperation";
+  } from "./lib/app/appOperation";
   import {
     type DirtyPromptState,
     type LargeFilePromptState,
     type SaveConflictPromptState,
-  } from "./lib/promptWorkflow";
+  } from "./lib/save/promptWorkflow";
   import {
     createDirtyActionPrompt,
     createRenameDirtyActionPrompt,
     resolveDirtyActionWorkflow,
     resolveRenameDirtyActionWorkflow,
-  } from "./lib/dirtyActionWorkflow";
+  } from "./lib/save/dirtyActionWorkflow";
   import {
     createSaveConflictWorkflowPrompt,
     resolveSaveConflictWorkflow,
-  } from "./lib/saveConflictWorkflow";
+  } from "./lib/save/saveConflictWorkflow";
   import {
     beginOpenFileRequest,
     createOpenFileWorkflowState,
@@ -203,7 +203,7 @@
     type OpenFileRequest,
     type OpenFileRequestKind,
     type OpenFileWorkflowState,
-  } from "./lib/openFileWorkflow";
+  } from "./lib/open-file/openFileWorkflow";
   import {
     clearActiveFileTransition,
     openEditorFileTransition,
@@ -212,19 +212,19 @@
     type ActiveFileTransitionEffect,
     type ActiveFileTransitionResult,
     type ActiveFileTransitionState,
-  } from "./lib/activeFileTransition";
+  } from "./lib/active-file/activeFileTransition";
   import {
     resolveFileSelectionIntent,
     resolveLargeFilePromptIntent,
     resolveOpenWithViewerIntent,
     type FileOpenIntentAction,
-  } from "./lib/fileOpenIntent";
+  } from "./lib/open-file/fileOpenIntent";
   import {
     createFileOpenCommand,
     resumeFileOpenAfterDirtyChoice,
     type FileOpenCommand,
     type FileOpenExecutableAction,
-  } from "./lib/fileOpenCoordinator";
+  } from "./lib/open-file/fileOpenCoordinator";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;

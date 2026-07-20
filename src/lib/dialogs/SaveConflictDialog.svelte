@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { SaveConflictDetails, RemoteMetadata } from "../api";
-  import { formatBytes, formatMetadataTime } from "../format";
+  import type { SaveConflictDetails, RemoteMetadata } from "../api/api";
+  import { formatBytes, formatMetadataTime } from "../shared/format";
   import type { SaveConflictChoice } from "./types";
 
   export let filePath = "";

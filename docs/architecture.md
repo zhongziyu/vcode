@@ -109,32 +109,66 @@ src-tauri/src/
     ripgrep.rs
 ```
 
-Planned frontend layout:
+Current frontend layout:
 
 ```text
 src/
-  app/
-    App.svelte or App.tsx
-    commands.ts
-    events.ts
-  components/
-    ConnectionPanel.*
-    FileTree.*
-    EditorTabs.*
-    EditorPane.*
-    StatusBar.*
-    ConflictDialog.*
-    LargeFileView.*
-  stores/
-    connections.ts
-    fileTree.ts
-    documents.ts
-    tabs.ts
-  editor/
-    codemirror.ts
-    languages.ts
-    keymaps.ts
+  App.svelte
+  main.ts
+  styles.css
+  lib/
+    active-file/
+      fileSession.ts
+      activeFileTransition.ts
+    api/
+      api.ts
+    app/
+      appOperation.ts
+      appReactivity.test.ts
+    connection/
+      connectionWorkflow.ts
+    directory/
+      directorySession.ts
+    dialogs/
+      *Dialog.svelte
+      types.ts
+    editor/
+      Editor.svelte
+      EditorToolbar.svelte
+      editorToolbarModel.ts
+    large-file/
+      LargeFileViewer.svelte
+      LargeFileToolbar.svelte
+      largeFile*Model.ts
+      largeFile*Controller.ts
+      largeFile*Runner.ts
+      largeFileLoadPlan.ts
+      largeFileTypes.ts
+    open-file/
+      fileOpenIntent.ts
+      fileOpenCoordinator.ts
+      openFileWorkflow.ts
+    save/
+      dirtyActionWorkflow.ts
+      promptWorkflow.ts
+      remoteChange*.ts
+      save*Workflow.ts
+    shared/
+      format.ts
+    status/
+      StatusBar.svelte
+      statusBarModel.ts
+    tree/
+      FileTree.svelte
+      ContextMenu.svelte
+      fileTreeModel.ts
+      treeContextMenuModel.ts
+      fileTreeTypes.ts
 ```
+
+Frontend tests are colocated next to the module they cover. `src/App.svelte`
+keeps browser/Tauri side effects and wires domain models together; pure state
+and workflow rules should live in the relevant domain folder under `src/lib/`.
 
 ## Core Types
 

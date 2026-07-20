@@ -4,7 +4,7 @@ This document records the active-file state rules for vcode. The goal is to keep
 
 ## Source Of Truth
 
-`src/lib/fileSession.ts` is the source of truth for the active file session.
+`src/lib/active-file/fileSession.ts` is the source of truth for the active file session.
 
 It owns:
 
@@ -29,7 +29,7 @@ It owns:
 
 This makes the editing state machine testable without Tauri, SFTP, or CodeMirror.
 
-`src/lib/activeFileTransition.ts` owns App-level active-file transitions that touch more than `fileSession`:
+`src/lib/active-file/activeFileTransition.ts` owns App-level active-file transitions that touch more than `fileSession`:
 
 - clearing the active file
 - opening an editor result
@@ -67,27 +67,27 @@ Then bind the variables:
 
 Calling pure functions with explicit arguments is fine. For example, formatting `formatBytes(activeMetadata.size)` is acceptable because the reactive dependency is visible in the markup or reactive statement.
 
-`src/lib/appReactivity.test.ts` guards against no-argument state helper calls returning to App markup.
+`src/lib/app/appReactivity.test.ts` guards against no-argument state helper calls returning to App markup.
 
 ## Editor Toolbar State
 
-`src/lib/editorToolbarModel.ts` owns the pure UI state for the active tab, Save, Check, Retry, and remote-change notice controls. `src/lib/EditorToolbar.svelte` renders that state and emits user actions.
+`src/lib/editor/editorToolbarModel.ts` owns the pure UI state for the active tab, Save, Check, Retry, and remote-change notice controls. `src/lib/editor/EditorToolbar.svelte` renders that state and emits user actions.
 
 `src/App.svelte` should keep the actual behavior functions, such as save, close, check, and retry. App should not duplicate toolbar button enablement rules or notice labels in reactive statements. Keeping this as a model makes the current single active file easier to grow into multi-tab sessions later.
 
 ## Status Bar State
 
-`src/lib/statusBarModel.ts` owns the pure text state for the bottom status bar, including host, path, editor metadata, large-view page metadata, and stream buffer summaries. `src/lib/StatusBar.svelte` should render only those four text fields.
+`src/lib/status/statusBarModel.ts` owns the pure text state for the bottom status bar, including host, path, editor metadata, large-view page metadata, and stream buffer summaries. `src/lib/status/StatusBar.svelte` should render only those four text fields.
 
 `src/App.svelte` should pass raw state into the model instead of formatting status bar strings inline. This keeps directory, editor, large-view, and stream status text from becoming another mixed state machine inside App.
 
 ## File Tree State
 
-`src/lib/fileTreeModel.ts` owns the pure state for visible tree rows, selected row key, expanded directories, loading directories, lazily loaded child entries, and the soft cache limit for loaded tree directories.
+`src/lib/tree/fileTreeModel.ts` owns the pure state for visible tree rows, selected row key, expanded directories, loading directories, lazily loaded child entries, and the soft cache limit for loaded tree directories.
 
-`src/lib/treeContextMenuModel.ts` owns the pure context menu rules for blank areas, files, directories, loaded directory refresh state, and viewer entry points.
+`src/lib/tree/treeContextMenuModel.ts` owns the pure context menu rules for blank areas, files, directories, loaded directory refresh state, and viewer entry points.
 
-`src/lib/FileTree.svelte` should keep browser-coupled behavior such as focus, scroll, keyboard event handling, context menu positioning, clipboard writes, and invoking parent callbacks. Row generation, cache pruning, and menu item generation should go through models so virtual scrolling and richer keyboard navigation can be added without rewriting tree state rules.
+`src/lib/tree/FileTree.svelte` should keep browser-coupled behavior such as focus, scroll, keyboard event handling, context menu positioning, clipboard writes, and invoking parent callbacks. Row generation, cache pruning, and menu item generation should go through models so virtual scrolling and richer keyboard navigation can be added without rewriting tree state rules.
 
 Subdirectory loads inside the tree should use the per-path request generation helpers in `fileTreeModel.ts`:
 
@@ -101,7 +101,7 @@ Do not apply `onLoadChildren` results directly. A slow child-load or refresh res
 
 ## Directory Session
 
-`src/lib/directorySession.ts` owns the pure state for the current remote directory: connection id, current path, top-level entries, directory load generation, and directory-change notices for cached tree folders.
+`src/lib/directory/directorySession.ts` owns the pure state for the current remote directory: connection id, current path, top-level entries, directory load generation, and directory-change notices for cached tree folders.
 
 `src/App.svelte` should keep SFTP calls such as `listDir`, but directory state changes should go through the directory session helpers:
 
@@ -119,7 +119,7 @@ Current-directory refreshes after create/rename should use the same guarded load
 
 ## Connection Workflow
 
-`src/lib/connectionWorkflow.ts` owns the pure state for SSH connection attempts: start generation, host alias, backend attempt id, and whether the attempt is starting, connecting, stopping, or waiting for an already-finished cancel result.
+`src/lib/connection/connectionWorkflow.ts` owns the pure state for SSH connection attempts: start generation, host alias, backend attempt id, and whether the attempt is starting, connecting, stopping, or waiting for an already-finished cancel result.
 
 `src/App.svelte` should keep the actual backend calls:
 
@@ -134,7 +134,7 @@ If `cancelConnectHost` reports that the attempt was canceled, App may clear `bus
 
 ## App Operation Lock
 
-`src/lib/appOperation.ts` owns the pure global operation lock. The current app still uses conservative single-operation locking, but the lock records why the app is busy instead of using anonymous boolean assignments.
+`src/lib/app/appOperation.ts` owns the pure global operation lock. The current app still uses conservative single-operation locking, but the lock records why the app is busy instead of using anonymous boolean assignments.
 
 `src/App.svelte` should derive `busy` from `appOperation`, and operations should use the local helpers around the model:
 
@@ -148,7 +148,7 @@ Connection Stop is the one foreground operation that intentionally changes the a
 
 ## Open File Workflow
 
-`src/lib/fileOpenIntent.ts` owns the pure decision layer for file-open entry points:
+`src/lib/open-file/fileOpenIntent.ts` owns the pure decision layer for file-open entry points:
 
 - selecting a file from the tree
 - opening a file explicitly with the large-file viewer
@@ -156,7 +156,7 @@ Connection Stop is the one foreground operation that intentionally changes the a
 
 It decides whether the App should cancel with status text, open in the editor, open in the viewer, or show the large-file prompt. It should not perform dirty-prompt handling or backend reads; `src/App.svelte` executes the returned intent action, asks dirty prompts, shows the large-file prompt, and then calls the editor or viewer loading flows.
 
-`src/lib/fileOpenCoordinator.ts` owns the pure execution shape after an open intent exists. It maps an intent action plus the current dirty flag into one of:
+`src/lib/open-file/fileOpenCoordinator.ts` owns the pure execution shape after an open intent exists. It maps an intent action plus the current dirty flag into one of:
 
 - cancel with optional status
 - show the large-file prompt
@@ -165,7 +165,7 @@ It decides whether the App should cancel with status text, open in the editor, o
 
 `src/App.svelte` should keep the actual dialog Promise lifecycle, dirty resolution, status assignment, and backend loading calls, but it should use the coordinator result instead of duplicating dirty-guard branching in each open entry point.
 
-`src/lib/openFileWorkflow.ts` owns the pure freshness rules for foreground remote file reads.
+`src/lib/open-file/openFileWorkflow.ts` owns the pure freshness rules for foreground remote file reads.
 
 It covers:
 
@@ -231,7 +231,7 @@ requestActiveSave()
 
 Do not bind `saveActiveFile` directly to UI events, because event objects can be passed as the first argument by the UI framework.
 
-`src/lib/saveWorkflow.ts` is the pure save outcome layer. App should use it for the save flow:
+`src/lib/save/saveWorkflow.ts` is the pure save outcome layer. App should use it for the save flow:
 
 1. `beginSaveWorkflow({ session: fileSession, text: currentEditorText(), options, remoteChangeNotice })`
 2. If the outcome is `knownConflict`, show `SaveConflictDialog` before calling the backend
@@ -276,7 +276,7 @@ Retry is valid only while the active session is still the same editor document. 
 
 ## Remote Change Checks
 
-`src/lib/remoteChange.ts` owns the pure comparison logic for lightweight remote-change notices.
+`src/lib/save/remoteChange.ts` owns the pure comparison logic for lightweight remote-change notices.
 
 Manual checks call the backend `stat_path` command and compare the fresh metadata with the active editor session metadata. The comparison intentionally matches the backend save-conflict rule:
 
@@ -287,7 +287,7 @@ The check result is only a hint in the UI. It must not overwrite local text, cle
 
 If the active editor session already has a matching `changed` notice, a normal Save should show the same conflict choice before calling the backend. This avoids a save attempt that is already known to be unsafe. Scoped saves such as Retry, Reload-triggered save prompts, or explicit Overwrite should keep using their existing paths and still rely on backend conflict handling.
 
-`src/lib/remoteChangeWorkflow.ts` owns the freshness rules for manual remote-change checks. A check request captures:
+`src/lib/save/remoteChangeWorkflow.ts` owns the freshness rules for manual remote-change checks. A check request captures:
 
 - connection id
 - path
@@ -310,11 +310,11 @@ Dirty prompts and save-conflict prompts must capture the file path at the time t
 
 Before applying a prompt answer, check that the active path still matches the captured path. If it does not, cancel the action. Old prompts must not close, reload, overwrite, or rename a newer active file.
 
-`src/lib/promptWorkflow.ts` owns the pure prompt state and answer decisions for dirty-file prompts, save-conflict prompts, and large-file open-mode prompts. It decides whether a prompt answer means cancel, stale, discard, reload, save, overwrite, editor open, or large-view open.
+`src/lib/save/promptWorkflow.ts` owns the pure prompt state and answer decisions for dirty-file prompts, save-conflict prompts, and large-file open-mode prompts. It decides whether a prompt answer means cancel, stale, discard, reload, save, overwrite, editor open, or large-view open.
 
 `src/App.svelte` still owns the browser/Tauri side of prompts: dialog visibility, Promise resolver lifecycle, status text, and side effects such as `reloadActiveFile` and `saveActiveFile`. Keeping the Promise resolver in App avoids moving UI lifetime code while making the stale-answer safety rules testable.
 
-`src/lib/dirtyActionWorkflow.ts` owns dirty-file prompt outcome mapping. It builds on `promptWorkflow.ts` path-scoped prompt answers and maps them into App-executable actions:
+`src/lib/save/dirtyActionWorkflow.ts` owns dirty-file prompt outcome mapping. It builds on `promptWorkflow.ts` path-scoped prompt answers and maps them into App-executable actions:
 
 - keep unsaved changes
 - ignore stale answers
@@ -324,7 +324,7 @@ Before applying a prompt answer, check that the active path still matches the ca
 
 App should execute these outcomes instead of rebuilding expected-path save options or stale status text inline.
 
-`src/lib/saveConflictWorkflow.ts` owns the save-conflict prompt outcome mapping. It builds on `promptWorkflow.ts` path-scoped prompt answers and maps them into App-executable actions:
+`src/lib/save/saveConflictWorkflow.ts` owns the save-conflict prompt outcome mapping. It builds on `promptWorkflow.ts` path-scoped prompt answers and maps them into App-executable actions:
 
 - keep local changes
 - ignore stale answers
@@ -345,13 +345,13 @@ Do not assign to `activeMetadata` directly.
 
 Opening a large file view should use `openLargeFileSession`. This switches the active mode to `largeView`, clears editor dirty state, and keeps the editor document version unchanged.
 
-`src/lib/largeFileViewModel.ts` owns pure UI state for `LargeFileViewer`: total pages, page labels, stream labels, and button enablement. App should keep the async SFTP reads, cache invalidation, stream polling, and prefetch scheduling, then pass raw large-file state into the view model. This keeps display rules testable without moving the riskier I/O flow.
+`src/lib/large-file/largeFileViewModel.ts` owns pure UI state for `LargeFileViewer`: total pages, page labels, stream labels, and button enablement. App should keep the async SFTP reads, cache invalidation, stream polling, and prefetch scheduling, then pass raw large-file state into the view model. This keeps display rules testable without moving the riskier I/O flow.
 
-`src/lib/largeFileCacheModel.ts` owns the pure cache state for large-file page windows, cache snapshots, foreground operation generations, auto-fill locks, and prefetch in-flight keys. `src/App.svelte` should keep the actual SFTP reads and timer scheduling, but cache mutation should go through this model so stale-generation and stale-snapshot rules remain testable.
+`src/lib/large-file/largeFileCacheModel.ts` owns the pure cache state for large-file page windows, cache snapshots, foreground operation generations, auto-fill locks, and prefetch in-flight keys. `src/App.svelte` should keep the actual SFTP reads and timer scheduling, but cache mutation should go through this model so stale-generation and stale-snapshot rules remain testable.
 
-`src/lib/largeFileLoadPlan.ts` owns the pure page-load plan: clamped page index, whole-page cache range, first-paint read range, and the background fill direction for top-first and tail-first page opens.
+`src/lib/large-file/largeFileLoadPlan.ts` owns the pure page-load plan: clamped page index, whole-page cache range, first-paint read range, and the background fill direction for top-first and tail-first page opens.
 
-`src/lib/largeFilePageController.ts` owns foreground large-file page loading orchestration:
+`src/lib/large-file/largeFilePageController.ts` owns foreground large-file page loading orchestration:
 
 - beginning the page open request and cache operation
 - choosing full-page cache hits before remote reads
@@ -360,14 +360,14 @@ Opening a large file view should use `openLargeFileSession`. This switches the a
 
 `src/App.svelte` should still apply loaded windows to UI state, request scroll behavior, and schedule auto-fill or neighbor prefetch timers.
 
-`src/lib/largeFileStreamController.ts` owns stream-specific freshness and read-range orchestration:
+`src/lib/large-file/largeFileStreamController.ts` owns stream-specific freshness and read-range orchestration:
 
 - checking whether a stream poll or reset still matches the active stream view
 - planning the initial tail read when stream mode starts
 - planning the next poll read or truncate response from the current offset
 - reading exact stream ranges through injected I/O
 
-`src/lib/largeFileStreamRunner.ts` owns async stream workflow around that controller:
+`src/lib/large-file/largeFileStreamRunner.ts` owns async stream workflow around that controller:
 
 - starting stream mode by statting the file and loading the first tail window
 - polling metadata, returning idle/read/truncated/stale/failed outcomes
@@ -376,9 +376,9 @@ Opening a large file view should use `openLargeFileSession`. This switches the a
 
 `src/App.svelte` should still keep timer lifecycle, stream UI state application, status text, and follow/scroll behavior.
 
-`src/lib/largeFileStreamModel.ts` owns the pure stream state for running/follow/polling, generation, metadata, offset, buffer chunks, dropped/skipped bytes, read-limit backlog planning, truncation reset, and conservative lossy encoding propagation.
+`src/lib/large-file/largeFileStreamModel.ts` owns the pure stream state for running/follow/polling, generation, metadata, offset, buffer chunks, dropped/skipped bytes, read-limit backlog planning, truncation reset, and conservative lossy encoding propagation.
 
-`src/lib/LargeFileToolbar.svelte` renders the page and stream controls from that viewer state. `LargeFileViewer.svelte` still owns page input sync, scroll application, and stream follow detection because those depend on the content viewport rather than pure toolbar display.
+`src/lib/large-file/LargeFileToolbar.svelte` renders the page and stream controls from that viewer state. `src/lib/large-file/LargeFileViewer.svelte` still owns page input sync, scroll application, and stream follow detection because those depend on the content viewport rather than pure toolbar display.
 
 ## Future Multi-Tab Shape
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import type { RemoteEntry } from "../api";
+  import type { RemoteEntry } from "../api/api";
 
   export let target: RemoteEntry;
   export let error = "";

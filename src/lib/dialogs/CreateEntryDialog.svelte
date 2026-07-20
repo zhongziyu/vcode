@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import type { CreateEntryKind } from "../fileTreeTypes";
+  import type { CreateEntryKind } from "../tree/fileTreeTypes";
 
   export let kind: CreateEntryKind = "file";
   export let parentPath = "";
