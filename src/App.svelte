@@ -99,11 +99,13 @@
     type LargeFileStreamStopMode,
   } from "./lib/largeFileStreamModel";
   import {
-    createLargeFileStreamInitialReadRange,
-    createLargeFileStreamPollPlan,
     isLargeFileStreamCurrent,
-    readLargeFileStreamRangeForConnection,
   } from "./lib/largeFileStreamController";
+  import {
+    pollLargeFileStreamRun,
+    startLargeFileStreamRun,
+    type LargeFileStreamPollResult,
+  } from "./lib/largeFileStreamRunner";
   import type {
     FileOpenMode,
     LargeFileFillDirection,
@@ -1592,32 +1594,40 @@
     status = `Starting stream ${path}`;
 
     try {
-      const metadata = await statPath(connectionId, path);
-      applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, metadata));
-      fileSession = updateFileSessionMetadata(fileSession, metadata);
+      const outcome = await startLargeFileStreamRun({
+        connectionId,
+        path,
+        generation: streamGeneration,
+        statPath,
+        readFileWindow,
+        isCurrent: streamIsCurrent,
+      });
 
-      if (metadata.size <= 0) {
-        applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
-      } else {
-        const range = createLargeFileStreamInitialReadRange(metadata);
-        if (!range) {
-          throw new Error("No stream range to read");
-        }
-
-        const result = await readLargeFileStreamRange(path, range.startOffset, range.endOffset);
-        applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
-        applyLargeFileStreamState(appendLargeFileStreamResult(streamState, result));
-        fileSession = updateFileSessionMetadata(fileSession, result.metadata);
+      switch (outcome.kind) {
+        case "stale":
+          return false;
+        case "failed":
+          applyLargeFileStreamState(setLargeFileStreamRunning(streamState, false));
+          status = openFileErrorMessage(outcome.error);
+          return false;
+        case "empty":
+          applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
+          fileSession = updateFileSessionMetadata(fileSession, outcome.metadata);
+          applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
+          break;
+        case "loaded":
+          applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
+          fileSession = updateFileSessionMetadata(fileSession, outcome.metadata);
+          applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
+          applyLargeFileStreamState(appendLargeFileStreamResult(streamState, outcome.result));
+          fileSession = updateFileSessionMetadata(fileSession, outcome.result.metadata);
+          break;
       }
 
       requestLargeFileScroll("bottom");
       scheduleStreamPoll(streamGeneration);
       status = "Stream running";
       return true;
-    } catch (error) {
-      applyLargeFileStreamState(setLargeFileStreamRunning(streamState, false));
-      status = openFileErrorMessage(error);
-      return false;
     } finally {
       finishOperation(operation);
     }
@@ -1711,54 +1721,16 @@
     applyLargeFileStreamState(setLargeFileStreamPolling(streamState, true));
 
     try {
-      const metadata = await statPath(connectionId, path);
-      if (!streamIsCurrent(generation, path)) {
-        return;
-      }
-
-      applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, metadata));
-      fileSession = updateFileSessionMetadata(fileSession, metadata);
-
-      const pollPlan = createLargeFileStreamPollPlan({
-        metadata,
+      const outcome = await pollLargeFileStreamRun({
+        connectionId,
+        path,
+        generation,
         offset: streamOffset,
+        statPath,
+        readFileWindow,
+        isCurrent: streamIsCurrent,
       });
-
-      switch (pollPlan.kind) {
-        case "truncated":
-          await resetLargeFileStreamAfterTruncate(path, pollPlan.metadata, generation);
-          return;
-        case "idle":
-          return;
-        case "read": {
-          if (pollPlan.readPlan.skippedBytes > 0) {
-            applyLargeFileStreamState(
-              addLargeFileStreamSkippedBytes(streamState, pollPlan.readPlan.skippedBytes),
-            );
-          }
-
-          const result = await readLargeFileStreamRange(
-            path,
-            pollPlan.readPlan.readStart,
-            pollPlan.metadata.size,
-          );
-          if (!streamIsCurrent(generation, path)) {
-            return;
-          }
-
-          applyLargeFileStreamState(
-            appendLargeFileStreamResult(streamState, result),
-          );
-          fileSession = updateFileSessionMetadata(fileSession, result.metadata);
-          status = `Stream read ${formatBytes(result.endOffset - result.startOffset)}`;
-          if (streamFollow) {
-            requestLargeFileScroll("bottom");
-          }
-          return;
-        }
-      }
-    } catch (error) {
-      status = openFileErrorMessage(error);
+      applyLargeFileStreamPollOutcome(outcome);
     } finally {
       applyLargeFileStreamState(setLargeFileStreamPolling(streamState, false));
       if (streamIsCurrent(generation, path) && streamRunning) {
@@ -1767,30 +1739,44 @@
     }
   }
 
-  async function resetLargeFileStreamAfterTruncate(
-    path: string,
-    metadata: RemoteMetadata,
-    generation: number,
-  ) {
-    applyLargeFileStreamState(resetLargeFileStreamForTruncate(streamState, metadata));
-    fileSession = updateFileSessionMetadata(fileSession, metadata);
-
-    if (metadata.size > 0) {
-      const range = createLargeFileStreamInitialReadRange(metadata);
-      if (range) {
-        const result = await readLargeFileStreamRange(path, range.startOffset, range.endOffset);
-        if (!streamIsCurrent(generation, path)) {
-          return;
+  function applyLargeFileStreamPollOutcome(outcome: LargeFileStreamPollResult) {
+    switch (outcome.kind) {
+      case "stale":
+        return;
+      case "failed":
+        status = openFileErrorMessage(outcome.error);
+        return;
+      case "idle":
+        applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
+        fileSession = updateFileSessionMetadata(fileSession, outcome.metadata);
+        return;
+      case "read":
+        applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
+        fileSession = updateFileSessionMetadata(fileSession, outcome.metadata);
+        if (outcome.skippedBytes > 0) {
+          applyLargeFileStreamState(
+            addLargeFileStreamSkippedBytes(streamState, outcome.skippedBytes),
+          );
         }
-
-        applyLargeFileStreamState(appendLargeFileStreamResult(streamState, result));
-        fileSession = updateFileSessionMetadata(fileSession, result.metadata);
-      }
-    }
-
-    status = "Stream reset after remote truncation";
-    if (streamFollow) {
-      requestLargeFileScroll("bottom");
+        applyLargeFileStreamState(appendLargeFileStreamResult(streamState, outcome.result));
+        fileSession = updateFileSessionMetadata(fileSession, outcome.result.metadata);
+        status = `Stream read ${formatBytes(outcome.result.endOffset - outcome.result.startOffset)}`;
+        if (streamFollow) {
+          requestLargeFileScroll("bottom");
+        }
+        return;
+      case "truncated":
+        applyLargeFileStreamState(resetLargeFileStreamForTruncate(streamState, outcome.metadata));
+        fileSession = updateFileSessionMetadata(fileSession, outcome.metadata);
+        if (outcome.result) {
+          applyLargeFileStreamState(appendLargeFileStreamResult(streamState, outcome.result));
+          fileSession = updateFileSessionMetadata(fileSession, outcome.result.metadata);
+        }
+        status = "Stream reset after remote truncation";
+        if (streamFollow) {
+          requestLargeFileScroll("bottom");
+        }
+        return;
     }
   }
 
@@ -1807,16 +1793,6 @@
       generation,
       path,
     );
-  }
-
-  async function readLargeFileStreamRange(path: string, startOffset: number, endOffset: number) {
-    return readLargeFileStreamRangeForConnection({
-      connectionId,
-      path,
-      startOffset,
-      endOffset,
-      readFileWindow,
-    });
   }
 
   async function resolveSaveConflict(
