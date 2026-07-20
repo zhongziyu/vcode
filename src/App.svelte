@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
     Power,
@@ -126,6 +126,7 @@
     clearFileSessionRegistry,
     closeFileSession,
     createFileSessionRegistry,
+    findFileSessionId,
     openEditorFileInRegistry,
     openLargeFileInRegistry,
     renameFileSessionsInRegistry,
@@ -169,6 +170,14 @@
     createEditorToolbarState,
     type EditorToolbarState,
   } from "./lib/editor/editorToolbarModel";
+  import {
+    clearEditorLiveText,
+    createEditorLiveTextState,
+    getEditorLiveText,
+    retainEditorLiveText,
+    setEditorLiveText,
+    type EditorLiveTextState,
+  } from "./lib/editor/editorLiveText";
   import {
     createStatusBarState,
     type StatusBarState,
@@ -276,6 +285,7 @@
   let openFileWorkflow: OpenFileWorkflowState = createOpenFileWorkflowState();
   let fileSessionRegistry: FileSessionRegistryState = createFileSessionRegistry();
   let fileSession: FileSession = createFileSession();
+  let editorLiveTextState: EditorLiveTextState = createEditorLiveTextState();
   let fileSessionFeedbackState: FileSessionFeedbackState = createFileSessionFeedbackState();
   let remoteChangeNotice: RemoteChangeNotice = { kind: "unknown" };
   let lastSaveFailure: SaveRetryState | null = null;
@@ -300,6 +310,7 @@
     status,
   });
   let editorText = fileSession.editorText;
+  let activeSessionId = fileSessionRegistry.activeSessionId;
   let activePath = fileSession.path;
   let activeMetadata = fileSession.metadata;
   let activeMode = fileSession.mode;
@@ -359,7 +370,12 @@
   let editorComponent: { getText: () => string } | null = null;
   let editorDocumentVersion = fileSession.editorDocumentVersion;
 
-  $: editorText = fileSession.editorText;
+  $: activeSessionId = fileSessionRegistry.activeSessionId;
+  $: editorText = getEditorLiveText(
+    editorLiveTextState,
+    activeSessionId,
+    fileSession.editorText,
+  );
   $: activePath = fileSession.path;
   $: activeMetadata = fileSession.metadata;
   $: activeMode = fileSession.mode;
@@ -422,12 +438,13 @@
       const appWindow = getCurrentWindow();
       void appWindow
         .onCloseRequested(async (event) => {
-          if (closingWindow || !dirty || !activePath) {
+          syncActiveEditorLiveText();
+          if (closingWindow || !hasDirtySessions(fileSessionRegistry)) {
             return;
           }
 
           event.preventDefault();
-          const shouldClose = await resolveDirtyBefore("closing the window");
+          const shouldClose = await resolveAllDirtyBefore("closing the window");
           if (!shouldClose) {
             return;
           }
@@ -472,7 +489,7 @@
       return;
     }
 
-    if (!(await resolveDirtyBefore("connecting to another host"))) {
+    if (!(await resolveAllDirtyBefore("connecting to another host"))) {
       return;
     }
 
@@ -594,7 +611,7 @@
       return;
     }
 
-    if (!(await resolveDirtyBefore("disconnecting"))) {
+    if (!(await resolveAllDirtyBefore("disconnecting"))) {
       return;
     }
 
@@ -698,10 +715,6 @@
 
   async function openCreateEntryPrompt(kind: CreateEntryKind, parentPath = currentPath) {
     if (!connectionId || busy) {
-      return;
-    }
-
-    if (kind === "file" && !(await resolveDirtyBefore("opening a new file"))) {
       return;
     }
 
@@ -928,6 +941,10 @@
     nextRegistry: FileSessionRegistryState,
     options: { syncLargeView?: boolean } = {},
   ) {
+    editorLiveTextState = retainEditorLiveText(
+      editorLiveTextState,
+      nextRegistry.sessionOrder,
+    );
     fileSessionFeedbackState = retainFileSessionFeedback(
       fileSessionFeedbackState,
       nextRegistry.sessionOrder,
@@ -949,6 +966,7 @@
 
     if (!nextSession.path || nextSession.mode === "empty") {
       applyFileSessionRegistry(clearFileSessionRegistry(fileSessionRegistry));
+      editorLiveTextState = createEditorLiveTextState();
       fileSession = nextSession;
       applyActiveFileFeedbackMirror(createFileSessionFeedback());
       return;
@@ -1016,6 +1034,42 @@
     applyFileSessionRegistry(result.state, { syncLargeView: false });
   }
 
+  function replaceFileSession(sessionId: FileSessionId, nextSession: FileSession) {
+    if (!sessionId || sessionId === fileSessionRegistry.activeSessionId) {
+      replaceActiveFileSession(nextSession);
+      return;
+    }
+
+    const result = updateFileSessionInRegistry(
+      fileSessionRegistry,
+      sessionId,
+      () => nextSession,
+    );
+
+    if (result.kind === "missing") {
+      return;
+    }
+
+    applyFileSessionRegistry(result.state, { syncLargeView: false });
+  }
+
+  function updateFileSessionById(
+    sessionId: FileSessionId,
+    update: (session: FileSession) => FileSession,
+  ) {
+    if (!sessionId || sessionId === fileSessionRegistry.activeSessionId) {
+      updateActiveFileSession(update);
+      return;
+    }
+
+    const result = updateFileSessionInRegistry(fileSessionRegistry, sessionId, update);
+    if (result.kind === "missing") {
+      return;
+    }
+
+    applyFileSessionRegistry(result.state, { syncLargeView: false });
+  }
+
   function applyActiveFileFeedback(nextFeedback: FileSessionFeedback) {
     const activeSessionId = fileSessionRegistry.activeSessionId;
 
@@ -1041,6 +1095,39 @@
     );
     fileSessionFeedbackState = result.state;
     applyActiveFileFeedbackMirror(result.feedback);
+  }
+
+  function setFileSessionFeedbackForSession(
+    sessionId: FileSessionId,
+    nextFeedback: FileSessionFeedback,
+  ) {
+    if (!sessionId || sessionId === fileSessionRegistry.activeSessionId) {
+      applyActiveFileFeedback(nextFeedback);
+      return;
+    }
+
+    fileSessionFeedbackState = setFileSessionFeedback(
+      fileSessionFeedbackState,
+      sessionId,
+      nextFeedback,
+    );
+  }
+
+  function updateFileSessionFeedbackForSession(
+    sessionId: FileSessionId,
+    update: (feedback: FileSessionFeedback) => FileSessionFeedback,
+  ) {
+    if (!sessionId || sessionId === fileSessionRegistry.activeSessionId) {
+      updateActiveFileFeedback(update);
+      return;
+    }
+
+    const result = updateFileSessionFeedback(
+      fileSessionFeedbackState,
+      sessionId,
+      update,
+    );
+    fileSessionFeedbackState = result.state;
   }
 
   function applyActiveFileFeedbackMirror(nextFeedback: FileSessionFeedback) {
@@ -1156,10 +1243,11 @@
     action: FileOpenIntentAction,
     dirtyReason: string,
   ) {
+    syncActiveEditorLiveText();
     await executeFileOpenCommand(
       createFileOpenCommand({
         action,
-        state: { dirty },
+        state: { dirty, preserveDirtyTabs: true },
         dirtyReason,
       }),
     );
@@ -1259,8 +1347,27 @@
   }
 
   async function saveActiveFile(options: SaveActiveFileOptions = {}) {
-    if (activeMode !== "editor") {
-      status = activeMode === "largeView" ? "Large file view is read-only" : "No file to save";
+    return saveFileSession(fileSessionRegistry.activeSessionId, options);
+  }
+
+  async function saveFileSession(
+    sessionId: FileSessionId,
+    options: SaveActiveFileOptions = {},
+  ) {
+    syncActiveEditorLiveText();
+    const session = fileSessionRegistry.sessionsById[sessionId];
+    if (!session) {
+      status = "File tab no longer exists";
+      return false;
+    }
+
+    const feedback = getFileSessionFeedback(fileSessionFeedbackState, sessionId);
+    const text = sessionId === fileSessionRegistry.activeSessionId
+      ? currentEditorText()
+      : getEditorLiveText(editorLiveTextState, sessionId, session.editorText);
+
+    if (session.mode !== "editor") {
+      status = session.mode === "largeView" ? "Large file view is read-only" : "No file to save";
       return false;
     }
 
@@ -1274,10 +1381,10 @@
     }
 
     const prepared = beginSaveWorkflow({
-      session: fileSession,
-      text: currentEditorText(),
+      session,
+      text,
       options,
-      remoteChangeNotice,
+      remoteChangeNotice: feedback.remoteChangeNotice,
     });
 
     if (prepared.kind === "missingActiveFile") {
@@ -1292,7 +1399,7 @@
 
     if (prepared.kind === "knownConflict") {
       status = "Remote file changed";
-      return resolveSaveConflict(prepared.path, prepared.details);
+      return resolveSaveConflict(prepared.path, prepared.details, sessionId);
     }
 
     if (prepared.kind !== "ready") {
@@ -1311,9 +1418,39 @@
 
     try {
       const result = await saveFile(connectionId, prepared.request);
-      const saveOutcome = resolveSaveSuccessWorkflow(fileSession, prepared.snapshot, result);
-      replaceActiveFileSession(saveOutcome.session);
-      applyActiveFileFeedback(createFileSessionFeedback());
+      syncActiveEditorLiveText();
+      const liveTextBeforeSaveResult = getEditorLiveText(
+        editorLiveTextState,
+        sessionId,
+        session.editorText,
+      );
+      const latestSession = fileSessionRegistry.sessionsById[sessionId];
+      if (!latestSession) {
+        status = `Saved ${prepared.snapshot.path}; file tab closed`;
+        return true;
+      }
+
+      const saveOutcome = resolveSaveSuccessWorkflow(
+        latestSession,
+        prepared.snapshot,
+        result,
+      );
+      replaceFileSession(sessionId, saveOutcome.session);
+
+      if (saveOutcome.kind === "saved" || saveOutcome.kind === "overwritten") {
+        editorLiveTextState = clearEditorLiveText(editorLiveTextState, sessionId);
+      } else if (
+        saveOutcome.kind === "localEditsRemain" &&
+        liveTextBeforeSaveResult !== prepared.snapshot.text
+      ) {
+        editorLiveTextState = setEditorLiveText(
+          editorLiveTextState,
+          sessionId,
+          liveTextBeforeSaveResult,
+        );
+      }
+
+      setFileSessionFeedbackForSession(sessionId, createFileSessionFeedback());
 
       if (saveOutcome.kind === "staleActiveFile") {
         status = `Saved ${saveOutcome.path}; active file changed`;
@@ -1348,25 +1485,25 @@
     }
 
     if (conflictPath) {
-      applyActiveFileFeedback({
+      setFileSessionFeedbackForSession(sessionId, {
         remoteChangeNotice: conflictDetails
           ? {
               kind: "changed",
               path: conflictPath,
               details: conflictDetails,
             }
-          : remoteChangeNotice,
+          : feedback.remoteChangeNotice,
         lastSaveFailure: null,
       });
       status = "Remote file changed";
-      return resolveSaveConflict(conflictPath, conflictDetails);
+      return resolveSaveConflict(conflictPath, conflictDetails, sessionId);
     }
 
     if (failureMessage) {
-      updateActiveFileFeedback((feedback) =>
+      updateFileSessionFeedbackForSession(sessionId, (nextFeedback) =>
         setLastSaveFailure(
-          feedback,
-          rememberSaveFailure(fileSession, prepared.snapshot.path, failureMessage),
+          nextFeedback,
+          rememberSaveFailure(session, prepared.snapshot.path, failureMessage),
         ),
       );
       status = failureMessage;
@@ -2008,7 +2145,15 @@
   async function resolveSaveConflict(
     filePath: string,
     details: SaveConflictDetails | null,
+    sessionId = fileSessionRegistry.activeSessionId,
   ) {
+    if (sessionId && sessionId !== fileSessionRegistry.activeSessionId) {
+      const activated = await activateFileTab(sessionId);
+      if (!activated) {
+        return false;
+      }
+    }
+
     const prompt = createSaveConflictWorkflowPrompt(filePath, details);
     const choice = await requestSaveConflictChoice(prompt);
     const outcome = resolveSaveConflictWorkflow({
@@ -2028,7 +2173,7 @@
         await reloadActiveFile(outcome.filePath);
         return false;
       case "overwrite":
-        return saveActiveFile(outcome.saveOptions);
+        return saveFileSession(sessionId, outcome.saveOptions);
     }
   }
 
@@ -2039,6 +2184,19 @@
 
   function currentEditorText() {
     return editorComponent?.getText() ?? editorText;
+  }
+
+  function syncActiveEditorLiveText() {
+    const sessionId = fileSessionRegistry.activeSessionId;
+    if (!sessionId || fileSession.mode !== "editor" || !fileSession.dirty) {
+      return;
+    }
+
+    editorLiveTextState = setEditorLiveText(
+      editorLiveTextState,
+      sessionId,
+      currentEditorText(),
+    );
   }
 
   function requestLargeFileScroll(target: LargeFileScrollTarget) {
@@ -2217,8 +2375,24 @@
   }
 
   async function resolveDirtyBefore(actionLabel: string) {
-    const filePath = activePath;
-    if (!dirty || !filePath) {
+    return resolveDirtySessionBefore(
+      fileSessionRegistry.activeSessionId,
+      actionLabel,
+    );
+  }
+
+  async function resolveDirtySessionBefore(
+    sessionId: FileSessionId,
+    actionLabel: string,
+  ) {
+    syncActiveEditorLiveText();
+    const session = fileSessionRegistry.sessionsById[sessionId];
+    if (!session) {
+      return true;
+    }
+
+    const filePath = session.path;
+    if (!session.dirty || !filePath) {
       return true;
     }
 
@@ -2230,7 +2404,7 @@
     const prompt = createDirtyActionPrompt(filePath, actionLabel);
     const choice = await requestDirtyChoice(prompt);
     const outcome = resolveDirtyActionWorkflow({
-      activePath,
+      activePath: session.path,
       prompt,
       choice,
     });
@@ -2243,23 +2417,64 @@
         status = outcome.status;
         return false;
       case "discard":
-        updateActiveFileSession(discardFileSessionChanges);
-        updateActiveFileFeedback(clearLastSaveFailure);
+        updateFileSessionById(sessionId, discardFileSessionChanges);
+        editorLiveTextState = clearEditorLiveText(editorLiveTextState, sessionId);
+        updateFileSessionFeedbackForSession(sessionId, clearLastSaveFailure);
         return true;
       case "save":
-        return (await saveActiveFile(outcome.saveOptions)) && !fileSession.dirty;
+        return (await saveFileSession(sessionId, outcome.saveOptions)) &&
+          !(fileSessionRegistry.sessionsById[sessionId] ?? fileSession).dirty;
+    }
+  }
+
+  async function resolveAllDirtyBefore(actionLabel: string) {
+    syncActiveEditorLiveText();
+
+    while (true) {
+      const dirtySessionId = firstDirtySessionId(fileSessionRegistry);
+      if (!dirtySessionId) {
+        return true;
+      }
+
+      if (dirtySessionId !== fileSessionRegistry.activeSessionId) {
+        const activated = await activateFileTab(dirtySessionId);
+        if (!activated) {
+          return false;
+        }
+      }
+
+      const resolved = await resolveDirtySessionBefore(dirtySessionId, actionLabel);
+      if (!resolved) {
+        return false;
+      }
     }
   }
 
   async function resolveDirtyBeforeRenaming(entry: RemoteEntry) {
+    syncActiveEditorLiveText();
     const filePath = entry.path;
-    if (!dirty || filePath !== activePath) {
+    let sessionId = findFileSessionId(fileSessionRegistry, filePath, "editor");
+    let session = sessionId ? fileSessionRegistry.sessionsById[sessionId] : null;
+
+    if (!session || !session.dirty) {
       return true;
     }
 
     if (busy) {
       status = "Wait for the current operation";
       return false;
+    }
+
+    if (sessionId !== fileSessionRegistry.activeSessionId) {
+      const activated = await activateFileTab(sessionId);
+      if (!activated) {
+        return false;
+      }
+      sessionId = fileSessionRegistry.activeSessionId;
+      session = fileSessionRegistry.sessionsById[sessionId] ?? null;
+      if (!session || !session.dirty || session.path !== filePath) {
+        return true;
+      }
     }
 
     const prompt = createRenameDirtyActionPrompt(filePath);
@@ -2280,7 +2495,7 @@
       case "reload":
         return reloadActiveFile(outcome.filePath);
       case "save":
-        return saveActiveFile(outcome.saveOptions);
+        return saveFileSession(sessionId, outcome.saveOptions);
     }
   }
 
@@ -2352,22 +2567,21 @@
 
   async function activateFileTab(sessionId: FileSessionId) {
     if (!sessionId || sessionId === fileSessionRegistry.activeSessionId || busy) {
-      return;
+      return false;
     }
 
-    if (!(await resolveDirtyBefore("switching tabs"))) {
-      return;
-    }
-
+    syncActiveEditorLiveText();
     const result = activateFileSession(fileSessionRegistry, sessionId);
     if (result.kind === "missing") {
       status = "File tab no longer exists";
-      return;
+      return false;
     }
 
     applyFileSessionRegistry(result.state);
+    await tick();
     status = `Activated ${result.session.path}`;
     await ensureActiveLargeViewLoaded();
+    return true;
   }
 
   async function closeFileTab(sessionId = fileSessionRegistry.activeSessionId) {
@@ -2375,6 +2589,7 @@
       return;
     }
 
+    syncActiveEditorLiveText();
     const target = fileSessionRegistry.sessionsById[sessionId];
     if (!target) {
       status = "File tab no longer exists";
@@ -2393,22 +2608,23 @@
           fileSessionFeedbackState,
           closed.closedSessionId,
         );
+        editorLiveTextState = clearEditorLiveText(
+          editorLiveTextState,
+          closed.closedSessionId,
+        );
         applyFileSessionRegistry(closed.state, { syncLargeView: false });
         status = "File closed";
         return;
       }
 
-      const activated = activateFileSession(fileSessionRegistry, sessionId);
-      if (activated.kind === "missing") {
-        status = "File tab no longer exists";
+      if (!(await activateFileTab(sessionId))) {
         return;
       }
-      applyFileSessionRegistry(activated.state);
 
-      if (!(await resolveDirtyBefore("closing the file"))) {
+      if (!(await resolveDirtySessionBefore(sessionId, "closing the file"))) {
         return;
       }
-    } else if (!(await resolveDirtyBefore("closing the file"))) {
+    } else if (!(await resolveDirtySessionBefore(sessionId, "closing the file"))) {
       return;
     }
 
@@ -2420,6 +2636,10 @@
 
     fileSessionFeedbackState = clearFileSessionFeedback(
       fileSessionFeedbackState,
+      closed.closedSessionId,
+    );
+    editorLiveTextState = clearEditorLiveText(
+      editorLiveTextState,
       closed.closedSessionId,
     );
     applyFileSessionRegistry(closed.state);
@@ -2492,6 +2712,7 @@
       { kind: "resetLargeFileCache", metadata: null, clearAutoFill: true },
     ]);
     applyFileSessionRegistry(clearFileSessionRegistry(fileSessionRegistry));
+    editorLiveTextState = createEditorLiveTextState();
     fileSessionFeedbackState = createFileSessionFeedbackState();
     fileSession = createFileSession();
     applyActiveFileFeedbackMirror(createFileSessionFeedback());
@@ -2505,6 +2726,7 @@
   }
 
   function applyOpenFileResult(result: OpenFileResult) {
+    syncActiveEditorLiveText();
     applyActiveFileEffects([
       { kind: "invalidateRemoteChangeChecks" },
       { kind: "resetLargeFileStream" },
@@ -2512,6 +2734,9 @@
     ]);
     const opened = openEditorFileInRegistry(fileSessionRegistry, result);
     applyFileSessionRegistry(opened.state, { syncLargeView: false });
+    if (opened.kind === "created" || !opened.session.dirty) {
+      editorLiveTextState = clearEditorLiveText(editorLiveTextState, opened.sessionId);
+    }
     if (opened.kind === "created") {
       applyActiveFileFeedback(createFileSessionFeedback());
     }
@@ -2527,7 +2752,9 @@
       { kind: "resetLargeFileStream" },
       { kind: "resetLargeFileCache", metadata: null, clearAutoFill: true },
     ]);
+    const reloadSessionId = fileSessionRegistry.activeSessionId;
     replaceActiveFileSession(openEditorFileSession(fileSession, result));
+    editorLiveTextState = clearEditorLiveText(editorLiveTextState, reloadSessionId);
     applyActiveFileFeedback(createFileSessionFeedback());
     largeViewMode = "page";
     largeFileWindow = null;
@@ -2539,6 +2766,7 @@
     result: FileWindowResult,
     pageIndex = largeFilePageIndexFromResult(result),
   ) {
+    syncActiveEditorLiveText();
     const previousPath = fileSession.path;
     const effects: ActiveFileEffect[] = [
       { kind: "invalidateRemoteChangeChecks" },
@@ -2647,6 +2875,14 @@
   function isRemotePathInside(path: string, possibleParent: string) {
     const parent = possibleParent.endsWith("/") ? possibleParent : `${possibleParent}/`;
     return path.startsWith(parent);
+  }
+
+  function hasDirtySessions(registry: FileSessionRegistryState) {
+    return registry.sessionOrder.some((sessionId) => registry.sessionsById[sessionId]?.dirty);
+  }
+
+  function firstDirtySessionId(registry: FileSessionRegistryState) {
+    return registry.sessionOrder.find((sessionId) => registry.sessionsById[sessionId]?.dirty) ?? "";
   }
 
   function errorMessage(error: unknown) {
@@ -2832,6 +3068,7 @@
           bind:this={editorComponent}
           value={editorText}
           path={activePath}
+          documentKey={activeSessionId}
           documentVersion={editorDocumentVersion}
           placeholder="Select a file"
           readOnly={!activePath || activeMode !== "editor"}

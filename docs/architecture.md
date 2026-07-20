@@ -137,6 +137,7 @@ src/
     editor/
       Editor.svelte
       EditorToolbar.svelte
+      editorLiveText.ts
       editorToolbarModel.ts
     large-file/
       LargeFileViewer.svelte

@@ -99,6 +99,26 @@ describe("fileOpenCoordinator", () => {
     });
   });
 
+  it("can preserve dirty tabs and execute opens without confirmation", () => {
+    const entry = remoteEntry("/var/log/app.log");
+
+    expect(
+      createFileOpenCommand({
+        action: { kind: "openEditor", path: "/tmp/app.py" },
+        state: { dirty: true, preserveDirtyTabs: true },
+        dirtyReason: "opening another file",
+      }),
+    ).toEqual({ kind: "openEditor", path: "/tmp/app.py" });
+
+    expect(
+      createFileOpenCommand({
+        action: { kind: "openViewer", entry },
+        state: { dirty: true, preserveDirtyTabs: true },
+        dirtyReason: "opening the file viewer",
+      }),
+    ).toEqual({ kind: "openViewer", entry });
+  });
+
   it("resumes or cancels an open after dirty confirmation", () => {
     const action = { kind: "openEditor" as const, path: "/tmp/app.py" };
 

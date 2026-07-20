@@ -156,7 +156,6 @@ export function renameFileSessionPath(
       ...session,
       path: newPath,
       metadata,
-      dirty: false,
     };
   }
 

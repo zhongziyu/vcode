@@ -206,7 +206,7 @@ describe("fileSession", () => {
     expect(largeView.dirty).toBe(false);
   });
 
-  it("updates metadata and rename paths without disturbing unrelated editor state", () => {
+  it("updates metadata and rename paths without clearing dirty editor state", () => {
     const dirty = markFileSessionDirty(
       openEditorFileSession(createFileSession(), openFileResult({ path: "/tmp/project/app.py" })),
     );
@@ -229,7 +229,7 @@ describe("fileSession", () => {
     expect(renamedParent.dirty).toBe(true);
     expect(renamedFile.path).toBe("/tmp/renamed/main.py");
     expect(renamedFile.metadata?.mtimeMs).toBe(7000);
-    expect(renamedFile.dirty).toBe(false);
+    expect(renamedFile.dirty).toBe(true);
   });
 
   it("clears active state and advances editor document version", () => {

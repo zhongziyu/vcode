@@ -156,14 +156,14 @@ Connection Stop is the one foreground operation that intentionally changes the a
 
 It decides whether the App should cancel with status text, open in the editor, open in the viewer, or show the large-file prompt. It should not perform dirty-prompt handling or backend reads; `src/App.svelte` executes the returned intent action, asks dirty prompts, shows the large-file prompt, and then calls the editor or viewer loading flows.
 
-`src/lib/open-file/fileOpenCoordinator.ts` owns the pure execution shape after an open intent exists. It maps an intent action plus the current dirty flag into one of:
+`src/lib/open-file/fileOpenCoordinator.ts` owns the pure execution shape after an open intent exists. It maps an intent action plus the current dirty flag and whether dirty tabs can be preserved into one of:
 
 - cancel with optional status
 - show the large-file prompt
-- confirm dirty changes before an executable open
+- optionally confirm dirty changes before an executable open
 - execute an editor or viewer open
 
-`src/App.svelte` should keep the actual dialog Promise lifecycle, dirty resolution, status assignment, and backend loading calls, but it should use the coordinator result instead of duplicating dirty-guard branching in each open entry point.
+`src/App.svelte` should keep the actual dialog Promise lifecycle, dirty resolution, status assignment, and backend loading calls, but it should use the coordinator result instead of duplicating dirty-guard branching in each open entry point. Once editor live text is session-scoped, normal file opens should preserve dirty tabs instead of forcing a save/discard decision first.
 
 `src/lib/open-file/openFileWorkflow.ts` owns the pure freshness rules for foreground remote file reads.
 
@@ -199,15 +199,23 @@ Large-file background fill and neighbor prefetch still use `largeFileCacheModel.
 
 ## Editor Text
 
-`editorText` is the last loaded or successfully saved baseline text for the session. It is not updated on every keystroke.
+`FileSession.editorText` is the last loaded or successfully saved baseline text for the session. It is not updated on every keystroke.
 
-The current live text lives inside CodeMirror. Save operations read it through:
+`src/lib/editor/editorLiveText.ts` owns the session-scoped live editor text for dirty editor tabs that are not currently held only by the active CodeMirror instance. This live-text cache is keyed by `FileSessionId`, retained with the registry session ids, and cleared when a session is saved, reloaded, discarded, closed, or removed.
+
+The active editor still reads its exact text from CodeMirror through:
 
 ```ts
 currentEditorText()
 ```
 
-This keeps normal typing out of App-level state churn while still letting save capture an exact snapshot.
+Before tab switches, file opens, dirty prompts, and saves, `src/App.svelte` syncs the active dirty editor text into the live-text cache. It deliberately avoids syncing clean sessions so the cache does not duplicate every opened document. The derived `editorText` passed into `Editor.svelte` is:
+
+```ts
+getEditorLiveText(editorLiveTextState, activeSessionId, fileSession.editorText)
+```
+
+`Editor.svelte` receives `documentKey={activeSessionId}` in addition to path and document version, so switching between two sessions can force CodeMirror to rebuild from that session's baseline or live draft even when path/version values happen to match.
 
 ## Dirty Tracking
 
@@ -392,7 +400,9 @@ The registry can create, reuse, activate, close, rename, and remove file session
 
 `src/App.svelte` renders a registry-backed tab bar from `sessionOrder` and keeps one derived active `FileSession` mirror for the editor, toolbar, status bar, save flow, and large-file viewer. Opening a file creates or activates a registry session. Clicking a tab activates that session. Closing a tab removes it from the registry and activates a neighbor.
 
-Dirty editor text still lives inside the active CodeMirror view until save, reload, discard, or a later live-text session model lands. For that reason, switching away from a dirty active tab and opening another file still requires the dirty prompt first. Choosing Don't Save routes through `discardFileSessionChanges`, which restores the active session to the last loaded/saved baseline and bumps `editorDocumentVersion` so CodeMirror reloads that clean document.
+Dirty editor text is preserved per editor session. Switching tabs and opening another file first sync the active dirty CodeMirror document into `editorLiveTextState`, then activate or create the requested session without forcing an immediate save/discard decision. Reopening a path that already has a dirty editor session must activate the existing session and keep its live text instead of replacing it with freshly read remote content. Choosing Don't Save routes through `discardFileSessionChanges`, clears that session's live text, and bumps `editorDocumentVersion` so CodeMirror reloads the clean baseline.
+
+Actions that can remove sessions or close the connection still require dirty confirmation. Window close, disconnect, and connecting to another host walk every dirty session in registry order, activate the relevant tab, and ask the existing Save/Don't Save/Cancel prompt. Cancel stops the global action. Save writes only that session's live text and leaves newer local edits dirty if the session changed again before the save result returned.
 
 ## File Session Feedback
 
@@ -405,7 +415,7 @@ Dirty editor text still lives inside the active CodeMirror view until save, relo
 
 Opening, closing, renaming, or switching the active file should apply the transition feedback and clear stale session feedback for sessions that no longer exist in the registry. Saving successfully should clear the active session feedback. Non-conflict save failures should update only the active session retry state. Local edits should clear only an `unchanged` remote-change notice, preserving `changed` and `unavailable` notices until a safer action replaces them.
 
-The next migration step is to make editor live text session-scoped, so clean tab switches can preserve in-memory cursor/scroll/selection state and dirty tab switches can stop requiring an immediate save/discard decision.
+The next migration step is to make cursor, selection, and scroll position session-scoped, using the same registry id as the editor live-text state.
 
 The same rules should remain:
 

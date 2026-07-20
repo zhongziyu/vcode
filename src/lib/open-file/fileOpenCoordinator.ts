@@ -4,6 +4,7 @@ import type { FileOpenIntentAction } from "./fileOpenIntent";
 
 export type FileOpenExecutionState = {
   dirty: boolean;
+  preserveDirtyTabs?: boolean;
 };
 
 export type FileOpenCommand =
@@ -37,7 +38,7 @@ export function createFileOpenCommand({
       return { ...action, dirtyReason };
     case "openEditor":
     case "openViewer":
-      return state.dirty
+      return state.dirty && !state.preserveDirtyTabs
         ? { kind: "confirmDirty", action, reason: dirtyReason }
         : action;
   }

@@ -13,6 +13,7 @@
 
   export let value = "";
   export let path = "";
+  export let documentKey = "";
   export let documentVersion = 0;
   export let readOnly = false;
   export let placeholder = "";
@@ -22,6 +23,7 @@
   let container: HTMLDivElement;
   let view: EditorView | null = null;
   let applyingExternalValue = false;
+  let loadedDocumentKey = "";
   let loadedPath = "";
   let loadedDocumentVersion = 0;
   let languageRequestId = 0;
@@ -145,6 +147,7 @@
         extensions: editorExtensions(),
       }),
     });
+    loadedDocumentKey = documentKey;
     loadedPath = path;
     loadedDocumentVersion = documentVersion;
     configureLanguage(path);
@@ -155,7 +158,15 @@
     };
   });
 
-  $: if (view && (path !== loadedPath || documentVersion !== loadedDocumentVersion)) {
+  $: if (
+    view &&
+    (
+      documentKey !== loadedDocumentKey ||
+      path !== loadedPath ||
+      documentVersion !== loadedDocumentVersion
+    )
+  ) {
+    loadedDocumentKey = documentKey;
     loadedPath = path;
     loadedDocumentVersion = documentVersion;
     applyingExternalValue = true;
