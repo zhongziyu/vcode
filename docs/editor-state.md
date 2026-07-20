@@ -29,14 +29,14 @@ It owns:
 
 This makes the editing state machine testable without Tauri, SFTP, or CodeMirror.
 
-`src/lib/active-file/activeFileTransition.ts` owns App-level active-file transitions that touch more than `fileSession`:
+`src/lib/active-file/activeFileEffects.ts` owns the small set of App-executable effects shared by active-file flows:
 
-- clearing the active file
-- opening an editor result
-- opening a large-file page result
-- renaming the active file or a parent directory
+- invalidating open requests
+- invalidating remote-change checks
+- resetting stream state
+- resetting the large-file cache
 
-These transitions return new active-file state plus App-executable effects such as invalidating open requests, invalidating remote-change checks, resetting stream state, and resetting the large-file cache. `src/App.svelte` should execute those effects and then apply the returned state, instead of hand-editing file session, large-view, cache, retry, and remote-change fields in separate statements.
+Active-file state itself is split across `fileSession.ts`, `fileSessionRegistry.ts`, and `fileSessionFeedback.ts`. `src/App.svelte` should keep effect execution in one local helper so opening, reloading, closing, renaming, and large-file view changes do not each hand-edit request freshness, stream state, and cache state in subtly different ways.
 
 ## Derived UI State
 
@@ -390,7 +390,9 @@ Opening a large file view should use `openLargeFileSession`. This switches the a
 
 The registry can create, reuse, activate, close, rename, and remove file sessions without touching Tauri, CodeMirror, dialogs, large-file cache state, or timers. It also provides a session-scoped save-success application path so a late save result can update only the session that issued the snapshot.
 
-`src/App.svelte` currently uses the registry in single-visible-session mode. Active-file updates go through `setSingleActiveFileSessionInRegistry` or `updateFileSessionInRegistry`, while the UI still receives one derived `FileSession`. This keeps existing behavior stable and avoids creating hidden tabs before the tab UI exists.
+`src/App.svelte` renders a registry-backed tab bar from `sessionOrder` and keeps one derived active `FileSession` mirror for the editor, toolbar, status bar, save flow, and large-file viewer. Opening a file creates or activates a registry session. Clicking a tab activates that session. Closing a tab removes it from the registry and activates a neighbor.
+
+Dirty editor text still lives inside the active CodeMirror view until save, reload, discard, or a later live-text session model lands. For that reason, switching away from a dirty active tab and opening another file still requires the dirty prompt first. Choosing Don't Save routes through `discardFileSessionChanges`, which restores the active session to the last loaded/saved baseline and bumps `editorDocumentVersion` so CodeMirror reloads that clean document.
 
 ## File Session Feedback
 
@@ -399,11 +401,11 @@ The registry can create, reuse, activate, close, rename, and remove file session
 - remote-change notices from manual checks and save conflicts
 - retry state for the most recent save failure
 
-`src/App.svelte` still keeps active feedback mirrors named `remoteChangeNotice` and `lastSaveFailure` for the current single visible file, because toolbar and save workflow code still consume one active session. Those mirrors should be updated only through the App feedback helpers around `fileSessionFeedback.ts`.
+`src/App.svelte` still keeps active feedback mirrors named `remoteChangeNotice` and `lastSaveFailure`, because toolbar and save workflow code consume one active session at a time. Those mirrors should be updated only through the App feedback helpers around `fileSessionFeedback.ts`.
 
 Opening, closing, renaming, or switching the active file should apply the transition feedback and clear stale session feedback for sessions that no longer exist in the registry. Saving successfully should clear the active session feedback. Non-conflict save failures should update only the active session retry state. Local edits should clear only an `unchanged` remote-change notice, preserving `changed` and `unavailable` notices until a safer action replaces them.
 
-The next migration step is to let the tab bar render `sessionOrder`, activate sessions by id, and hydrate the active feedback mirrors from the newly active session.
+The next migration step is to make editor live text session-scoped, so clean tab switches can preserve in-memory cursor/scroll/selection state and dirty tab switches can stop requiring an immediate save/discard decision.
 
 The same rules should remain:
 

@@ -1,6 +1,19 @@
 import type { FileSession } from "../active-file/fileSession";
+import type {
+  FileSessionId,
+  FileSessionRegistryState,
+} from "../active-file/fileSessionRegistry";
 import { canRetrySaveFailure, type SaveRetryState } from "../save/saveWorkflow";
 import { noticeMatchesSession, type RemoteChangeNotice } from "../save/remoteChange";
+
+export type EditorToolbarTabState = {
+  id: FileSessionId;
+  label: string;
+  title: string;
+  active: boolean;
+  dirty: boolean;
+  closeDisabled: boolean;
+};
 
 export type EditorToolbarNotice = {
   text: string;
@@ -11,6 +24,7 @@ export type EditorToolbarNotice = {
 export type EditorToolbarState = {
   tabLabel: string;
   tabTitle: string;
+  tabs: EditorToolbarTabState[];
   hasActiveFile: boolean;
   closeDisabled: boolean;
   saveDisabled: boolean;
@@ -25,6 +39,7 @@ export type EditorToolbarState = {
 
 export type EditorToolbarStateOptions = {
   session: FileSession;
+  registry?: FileSessionRegistryState;
   connected: boolean;
   busy: boolean;
   checkingRemoteChange: boolean;
@@ -34,6 +49,7 @@ export type EditorToolbarStateOptions = {
 
 export function createEditorToolbarState({
   session,
+  registry,
   connected,
   busy,
   checkingRemoteChange,
@@ -42,12 +58,19 @@ export function createEditorToolbarState({
 }: EditorToolbarStateOptions): EditorToolbarState {
   const hasActiveFile = Boolean(session.path);
   const hasRetryableSaveFailure = canRetrySaveFailure(session, lastSaveFailure);
+  const tabLabel = hasActiveFile
+    ? sessionTabLabel(session)
+    : "No file";
+  const tabTitle = session.path || "No file";
 
   return {
-    tabLabel: hasActiveFile
-      ? `${remoteBaseName(session.path)}${session.mode === "largeView" ? " (view)" : ""}`
-      : "No file",
-    tabTitle: session.path || "No file",
+    tabLabel,
+    tabTitle,
+    tabs: createEditorToolbarTabs({
+      registry,
+      fallbackSession: session,
+      busy,
+    }),
     hasActiveFile,
     closeDisabled: busy,
     saveDisabled: !hasActiveFile || session.mode !== "editor" || !session.dirty || busy || checkingRemoteChange,
@@ -61,6 +84,47 @@ export function createEditorToolbarState({
       : null,
     notice: editorToolbarNotice(session, remoteChangeNotice),
   };
+}
+
+export function createEditorToolbarTabs({
+  registry,
+  fallbackSession,
+  busy,
+}: {
+  registry: FileSessionRegistryState | undefined;
+  fallbackSession: FileSession;
+  busy: boolean;
+}): EditorToolbarTabState[] {
+  if (!registry || registry.sessionOrder.length === 0) {
+    if (!fallbackSession.path) {
+      return [];
+    }
+
+    return [{
+      id: "active",
+      label: sessionTabLabel(fallbackSession),
+      title: fallbackSession.path,
+      active: true,
+      dirty: fallbackSession.dirty,
+      closeDisabled: busy,
+    }];
+  }
+
+  return registry.sessionOrder.flatMap((sessionId) => {
+    const session = registry.sessionsById[sessionId];
+    if (!session) {
+      return [];
+    }
+
+    return [{
+      id: sessionId,
+      label: sessionTabLabel(session),
+      title: session.path,
+      active: sessionId === registry.activeSessionId,
+      dirty: session.dirty,
+      closeDisabled: busy,
+    }];
+  });
 }
 
 export function editorToolbarNotice(
@@ -104,4 +168,8 @@ export function remoteBaseName(path: string) {
   }
 
   return normalized.slice(slashIndex + 1) || normalized;
+}
+
+function sessionTabLabel(session: FileSession) {
+  return `${remoteBaseName(session.path)}${session.mode === "largeView" ? " (view)" : ""}`;
 }

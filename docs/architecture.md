@@ -119,7 +119,9 @@ src/
   lib/
     active-file/
       fileSession.ts
-      activeFileTransition.ts
+      fileSessionRegistry.ts
+      fileSessionFeedback.ts
+      activeFileEffects.ts
     api/
       api.ts
     app/

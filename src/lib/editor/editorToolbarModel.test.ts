@@ -5,10 +5,17 @@ import type { FileWindowResult } from "../api/api";
 import { rememberSaveFailure } from "../save/saveWorkflow";
 import {
   createEditorToolbarState,
+  createEditorToolbarTabs,
   editorToolbarNotice,
   remoteBaseName,
   type EditorToolbarStateOptions,
 } from "./editorToolbarModel";
+import {
+  createFileSessionRegistry,
+  openEditorFileInRegistry,
+  openLargeFileInRegistry,
+  updateFileSessionInRegistry,
+} from "../active-file/fileSessionRegistry";
 
 function metadata(size: number, mtimeMs: number | null = 1000): RemoteMetadata {
   return {
@@ -59,13 +66,61 @@ function toolbarState(options: Partial<EditorToolbarStateOptions> = {}) {
 describe("editorToolbarModel", () => {
   it("formats tab labels for empty, editor, and large view sessions", () => {
     expect(toolbarState().tabLabel).toBe("No file");
+    expect(toolbarState().tabs).toEqual([]);
 
     const editor = openEditorFileSession(createFileSession(), openFileResult("/tmp/project/app.py"));
     expect(toolbarState({ session: editor }).tabLabel).toBe("app.py");
     expect(toolbarState({ session: editor }).tabTitle).toBe("/tmp/project/app.py");
+    expect(toolbarState({ session: editor }).tabs).toEqual([{
+      id: "active",
+      label: "app.py",
+      title: "/tmp/project/app.py",
+      active: true,
+      dirty: false,
+      closeDisabled: false,
+    }]);
 
     const largeView = openLargeFileSession(editor, fileWindowResult("/var/log/output.log"));
     expect(toolbarState({ session: largeView }).tabLabel).toBe("output.log (view)");
+  });
+
+  it("formats registry-backed tabs in session order", () => {
+    let registry = createFileSessionRegistry();
+    const first = openEditorFileInRegistry(registry, openFileResult("/tmp/app.py"));
+    registry = first.state;
+    const dirtyUpdate = updateFileSessionInRegistry(
+      registry,
+      first.sessionId,
+      markFileSessionDirty,
+    );
+    if (dirtyUpdate.kind !== "updated") {
+      throw new Error("expected dirty update");
+    }
+    registry = dirtyUpdate.state;
+    const second = openLargeFileInRegistry(registry, fileWindowResult("/var/log/output.log"));
+
+    expect(createEditorToolbarTabs({
+      registry: second.state,
+      fallbackSession: second.session,
+      busy: true,
+    })).toEqual([
+      {
+        id: first.sessionId,
+        label: "app.py",
+        title: "/tmp/app.py",
+        active: false,
+        dirty: true,
+        closeDisabled: true,
+      },
+      {
+        id: second.sessionId,
+        label: "output.log (view)",
+        title: "/var/log/output.log",
+        active: true,
+        dirty: false,
+        closeDisabled: true,
+      },
+    ]);
   });
 
   it("enables save only for dirty editor sessions", () => {

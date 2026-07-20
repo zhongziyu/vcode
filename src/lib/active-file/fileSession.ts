@@ -114,6 +114,19 @@ export function markFileSessionDirty(session: FileSession): FileSession {
   };
 }
 
+export function discardFileSessionChanges(session: FileSession): FileSession {
+  if (!session.path || session.mode !== "editor" || !session.dirty) {
+    return session;
+  }
+
+  return {
+    ...session,
+    editorDocumentVersion: session.editorDocumentVersion + 1,
+    editorChangeVersion: 0,
+    dirty: false,
+  };
+}
+
 export function updateFileSessionMetadata(
   session: FileSession,
   metadata: RemoteMetadata,

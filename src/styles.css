@@ -373,16 +373,44 @@ textarea {
   background: #252526;
 }
 
+.tab-strip {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
 .tab {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 8px;
   max-width: 360px;
   height: 34px;
   padding: 0 8px 0 12px;
   border-right: 1px solid #3c3c3c;
-  background: #1e1e1e;
+  border-top: 0;
+  border-bottom: 0;
+  border-left: 0;
+  background: #2d2d2d;
   color: #cccccc;
+  cursor: default;
+  user-select: none;
+}
+
+.tab.active {
+  background: #1e1e1e;
+  color: #ffffff;
+}
+
+.tab:not(.active):hover {
+  background: #333333;
+}
+
+.tab:focus-visible {
+  outline: 1px solid #0078d4;
+  outline-offset: -1px;
 }
 
 .tab-label {
@@ -393,7 +421,30 @@ textarea {
 }
 
 .tab.empty {
+  flex: 0 0 auto;
   color: #858585;
+}
+
+.tab-dirty-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #cccccc;
+}
+
+.tab.dirty .tab-close-button {
+  opacity: 0;
+}
+
+.tab.dirty:hover .tab-close-button,
+.tab.dirty:focus-within .tab-close-button {
+  opacity: 1;
+}
+
+.tab.dirty:hover .tab-dirty-dot,
+.tab.dirty:focus-within .tab-dirty-dot {
+  display: none;
 }
 
 .tab-close-button {

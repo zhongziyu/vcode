@@ -3,26 +3,58 @@
   import type { EditorToolbarState } from "./editorToolbarModel";
 
   export let state: EditorToolbarState;
-  export let onClose: () => void = () => {};
+  export let onClose: (sessionId?: string) => void = () => {};
+  export let onActivateTab: (sessionId: string) => void = () => {};
   export let onSave: () => void = () => {};
   export let onCheckRemoteChange: () => void = () => {};
   export let onRetrySave: () => void = () => {};
+
+  function closeTab(event: MouseEvent, sessionId: string) {
+    event.stopPropagation();
+    onClose(sessionId);
+  }
 </script>
 
 <div class="tabs">
-  <div class="tab" class:empty={!state.hasActiveFile} title={state.tabTitle}>
-    <span class="tab-label">{state.tabLabel}</span>
-    {#if state.hasActiveFile}
-      <button
-        class="tab-close-button"
-        type="button"
-        title="Close file"
-        aria-label="Close file"
-        disabled={state.closeDisabled}
-        onclick={onClose}
-      >
-        <X size={13} />
-      </button>
+  <div class="tab-strip" role="tablist" aria-label="Open files">
+    {#if state.tabs.length > 0}
+      {#each state.tabs as tab (tab.id)}
+        <div
+          class="tab"
+          class:active={tab.active}
+          class:dirty={tab.dirty}
+          role="tab"
+          tabindex="0"
+          aria-selected={tab.active}
+          title={tab.title}
+          onclick={() => onActivateTab(tab.id)}
+          onkeydown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              onActivateTab(tab.id);
+            }
+          }}
+        >
+          <span class="tab-label">{tab.label}</span>
+          {#if tab.dirty}
+            <span class="tab-dirty-dot" aria-label="Unsaved changes"></span>
+          {/if}
+          <button
+            class="tab-close-button"
+            type="button"
+            title="Close file"
+            aria-label="Close file"
+            disabled={tab.closeDisabled}
+            onclick={(event) => closeTab(event, tab.id)}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      {/each}
+    {:else}
+      <div class="tab empty" title={state.tabTitle}>
+        <span class="tab-label">{state.tabLabel}</span>
+      </div>
     {/if}
   </div>
   <button

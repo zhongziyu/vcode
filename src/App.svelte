@@ -113,18 +113,28 @@
   import { formatBytes } from "./lib/shared/format";
   import {
     createFileSession,
+    discardFileSessionChanges,
     markFileSessionDirty,
+    openEditorFileSession,
     updateFileSessionMetadata,
     type FileSession,
     type SaveActiveFileOptions,
   } from "./lib/active-file/fileSession";
   import {
+    activeFileSession,
+    activateFileSession,
+    clearFileSessionRegistry,
+    closeFileSession,
     createFileSessionRegistry,
-    setSingleActiveFileSessionInRegistry,
+    openEditorFileInRegistry,
+    openLargeFileInRegistry,
+    renameFileSessionsInRegistry,
     updateFileSessionInRegistry,
+    type FileSessionId,
     type FileSessionRegistryState,
   } from "./lib/active-file/fileSessionRegistry";
   import {
+    clearFileSessionFeedback,
     clearLastSaveFailure,
     clearUnchangedRemoteChangeNotice,
     createFileSessionFeedback,
@@ -225,14 +235,8 @@
     type OpenFileWorkflowState,
   } from "./lib/open-file/openFileWorkflow";
   import {
-    clearActiveFileTransition,
-    openEditorFileTransition,
-    openLargeFilePageTransition,
-    renameActivePathTransition,
-    type ActiveFileTransitionEffect,
-    type ActiveFileTransitionResult,
-    type ActiveFileTransitionState,
-  } from "./lib/active-file/activeFileTransition";
+    type ActiveFileEffect,
+  } from "./lib/active-file/activeFileEffects";
   import {
     resolveFileSelectionIntent,
     resolveLargeFilePromptIntent,
@@ -365,6 +369,7 @@
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
   $: editorToolbarState = createEditorToolbarState({
     session: fileSession,
+    registry: fileSessionRegistry,
     connected: Boolean(connectionId),
     busy,
     checkingRemoteChange,
@@ -919,25 +924,81 @@
     directoryChange = nextSession.directoryChange;
   }
 
-  function setActiveFileSession(nextSession: FileSession) {
-    const result = setSingleActiveFileSessionInRegistry(fileSessionRegistry, nextSession);
+  function applyFileSessionRegistry(
+    nextRegistry: FileSessionRegistryState,
+    options: { syncLargeView?: boolean } = {},
+  ) {
     fileSessionFeedbackState = retainFileSessionFeedback(
       fileSessionFeedbackState,
-      result.state.sessionOrder,
+      nextRegistry.sessionOrder,
     );
-    fileSessionRegistry = result.state;
-    fileSession = result.session;
+    fileSessionRegistry = nextRegistry;
+    fileSession = activeFileSession(nextRegistry);
     applyActiveFileFeedbackMirror(getFileSessionFeedback(
       fileSessionFeedbackState,
-      result.state.activeSessionId,
+      nextRegistry.activeSessionId,
     ));
+
+    if (options.syncLargeView !== false) {
+      syncLargeViewStateToActiveSession();
+    }
+  }
+
+  function replaceActiveFileSession(nextSession: FileSession) {
+    const activeSessionId = fileSessionRegistry.activeSessionId;
+
+    if (!nextSession.path || nextSession.mode === "empty") {
+      applyFileSessionRegistry(clearFileSessionRegistry(fileSessionRegistry));
+      fileSession = nextSession;
+      applyActiveFileFeedbackMirror(createFileSessionFeedback());
+      return;
+    }
+
+    if (!activeSessionId) {
+      fileSession = nextSession;
+      return;
+    }
+
+    const result = updateFileSessionInRegistry(
+      fileSessionRegistry,
+      activeSessionId,
+      () => nextSession,
+    );
+
+    if (result.kind === "missing") {
+      fileSession = nextSession;
+      return;
+    }
+
+    applyFileSessionRegistry(result.state, { syncLargeView: false });
+  }
+
+  function syncLargeViewStateToActiveSession() {
+    if (fileSession.mode !== "largeView") {
+      stopLargeFileStream("reset");
+      largeViewMode = "page";
+      largeFileWindow = null;
+      largeFilePageIndex = 1;
+      largeFileScrollTarget = "none";
+      resetLargeFileCache(null, { clearAutoFill: true });
+      return;
+    }
+
+    if (!largeFileWindow || largeFileWindow.path !== fileSession.path) {
+      stopLargeFileStream("reset");
+      largeViewMode = "page";
+      largeFileWindow = null;
+      largeFilePageIndex = 1;
+      largeFileScrollTarget = "none";
+      resetLargeFileCache(fileSession.metadata, { clearAutoFill: true });
+    }
   }
 
   function updateActiveFileSession(update: (session: FileSession) => FileSession) {
     const activeSessionId = fileSessionRegistry.activeSessionId;
 
     if (!activeSessionId) {
-      setActiveFileSession(update(fileSession));
+      replaceActiveFileSession(update(fileSession));
       return;
     }
 
@@ -948,12 +1009,11 @@
     );
 
     if (result.kind === "missing") {
-      setActiveFileSession(update(fileSession));
+      replaceActiveFileSession(update(fileSession));
       return;
     }
 
-    fileSessionRegistry = result.state;
-    fileSession = result.session;
+    applyFileSessionRegistry(result.state, { syncLargeView: false });
   }
 
   function applyActiveFileFeedback(nextFeedback: FileSessionFeedback) {
@@ -1026,7 +1086,11 @@
         return { kind: "stale" as const };
       }
 
-      applyOpenFileResult(outcome.result);
+      if (request.kind === "editorReload") {
+        applyEditorReloadResult(outcome.result);
+      } else {
+        applyOpenFileResult(outcome.result);
+      }
       return { kind: "loaded" as const, result: outcome.result };
     } catch (error) {
       const failure = resolveOpenFileFailure(openFileWorkflow, request, connectionId);
@@ -1248,7 +1312,7 @@
     try {
       const result = await saveFile(connectionId, prepared.request);
       const saveOutcome = resolveSaveSuccessWorkflow(fileSession, prepared.snapshot, result);
-      setActiveFileSession(saveOutcome.session);
+      replaceActiveFileSession(saveOutcome.session);
       applyActiveFileFeedback(createFileSessionFeedback());
 
       if (saveOutcome.kind === "staleActiveFile") {
@@ -1968,18 +2032,6 @@
     }
   }
 
-  async function closeActiveFile() {
-    if (!activePath || busy) {
-      return;
-    }
-
-    if (!(await resolveDirtyBefore("closing the file"))) {
-      return;
-    }
-
-    clearActiveFile("File closed");
-  }
-
   function markDirty() {
     updateActiveFileSession(markFileSessionDirty);
     updateActiveFileFeedback(clearUnchangedRemoteChangeNotice);
@@ -2191,9 +2243,11 @@
         status = outcome.status;
         return false;
       case "discard":
+        updateActiveFileSession(discardFileSessionChanges);
+        updateActiveFileFeedback(clearLastSaveFailure);
         return true;
       case "save":
-        return saveActiveFile(outcome.saveOptions);
+        return (await saveActiveFile(outcome.saveOptions)) && !fileSession.dirty;
     }
   }
 
@@ -2296,6 +2350,102 @@
     void checkActiveRemoteChange();
   }
 
+  async function activateFileTab(sessionId: FileSessionId) {
+    if (!sessionId || sessionId === fileSessionRegistry.activeSessionId || busy) {
+      return;
+    }
+
+    if (!(await resolveDirtyBefore("switching tabs"))) {
+      return;
+    }
+
+    const result = activateFileSession(fileSessionRegistry, sessionId);
+    if (result.kind === "missing") {
+      status = "File tab no longer exists";
+      return;
+    }
+
+    applyFileSessionRegistry(result.state);
+    status = `Activated ${result.session.path}`;
+    await ensureActiveLargeViewLoaded();
+  }
+
+  async function closeFileTab(sessionId = fileSessionRegistry.activeSessionId) {
+    if (!sessionId || busy) {
+      return;
+    }
+
+    const target = fileSessionRegistry.sessionsById[sessionId];
+    if (!target) {
+      status = "File tab no longer exists";
+      return;
+    }
+
+    if (sessionId !== fileSessionRegistry.activeSessionId) {
+      if (!target.dirty) {
+        const closed = closeFileSession(fileSessionRegistry, sessionId, { force: true });
+        if (closed.kind !== "closed") {
+          status = "File tab no longer exists";
+          return;
+        }
+
+        fileSessionFeedbackState = clearFileSessionFeedback(
+          fileSessionFeedbackState,
+          closed.closedSessionId,
+        );
+        applyFileSessionRegistry(closed.state, { syncLargeView: false });
+        status = "File closed";
+        return;
+      }
+
+      const activated = activateFileSession(fileSessionRegistry, sessionId);
+      if (activated.kind === "missing") {
+        status = "File tab no longer exists";
+        return;
+      }
+      applyFileSessionRegistry(activated.state);
+
+      if (!(await resolveDirtyBefore("closing the file"))) {
+        return;
+      }
+    } else if (!(await resolveDirtyBefore("closing the file"))) {
+      return;
+    }
+
+    const closed = closeFileSession(fileSessionRegistry, sessionId, { force: true });
+    if (closed.kind !== "closed") {
+      status = "File tab no longer exists";
+      return;
+    }
+
+    fileSessionFeedbackState = clearFileSessionFeedback(
+      fileSessionFeedbackState,
+      closed.closedSessionId,
+    );
+    applyFileSessionRegistry(closed.state);
+    status = "File closed";
+    await ensureActiveLargeViewLoaded();
+  }
+
+  async function ensureActiveLargeViewLoaded() {
+    if (
+      fileSession.mode !== "largeView" ||
+      !fileSession.path ||
+      !fileSession.metadata ||
+      largeFileWindow?.path === fileSession.path
+    ) {
+      return;
+    }
+
+    await loadLargeFilePage(
+      fileSession.path,
+      largeFileTotalPages(fileSession.metadata),
+      "bottom",
+      fileSession.metadata,
+      "bottom",
+    );
+  }
+
   function retryLastSaveFailure() {
     if (!canRetrySaveFailure(fileSession, lastSaveFailure)) {
       updateActiveFileFeedback(clearLastSaveFailure);
@@ -2335,64 +2485,119 @@
   }
 
   function clearActiveFile(nextStatus: string) {
-    applyActiveFileTransition(clearActiveFileTransition(activeFileTransitionState()));
+    applyActiveFileEffects([
+      { kind: "invalidateOpenFileRequests" },
+      { kind: "invalidateRemoteChangeChecks" },
+      { kind: "resetLargeFileStream" },
+      { kind: "resetLargeFileCache", metadata: null, clearAutoFill: true },
+    ]);
+    applyFileSessionRegistry(clearFileSessionRegistry(fileSessionRegistry));
+    fileSessionFeedbackState = createFileSessionFeedbackState();
+    fileSession = createFileSession();
+    applyActiveFileFeedbackMirror(createFileSessionFeedback());
+    largeViewMode = "page";
+    largeFileWindow = null;
+    largeFilePageIndex = 1;
+    largeFileScrollTarget = "none";
     if (nextStatus) {
       status = nextStatus;
     }
   }
 
   function applyOpenFileResult(result: OpenFileResult) {
-    applyActiveFileTransition(
-      openEditorFileTransition(activeFileTransitionState(), result),
-    );
+    applyActiveFileEffects([
+      { kind: "invalidateRemoteChangeChecks" },
+      { kind: "resetLargeFileStream" },
+      { kind: "resetLargeFileCache", metadata: null, clearAutoFill: true },
+    ]);
+    const opened = openEditorFileInRegistry(fileSessionRegistry, result);
+    applyFileSessionRegistry(opened.state, { syncLargeView: false });
+    if (opened.kind === "created") {
+      applyActiveFileFeedback(createFileSessionFeedback());
+    }
+    largeViewMode = "page";
+    largeFileWindow = null;
+    largeFilePageIndex = 1;
+    largeFileScrollTarget = "none";
+  }
+
+  function applyEditorReloadResult(result: OpenFileResult) {
+    applyActiveFileEffects([
+      { kind: "invalidateRemoteChangeChecks" },
+      { kind: "resetLargeFileStream" },
+      { kind: "resetLargeFileCache", metadata: null, clearAutoFill: true },
+    ]);
+    replaceActiveFileSession(openEditorFileSession(fileSession, result));
+    applyActiveFileFeedback(createFileSessionFeedback());
+    largeViewMode = "page";
+    largeFileWindow = null;
+    largeFilePageIndex = 1;
+    largeFileScrollTarget = "none";
   }
 
   function applyLargeFileWindowResult(
     result: FileWindowResult,
     pageIndex = largeFilePageIndexFromResult(result),
   ) {
-    applyActiveFileTransition(
-      openLargeFilePageTransition({
-        state: activeFileTransitionState(),
-        result,
-        pageIndex,
-        cacheSnapshot: largeFileCache.snapshot,
-      }),
-    );
+    const previousPath = fileSession.path;
+    const effects: ActiveFileEffect[] = [
+      { kind: "invalidateRemoteChangeChecks" },
+      { kind: "resetLargeFileStream" },
+    ];
+
+    if (
+      previousPath !== result.path ||
+      largeFileCache.snapshot !== largeFileSnapshotKey(result.metadata)
+    ) {
+      effects.push({
+        kind: "resetLargeFileCache",
+        metadata: result.metadata,
+        clearAutoFill: false,
+      });
+    }
+
+    applyActiveFileEffects(effects);
+    const opened = openLargeFileInRegistry(fileSessionRegistry, result);
+    applyFileSessionRegistry(opened.state, { syncLargeView: false });
+    if (opened.kind === "created") {
+      applyActiveFileFeedback(createFileSessionFeedback());
+    }
+    largeViewMode = "page";
+    largeFileWindow = result;
+    largeFilePageIndex = pageIndex;
+    largeFileScrollTarget = "none";
   }
 
   function applyRenamedActivePath(oldPath: string, renamed: RemoteEntry) {
-    applyActiveFileTransition(
-      renameActivePathTransition(activeFileTransitionState(), oldPath, renamed),
+    const renamedSessions = renameFileSessionsInRegistry(
+      fileSessionRegistry,
+      oldPath,
+      renamed,
     );
+    if (renamedSessions.kind === "unchanged") {
+      return;
+    }
+
+    applyActiveFileEffects([{ kind: "invalidateRemoteChangeChecks" }]);
+    if (largeFileWindow) {
+      if (largeFileWindow.path === oldPath) {
+        largeFileWindow = {
+          ...largeFileWindow,
+          path: renamed.path,
+          metadata: renamed.metadata,
+        };
+      } else if (isRemotePathInside(largeFileWindow.path, oldPath)) {
+        largeFileWindow = {
+          ...largeFileWindow,
+          path: `${renamed.path}${largeFileWindow.path.slice(oldPath.length)}`,
+        };
+      }
+    }
+    applyFileSessionRegistry(renamedSessions.state, { syncLargeView: false });
+    applyActiveFileFeedback(createFileSessionFeedback());
   }
 
-  function activeFileTransitionState(): ActiveFileTransitionState {
-    return {
-      fileSession,
-      largeViewMode,
-      largeFileWindow,
-      largeFilePageIndex,
-      largeFileScrollTarget,
-      remoteChangeNotice,
-      lastSaveFailure,
-    };
-  }
-
-  function applyActiveFileTransition(result: ActiveFileTransitionResult) {
-    applyActiveFileTransitionEffects(result.effects);
-    setActiveFileSession(result.state.fileSession);
-    largeViewMode = result.state.largeViewMode;
-    largeFileWindow = result.state.largeFileWindow;
-    largeFilePageIndex = result.state.largeFilePageIndex;
-    largeFileScrollTarget = result.state.largeFileScrollTarget;
-    applyActiveFileFeedback({
-      remoteChangeNotice: result.state.remoteChangeNotice,
-      lastSaveFailure: result.state.lastSaveFailure,
-    });
-  }
-
-  function applyActiveFileTransitionEffects(effects: ActiveFileTransitionEffect[]) {
+  function applyActiveFileEffects(effects: ActiveFileEffect[]) {
     for (const effect of effects) {
       switch (effect.kind) {
         case "invalidateOpenFileRequests":
@@ -2437,6 +2642,11 @@
     }
 
     return normalized.slice(0, slashIndex);
+  }
+
+  function isRemotePathInside(path: string, possibleParent: string) {
+    const parent = possibleParent.endsWith("/") ? possibleParent : `${possibleParent}/`;
+    return path.startsWith(parent);
   }
 
   function errorMessage(error: unknown) {
@@ -2595,7 +2805,8 @@
     <section class="editor-pane">
       <EditorToolbar
         state={editorToolbarState}
-        onClose={closeActiveFile}
+        onClose={closeFileTab}
+        onActivateTab={activateFileTab}
         onSave={requestActiveSave}
         onCheckRemoteChange={requestRemoteChangeCheck}
         onRetrySave={retryLastSaveFailure}

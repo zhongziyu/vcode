@@ -12,6 +12,7 @@ import {
   clearFileSession,
   createFileSession,
   createSaveSnapshot,
+  discardFileSessionChanges,
   markFileSessionDirty,
   openEditorFileSession,
   openLargeFileSession,
@@ -100,6 +101,18 @@ describe("fileSession", () => {
 
     expect(dirty.dirty).toBe(true);
     expect(dirty.editorChangeVersion).toBe(1);
+  });
+
+  it("discards dirty editor changes by restoring the loaded document version", () => {
+    const dirty = markFileSessionDirty(openEditorFileSession(createFileSession(), openFileResult()));
+    const discarded = discardFileSessionChanges(dirty);
+
+    expect(discarded.path).toBe("/tmp/app.py");
+    expect(discarded.editorText).toBe("print('hi')\n");
+    expect(discarded.editorDocumentVersion).toBe(dirty.editorDocumentVersion + 1);
+    expect(discarded.editorChangeVersion).toBe(0);
+    expect(discarded.dirty).toBe(false);
+    expect(discardFileSessionChanges(createFileSession())).toEqual(createFileSession());
   });
 
   it("captures save snapshots with path, metadata, encoding, and change version", () => {
