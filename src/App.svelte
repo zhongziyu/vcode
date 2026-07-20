@@ -20,10 +20,8 @@
   import SaveConflictDialog from "./lib/dialogs/SaveConflictDialog.svelte";
   import type { DirtyChoice, LargeFileChoice, SaveConflictChoice } from "./lib/dialogs/types";
   import {
-    LARGE_FILE_INITIAL_WINDOW_BYTES,
     LARGE_FILE_WARN_BYTES,
     STREAM_POLL_MS,
-    STREAM_READ_LIMIT_BYTES,
     cancelConnectHost,
     createDir,
     createFile,
@@ -87,7 +85,6 @@
   import {
     addLargeFileStreamSkippedBytes,
     appendLargeFileStreamResult,
-    createLargeFileStreamReadPlan,
     createLargeFileStreamState,
     resetLargeFileStreamBuffer,
     resetLargeFileStreamForTruncate,
@@ -101,6 +98,12 @@
     type LargeFileStreamState,
     type LargeFileStreamStopMode,
   } from "./lib/largeFileStreamModel";
+  import {
+    createLargeFileStreamInitialReadRange,
+    createLargeFileStreamPollPlan,
+    isLargeFileStreamCurrent,
+    readLargeFileStreamRangeForConnection,
+  } from "./lib/largeFileStreamController";
   import type {
     FileOpenMode,
     LargeFileFillDirection,
@@ -1596,8 +1599,12 @@
       if (metadata.size <= 0) {
         applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
       } else {
-        const startOffset = Math.max(0, metadata.size - LARGE_FILE_INITIAL_WINDOW_BYTES);
-        const result = await readLargeFileStreamRange(path, startOffset, metadata.size);
+        const range = createLargeFileStreamInitialReadRange(metadata);
+        if (!range) {
+          throw new Error("No stream range to read");
+        }
+
+        const result = await readLargeFileStreamRange(path, range.startOffset, range.endOffset);
         applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
         applyLargeFileStreamState(appendLargeFileStreamResult(streamState, result));
         fileSession = updateFileSessionMetadata(fileSession, result.metadata);
@@ -1712,34 +1719,42 @@
       applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, metadata));
       fileSession = updateFileSessionMetadata(fileSession, metadata);
 
-      if (metadata.size < streamOffset) {
-        await resetLargeFileStreamAfterTruncate(path, metadata, generation);
-        return;
-      }
+      const pollPlan = createLargeFileStreamPollPlan({
+        metadata,
+        offset: streamOffset,
+      });
 
-      if (metadata.size > streamOffset) {
-        const readPlan = createLargeFileStreamReadPlan({
-          fileSize: metadata.size,
-          offset: streamOffset,
-          readLimitBytes: STREAM_READ_LIMIT_BYTES,
-        });
-
-        if (readPlan.skippedBytes > 0) {
-          applyLargeFileStreamState(
-            addLargeFileStreamSkippedBytes(streamState, readPlan.skippedBytes),
-          );
-        }
-
-        const result = await readLargeFileStreamRange(path, readPlan.readStart, metadata.size);
-        if (!streamIsCurrent(generation, path)) {
+      switch (pollPlan.kind) {
+        case "truncated":
+          await resetLargeFileStreamAfterTruncate(path, pollPlan.metadata, generation);
           return;
-        }
+        case "idle":
+          return;
+        case "read": {
+          if (pollPlan.readPlan.skippedBytes > 0) {
+            applyLargeFileStreamState(
+              addLargeFileStreamSkippedBytes(streamState, pollPlan.readPlan.skippedBytes),
+            );
+          }
 
-        applyLargeFileStreamState(appendLargeFileStreamResult(streamState, result));
-        fileSession = updateFileSessionMetadata(fileSession, result.metadata);
-        status = `Stream read ${formatBytes(result.endOffset - result.startOffset)}`;
-        if (streamFollow) {
-          requestLargeFileScroll("bottom");
+          const result = await readLargeFileStreamRange(
+            path,
+            pollPlan.readPlan.readStart,
+            pollPlan.metadata.size,
+          );
+          if (!streamIsCurrent(generation, path)) {
+            return;
+          }
+
+          applyLargeFileStreamState(
+            appendLargeFileStreamResult(streamState, result),
+          );
+          fileSession = updateFileSessionMetadata(fileSession, result.metadata);
+          status = `Stream read ${formatBytes(result.endOffset - result.startOffset)}`;
+          if (streamFollow) {
+            requestLargeFileScroll("bottom");
+          }
+          return;
         }
       }
     } catch (error) {
@@ -1761,14 +1776,16 @@
     fileSession = updateFileSessionMetadata(fileSession, metadata);
 
     if (metadata.size > 0) {
-      const startOffset = Math.max(0, metadata.size - LARGE_FILE_INITIAL_WINDOW_BYTES);
-      const result = await readLargeFileStreamRange(path, startOffset, metadata.size);
-      if (!streamIsCurrent(generation, path)) {
-        return;
-      }
+      const range = createLargeFileStreamInitialReadRange(metadata);
+      if (range) {
+        const result = await readLargeFileStreamRange(path, range.startOffset, range.endOffset);
+        if (!streamIsCurrent(generation, path)) {
+          return;
+        }
 
-      applyLargeFileStreamState(appendLargeFileStreamResult(streamState, result));
-      fileSession = updateFileSessionMetadata(fileSession, result.metadata);
+        applyLargeFileStreamState(appendLargeFileStreamResult(streamState, result));
+        fileSession = updateFileSessionMetadata(fileSession, result.metadata);
+      }
     }
 
     status = "Stream reset after remote truncation";
@@ -1778,34 +1795,28 @@
   }
 
   function streamIsCurrent(generation: number, path: string) {
-    return (
-      connectionId &&
-      activePath === path &&
-      activeMode === "largeView" &&
-      largeViewMode === "stream" &&
-      streamRunning &&
-      generation === streamGeneration
+    return isLargeFileStreamCurrent(
+      {
+        connectionId,
+        activePath,
+        activeMode,
+        largeViewMode,
+        streamRunning,
+        streamGeneration,
+      },
+      generation,
+      path,
     );
   }
 
   async function readLargeFileStreamRange(path: string, startOffset: number, endOffset: number) {
-    const maxBytes = Math.max(0, endOffset - startOffset);
-    if (!connectionId || maxBytes <= 0) {
-      throw new Error("No stream range to read");
-    }
-
-    const result = await readFileWindow(connectionId, {
-      path: { raw: path },
-      anchor: "offset",
-      offset: startOffset,
-      maxBytes,
+    return readLargeFileStreamRangeForConnection({
+      connectionId,
+      path,
+      startOffset,
+      endOffset,
+      readFileWindow,
     });
-
-    if (result.startOffset !== startOffset || result.endOffset !== endOffset) {
-      throw new Error("Remote file changed while reading stream output");
-    }
-
-    return result;
   }
 
   async function resolveSaveConflict(

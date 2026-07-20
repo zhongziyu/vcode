@@ -334,6 +334,15 @@ Opening a large file view should use `openLargeFileSession`. This switches the a
 
 `src/App.svelte` should still apply loaded windows to UI state, request scroll behavior, and schedule auto-fill or neighbor prefetch timers.
 
+`src/lib/largeFileStreamController.ts` owns stream-specific freshness and read-range orchestration:
+
+- checking whether a stream poll or reset still matches the active stream view
+- planning the initial tail read when stream mode starts
+- planning the next poll read or truncate response from the current offset
+- reading exact stream ranges through injected I/O
+
+`src/App.svelte` should still keep timer lifecycle, stream UI state application, and follow/scroll behavior.
+
 `src/lib/largeFileStreamModel.ts` owns the pure stream state for running/follow/polling, generation, metadata, offset, buffer chunks, dropped/skipped bytes, read-limit backlog planning, truncation reset, and conservative lossy encoding propagation. `src/App.svelte` should keep SFTP polling, timers, and path/session freshness checks.
 
 `src/lib/LargeFileToolbar.svelte` renders the page and stream controls from that viewer state. `LargeFileViewer.svelte` still owns page input sync, scroll application, and stream follow detection because those depend on the content viewport rather than pure toolbar display.
