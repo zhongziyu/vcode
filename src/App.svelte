@@ -119,6 +119,12 @@
     type SaveActiveFileOptions,
   } from "./lib/active-file/fileSession";
   import {
+    createFileSessionRegistry,
+    setSingleActiveFileSessionInRegistry,
+    updateFileSessionInRegistry,
+    type FileSessionRegistryState,
+  } from "./lib/active-file/fileSessionRegistry";
+  import {
     beginSaveWorkflow,
     canRetrySaveFailure,
     rememberSaveFailure,
@@ -250,6 +256,7 @@
   let canStopConnection = false;
   let status = "Idle";
   let openFileWorkflow: OpenFileWorkflowState = createOpenFileWorkflowState();
+  let fileSessionRegistry: FileSessionRegistryState = createFileSessionRegistry();
   let fileSession: FileSession = createFileSession();
   let editorToolbarState: EditorToolbarState = createEditorToolbarState({
     session: fileSession,
@@ -897,6 +904,35 @@
     directoryChange = nextSession.directoryChange;
   }
 
+  function setActiveFileSession(nextSession: FileSession) {
+    const result = setSingleActiveFileSessionInRegistry(fileSessionRegistry, nextSession);
+    fileSessionRegistry = result.state;
+    fileSession = result.session;
+  }
+
+  function updateActiveFileSession(update: (session: FileSession) => FileSession) {
+    const activeSessionId = fileSessionRegistry.activeSessionId;
+
+    if (!activeSessionId) {
+      setActiveFileSession(update(fileSession));
+      return;
+    }
+
+    const result = updateFileSessionInRegistry(
+      fileSessionRegistry,
+      activeSessionId,
+      update,
+    );
+
+    if (result.kind === "missing") {
+      setActiveFileSession(update(fileSession));
+      return;
+    }
+
+    fileSessionRegistry = result.state;
+    fileSession = result.session;
+  }
+
   function beginRemoteOpenRequest(kind: OpenFileRequestKind, path: string) {
     const result = beginOpenFileRequest({
       state: openFileWorkflow,
@@ -1157,7 +1193,7 @@
     try {
       const result = await saveFile(connectionId, prepared.request);
       const saveOutcome = resolveSaveSuccessWorkflow(fileSession, prepared.snapshot, result);
-      fileSession = saveOutcome.session;
+      setActiveFileSession(saveOutcome.session);
       lastSaveFailure = null;
       remoteChangeNotice = { kind: "unknown" };
 
@@ -1497,7 +1533,7 @@
         }
 
         largeFileWindow = merged;
-        fileSession = updateFileSessionMetadata(fileSession, merged.metadata);
+        updateActiveFileSession((session) => updateFileSessionMetadata(session, merged.metadata));
         cacheLargeFileWindow(merged);
         requestLargeFileScroll(direction === "before" ? "preserve" : "none");
       }
@@ -1655,15 +1691,15 @@
           return false;
         case "empty":
           applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
-          fileSession = updateFileSessionMetadata(fileSession, outcome.metadata);
+          updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.metadata));
           applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
           break;
         case "loaded":
           applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
-          fileSession = updateFileSessionMetadata(fileSession, outcome.metadata);
+          updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.metadata));
           applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
           applyLargeFileStreamState(appendLargeFileStreamResult(streamState, outcome.result));
-          fileSession = updateFileSessionMetadata(fileSession, outcome.result.metadata);
+          updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.result.metadata));
           break;
       }
 
@@ -1791,18 +1827,18 @@
         return;
       case "idle":
         applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
-        fileSession = updateFileSessionMetadata(fileSession, outcome.metadata);
+        updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.metadata));
         return;
       case "read":
         applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
-        fileSession = updateFileSessionMetadata(fileSession, outcome.metadata);
+        updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.metadata));
         if (outcome.skippedBytes > 0) {
           applyLargeFileStreamState(
             addLargeFileStreamSkippedBytes(streamState, outcome.skippedBytes),
           );
         }
         applyLargeFileStreamState(appendLargeFileStreamResult(streamState, outcome.result));
-        fileSession = updateFileSessionMetadata(fileSession, outcome.result.metadata);
+        updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.result.metadata));
         status = `Stream read ${formatBytes(outcome.result.endOffset - outcome.result.startOffset)}`;
         if (streamFollow) {
           requestLargeFileScroll("bottom");
@@ -1810,10 +1846,10 @@
         return;
       case "truncated":
         applyLargeFileStreamState(resetLargeFileStreamForTruncate(streamState, outcome.metadata));
-        fileSession = updateFileSessionMetadata(fileSession, outcome.metadata);
+        updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.metadata));
         if (outcome.result) {
           applyLargeFileStreamState(appendLargeFileStreamResult(streamState, outcome.result));
-          fileSession = updateFileSessionMetadata(fileSession, outcome.result.metadata);
+          updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.result.metadata));
         }
         status = "Stream reset after remote truncation";
         if (streamFollow) {
@@ -1878,7 +1914,7 @@
   }
 
   function markDirty() {
-    fileSession = markFileSessionDirty(fileSession);
+    updateActiveFileSession(markFileSessionDirty);
     if (remoteChangeNotice.kind === "unchanged") {
       remoteChangeNotice = { kind: "unknown" };
     }
@@ -2280,7 +2316,7 @@
 
   function applyActiveFileTransition(result: ActiveFileTransitionResult) {
     applyActiveFileTransitionEffects(result.effects);
-    fileSession = result.state.fileSession;
+    setActiveFileSession(result.state.fileSession);
     largeViewMode = result.state.largeViewMode;
     largeFileWindow = result.state.largeFileWindow;
     largeFilePageIndex = result.state.largeFilePageIndex;

@@ -390,7 +390,9 @@ Opening a large file view should use `openLargeFileSession`. This switches the a
 
 The registry can create, reuse, activate, close, rename, and remove file sessions without touching Tauri, CodeMirror, dialogs, large-file cache state, or timers. It also provides a session-scoped save-success application path so a late save result can update only the session that issued the snapshot.
 
-`src/App.svelte` still uses one active `FileSession` today. The next migration step is to derive that active session from the registry while keeping the visible UI single-tab. Once that is stable, the tab bar can render `sessionOrder` and activate sessions by id.
+`src/App.svelte` currently uses the registry in single-visible-session mode. Active-file updates go through `setSingleActiveFileSessionInRegistry` or `updateFileSessionInRegistry`, while the UI still receives one derived `FileSession`. This keeps existing behavior stable and avoids creating hidden tabs before the tab UI exists.
+
+The next migration step is to let the tab bar render `sessionOrder`, activate sessions by id, and move prompt/retry/remote-change notices from global active-file state to session-scoped state.
 
 The same rules should remain:
 

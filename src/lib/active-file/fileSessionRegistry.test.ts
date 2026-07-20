@@ -21,9 +21,11 @@ import {
   openLargeFileInRegistry,
   removeFileSessionsUnderPath,
   renameFileSessionsInRegistry,
+  setSingleActiveFileSessionInRegistry,
   updateFileSessionInRegistry,
 } from "./fileSessionRegistry";
 import {
+  createFileSession,
   createSaveSnapshot,
   markFileSessionDirty,
 } from "./fileSession";
@@ -189,6 +191,57 @@ describe("fileSessionRegistry", () => {
     expect(activated.state.activeSessionId).toBe(first.sessionId);
     expect(missing.kind).toBe("missing");
     expect(missing.state).toBe(activated.state);
+  });
+
+  it("can replace the registry with a single visible active session", () => {
+    let state = createFileSessionRegistry();
+    const first = openEditorFileInRegistry(state, openFileResult({ path: "/tmp/a.py" }));
+    state = first.state;
+    const second = openEditorFileInRegistry(state, openFileResult({ path: "/tmp/b.py" }));
+    state = second.state;
+
+    const active = setSingleActiveFileSessionInRegistry(
+      state,
+      markFileSessionDirty(second.session),
+    );
+
+    expect(active.kind).toBe("active");
+    if (active.kind !== "active") {
+      throw new Error("expected active single session");
+    }
+    expect(active.sessionId).toBe(second.sessionId);
+    expect(active.state.sessionOrder).toEqual([second.sessionId]);
+    expect(active.state.sessionsById).toEqual({
+      [second.sessionId]: {
+        ...second.session,
+        dirty: true,
+        editorChangeVersion: 1,
+      },
+    });
+    expect(activeFileSession(active.state)).toEqual({
+      ...second.session,
+      dirty: true,
+      editorChangeVersion: 1,
+    });
+  });
+
+  it("clears the registry when the single visible active session is empty", () => {
+    let state = createFileSessionRegistry();
+    const opened = openEditorFileInRegistry(state, openFileResult());
+    state = opened.state;
+    const emptySession = {
+      ...createFileSession(),
+      editorDocumentVersion: 3,
+    };
+
+    const cleared = setSingleActiveFileSessionInRegistry(state, emptySession);
+
+    expect(cleared.kind).toBe("empty");
+    expect(cleared.session.editorDocumentVersion).toBe(3);
+    expect(cleared.state.activeSessionId).toBe("");
+    expect(cleared.state.sessionOrder).toEqual([]);
+    expect(cleared.state.sessionsById).toEqual({});
+    expect(cleared.state.nextSessionOrdinal).toBe(2);
   });
 
   it("closes clean active sessions and activates the next neighbor", () => {

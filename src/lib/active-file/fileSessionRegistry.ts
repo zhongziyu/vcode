@@ -111,6 +111,19 @@ export type ApplyFileSessionSaveSuccessRegistryResult =
   }
   | { kind: "staleSession"; state: FileSessionRegistryState; sessionId: FileSessionId };
 
+export type SetSingleActiveFileSessionRegistryResult =
+  | {
+    kind: "active";
+    state: FileSessionRegistryState;
+    sessionId: FileSessionId;
+    session: FileSession;
+  }
+  | {
+    kind: "empty";
+    state: FileSessionRegistryState;
+    session: FileSession;
+  };
+
 export function createFileSessionRegistry(): FileSessionRegistryState {
   return {
     activeSessionId: "",
@@ -122,6 +135,15 @@ export function createFileSessionRegistry(): FileSessionRegistryState {
 
 export function activeFileSession(state: FileSessionRegistryState): FileSession {
   return state.sessionsById[state.activeSessionId] ?? createFileSession();
+}
+
+export function clearFileSessionRegistry(
+  state: FileSessionRegistryState,
+): FileSessionRegistryState {
+  return {
+    ...createFileSessionRegistry(),
+    nextSessionOrdinal: state.nextSessionOrdinal,
+  };
 }
 
 export function getFileSession(
@@ -174,6 +196,39 @@ export function openLargeFileInRegistry(
     state,
     openLargeFileSession(createFileSession(), result),
   );
+}
+
+export function setSingleActiveFileSessionInRegistry(
+  state: FileSessionRegistryState,
+  session: FileSession,
+): SetSingleActiveFileSessionRegistryResult {
+  if (!session.path || session.mode === "empty") {
+    return {
+      kind: "empty",
+      state: clearFileSessionRegistry(state),
+      session,
+    };
+  }
+
+  const existingActiveSession = state.sessionsById[state.activeSessionId];
+  const nextId = existingActiveSession
+    ? { sessionId: state.activeSessionId, nextSessionOrdinal: state.nextSessionOrdinal }
+    : nextFileSessionId(state);
+
+  return {
+    kind: "active",
+    state: {
+      ...state,
+      activeSessionId: nextId.sessionId,
+      sessionOrder: [nextId.sessionId],
+      sessionsById: {
+        [nextId.sessionId]: session,
+      },
+      nextSessionOrdinal: nextId.nextSessionOrdinal,
+    },
+    sessionId: nextId.sessionId,
+    session,
+  };
 }
 
 export function activateFileSession(
