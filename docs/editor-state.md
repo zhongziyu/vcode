@@ -148,6 +148,14 @@ Connection Stop is the one foreground operation that intentionally changes the a
 
 ## Open File Workflow
 
+`src/lib/fileOpenIntent.ts` owns the pure decision layer for file-open entry points:
+
+- selecting a file from the tree
+- opening a file explicitly with the large-file viewer
+- mapping large-file prompt answers to executable open actions
+
+It decides whether the App should cancel with status text, open in the editor, open in the viewer, or show the large-file prompt. It should not perform dirty-prompt handling or backend reads; `src/App.svelte` executes the returned intent action, asks dirty prompts, shows the large-file prompt, and then calls the editor or viewer loading flows.
+
 `src/lib/openFileWorkflow.ts` owns the pure freshness rules for foreground remote file reads.
 
 It covers:

@@ -20,7 +20,6 @@
   import SaveConflictDialog from "./lib/dialogs/SaveConflictDialog.svelte";
   import type { DirtyChoice, LargeFileChoice, SaveConflictChoice } from "./lib/dialogs/types";
   import {
-    LARGE_FILE_WARN_BYTES,
     STREAM_POLL_MS,
     cancelConnectHost,
     createDir,
@@ -106,7 +105,6 @@
     type LargeFileStreamPollResult,
   } from "./lib/largeFileStreamRunner";
   import type {
-    FileOpenMode,
     LargeFileFillDirection,
     LargeFileScrollTarget,
     LargeViewMode,
@@ -182,8 +180,6 @@
     type AppOperationToken,
   } from "./lib/appOperation";
   import {
-    createLargeFilePrompt,
-    resolveFileOpenModeFromLargeFileChoice,
     type DirtyPromptState,
     type LargeFilePromptState,
     type SaveConflictPromptState,
@@ -217,6 +213,12 @@
     type ActiveFileTransitionResult,
     type ActiveFileTransitionState,
   } from "./lib/activeFileTransition";
+  import {
+    resolveFileSelectionIntent,
+    resolveLargeFilePromptIntent,
+    resolveOpenWithViewerIntent,
+    type FileOpenIntentAction,
+  } from "./lib/fileOpenIntent";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
@@ -966,37 +968,13 @@
       return;
     }
 
-    const path = entry.path;
-    if (activePath === path) {
-      status = dirty
-        ? "File has unsaved changes"
-        : activeMode === "largeView"
-          ? "File view already open"
-          : "File already open";
-      return;
-    }
-
-    const openMode = await resolveFileOpenMode(entry);
-    if (openMode === "cancel") {
-      return;
-    }
-
-    if (!(await resolveDirtyBefore("opening another file"))) {
-      return;
-    }
-
-    if (openMode === "largeView") {
-      await loadLargeFilePage(
-        path,
-        largeFileTotalPages(entry.metadata),
-        "bottom",
-        entry.metadata,
-        "bottom",
-      );
-      return;
-    }
-
-    await openFileInEditor(path);
+    await executeFileOpenIntent(
+      resolveFileSelectionIntent({
+        entry,
+        state: fileOpenIntentState(),
+      }),
+      "opening another file",
+    );
   }
 
   async function openFileWithViewer(entry: RemoteEntry) {
@@ -1004,28 +982,62 @@
       return;
     }
 
-    if (entry.metadata.kind !== "file") {
-      status = `${entry.path} is not a regular file`;
-      return;
-    }
-
-    const path = entry.path;
-    if (activePath === path && activeMode === "largeView") {
-      status = "File view already open";
-      return;
-    }
-
-    if (!(await resolveDirtyBefore("opening the file viewer"))) {
-      return;
-    }
-
-    await loadLargeFilePage(
-      path,
-      largeFileTotalPages(entry.metadata),
-      "bottom",
-      entry.metadata,
-      "bottom",
+    await executeFileOpenIntent(
+      resolveOpenWithViewerIntent({
+        entry,
+        state: fileOpenIntentState(),
+      }),
+      "opening the file viewer",
     );
+  }
+
+  async function executeFileOpenIntent(
+    action: FileOpenIntentAction,
+    dirtyReason: string,
+  ) {
+    switch (action.kind) {
+      case "cancel":
+        if (action.status) {
+          status = action.status;
+        }
+        return;
+      case "promptLargeFile": {
+        const choice = await requestLargeFileChoice(action.prompt);
+        await executeFileOpenIntent(
+          resolveLargeFilePromptIntent(action.entry, choice),
+          dirtyReason,
+        );
+        return;
+      }
+      case "openViewer":
+        if (!(await resolveDirtyBefore(dirtyReason))) {
+          return;
+        }
+
+        await loadLargeFilePage(
+          action.entry.path,
+          largeFileTotalPages(action.entry.metadata),
+          "bottom",
+          action.entry.metadata,
+          "bottom",
+        );
+        return;
+      case "openEditor":
+        if (!(await resolveDirtyBefore(dirtyReason))) {
+          return;
+        }
+
+        await openFileInEditor(action.path);
+        return;
+    }
+  }
+
+  function fileOpenIntentState() {
+    return {
+      activePath,
+      activeMode,
+      dirty,
+    };
   }
 
   async function openFileInEditor(path: string) {
@@ -2164,27 +2176,6 @@
     }
 
     void saveActiveFile({ expectedPath: lastSaveFailure.path });
-  }
-
-  async function resolveFileOpenMode(entry: RemoteEntry): Promise<FileOpenMode> {
-    if (entry.metadata.kind !== "file") {
-      status = `${entry.path} is not a regular file`;
-      return "cancel";
-    }
-
-    if (entry.metadata.size <= LARGE_FILE_WARN_BYTES) {
-      return "editor";
-    }
-
-    const prompt = createLargeFilePrompt(entry);
-    const choice = await requestLargeFileChoice(prompt);
-    const openMode = resolveFileOpenModeFromLargeFileChoice(choice);
-
-    if (openMode === "cancel") {
-      status = "Open canceled";
-    }
-
-    return openMode;
   }
 
   function requestLargeFileChoice(prompt: LargeFilePromptState) {
