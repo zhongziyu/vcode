@@ -49,7 +49,6 @@
   import type { CreateEntryKind, DirectoryChange } from "./lib/fileTreeTypes";
   import {
     adjacentLargeFilePageRanges,
-    clampLargeFilePageIndex,
     largeFilePageIndexFromResult,
     largeFileSnapshotKey,
     largeFileTotalPages,
@@ -115,12 +114,8 @@
   } from "./lib/largeFileTypes";
   import { formatBytes } from "./lib/format";
   import {
-    clearFileSession,
     createFileSession,
     markFileSessionDirty,
-    openEditorFileSession,
-    openLargeFileSession,
-    renameFileSessionPath,
     updateFileSessionMetadata,
     type FileSession,
     type SaveActiveFileOptions,
@@ -213,6 +208,15 @@
     type OpenFileRequestKind,
     type OpenFileWorkflowState,
   } from "./lib/openFileWorkflow";
+  import {
+    clearActiveFileTransition,
+    openEditorFileTransition,
+    openLargeFilePageTransition,
+    renameActivePathTransition,
+    type ActiveFileTransitionEffect,
+    type ActiveFileTransitionResult,
+    type ActiveFileTransitionState,
+  } from "./lib/activeFileTransition";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
@@ -2212,81 +2216,76 @@
   }
 
   function clearActiveFile(nextStatus: string) {
-    openFileWorkflow = invalidateOpenFileRequests(openFileWorkflow);
-    remoteChangeWorkflow = invalidateRemoteChangeChecks(remoteChangeWorkflow);
-    stopLargeFileStream("reset");
-    fileSession = clearFileSession(fileSession);
-    largeViewMode = "page";
-    largeFileWindow = null;
-    largeFilePageIndex = 1;
-    largeFileScrollTarget = "none";
-    resetLargeFileCache(null, { clearAutoFill: true });
-    remoteChangeNotice = { kind: "unknown" };
-    lastSaveFailure = null;
+    applyActiveFileTransition(clearActiveFileTransition(activeFileTransitionState()));
     if (nextStatus) {
       status = nextStatus;
     }
   }
 
   function applyOpenFileResult(result: OpenFileResult) {
-    remoteChangeWorkflow = invalidateRemoteChangeChecks(remoteChangeWorkflow);
-    stopLargeFileStream("reset");
-    fileSession = openEditorFileSession(fileSession, result);
-    largeViewMode = "page";
-    largeFileWindow = null;
-    largeFilePageIndex = 1;
-    largeFileScrollTarget = "none";
-    resetLargeFileCache(null, { clearAutoFill: true });
-    remoteChangeNotice = { kind: "unknown" };
-    lastSaveFailure = null;
+    applyActiveFileTransition(
+      openEditorFileTransition(activeFileTransitionState(), result),
+    );
   }
 
   function applyLargeFileWindowResult(
     result: FileWindowResult,
     pageIndex = largeFilePageIndexFromResult(result),
   ) {
-    remoteChangeWorkflow = invalidateRemoteChangeChecks(remoteChangeWorkflow);
-    stopLargeFileStream("reset");
-    if (activePath !== result.path || largeFileCache.snapshot !== largeFileSnapshotKey(result.metadata)) {
-      resetLargeFileCache(result.metadata);
-    }
-
-    fileSession = openLargeFileSession(fileSession, result);
-    largeFilePageIndex = clampLargeFilePageIndex(pageIndex, result.metadata);
-    largeViewMode = "page";
-    largeFileWindow = result;
-    remoteChangeNotice = { kind: "unknown" };
-    lastSaveFailure = null;
+    applyActiveFileTransition(
+      openLargeFilePageTransition({
+        state: activeFileTransitionState(),
+        result,
+        pageIndex,
+        cacheSnapshot: largeFileCache.snapshot,
+      }),
+    );
   }
 
   function applyRenamedActivePath(oldPath: string, renamed: RemoteEntry) {
-    if (!activePath) {
-      return;
-    }
+    applyActiveFileTransition(
+      renameActivePathTransition(activeFileTransitionState(), oldPath, renamed),
+    );
+  }
 
-    remoteChangeWorkflow = invalidateRemoteChangeChecks(remoteChangeWorkflow);
-    const previousPath = activePath;
-    fileSession = renameFileSessionPath(fileSession, oldPath, renamed.path, renamed.metadata);
-    remoteChangeNotice = { kind: "unknown" };
-    lastSaveFailure = null;
+  function activeFileTransitionState(): ActiveFileTransitionState {
+    return {
+      fileSession,
+      largeViewMode,
+      largeFileWindow,
+      largeFilePageIndex,
+      largeFileScrollTarget,
+      remoteChangeNotice,
+      lastSaveFailure,
+    };
+  }
 
-    if (previousPath === oldPath) {
-      if (largeFileWindow) {
-        largeFileWindow = {
-          ...largeFileWindow,
-          path: renamed.path,
-          metadata: renamed.metadata,
-        };
-      }
-      return;
-    }
+  function applyActiveFileTransition(result: ActiveFileTransitionResult) {
+    applyActiveFileTransitionEffects(result.effects);
+    fileSession = result.state.fileSession;
+    largeViewMode = result.state.largeViewMode;
+    largeFileWindow = result.state.largeFileWindow;
+    largeFilePageIndex = result.state.largeFilePageIndex;
+    largeFileScrollTarget = result.state.largeFileScrollTarget;
+    remoteChangeNotice = result.state.remoteChangeNotice;
+    lastSaveFailure = result.state.lastSaveFailure;
+  }
 
-    if (isRemotePathInside(previousPath, oldPath)) {
-      if (largeFileWindow) {
-        largeFileWindow = {
-          ...largeFileWindow,
-          path: `${renamed.path}${largeFileWindow.path.slice(oldPath.length)}`,
-        };
+  function applyActiveFileTransitionEffects(effects: ActiveFileTransitionEffect[]) {
+    for (const effect of effects) {
+      switch (effect.kind) {
+        case "invalidateOpenFileRequests":
+          openFileWorkflow = invalidateOpenFileRequests(openFileWorkflow);
+          break;
+        case "invalidateRemoteChangeChecks":
+          remoteChangeWorkflow = invalidateRemoteChangeChecks(remoteChangeWorkflow);
+          break;
+        case "resetLargeFileStream":
+          stopLargeFileStream("reset");
+          break;
+        case "resetLargeFileCache":
+          resetLargeFileCache(effect.metadata, { clearAutoFill: effect.clearAutoFill });
+          break;
       }
     }
   }
@@ -2317,11 +2316,6 @@
     }
 
     return normalized.slice(0, slashIndex);
-  }
-
-  function isRemotePathInside(path: string, possibleParent: string) {
-    const parent = possibleParent.endsWith("/") ? possibleParent : `${possibleParent}/`;
-    return path.startsWith(parent);
   }
 
   function errorMessage(error: unknown) {

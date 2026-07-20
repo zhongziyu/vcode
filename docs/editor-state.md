@@ -18,7 +18,7 @@ It owns:
 - `editorChangeVersion`
 - `dirty`
 
-`src/App.svelte` may keep derived read variables such as `activePath`, `activeMetadata`, `activeMode`, `dirty`, and `editorDocumentVersion`, but App should not directly assign to those fields. State transitions should go through `fileSession` helpers such as:
+`src/App.svelte` may keep derived read variables such as `activePath`, `activeMetadata`, `activeMode`, `dirty`, and `editorDocumentVersion`, but App should not directly assign to those fields. Low-level file session transitions live in `fileSession` helpers such as:
 
 - `openEditorFileSession`
 - `openLargeFileSession`
@@ -28,6 +28,15 @@ It owns:
 - `clearFileSession`
 
 This makes the editing state machine testable without Tauri, SFTP, or CodeMirror.
+
+`src/lib/activeFileTransition.ts` owns App-level active-file transitions that touch more than `fileSession`:
+
+- clearing the active file
+- opening an editor result
+- opening a large-file page result
+- renaming the active file or a parent directory
+
+These transitions return new active-file state plus App-executable effects such as invalidating open requests, invalidating remote-change checks, resetting stream state, and resetting the large-file cache. `src/App.svelte` should execute those effects and then apply the returned state, instead of hand-editing file session, large-view, cache, retry, and remote-change fields in separate statements.
 
 ## Derived UI State
 
