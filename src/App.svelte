@@ -219,6 +219,12 @@
     resolveOpenWithViewerIntent,
     type FileOpenIntentAction,
   } from "./lib/fileOpenIntent";
+  import {
+    createFileOpenCommand,
+    resumeFileOpenAfterDirtyChoice,
+    type FileOpenCommand,
+    type FileOpenExecutableAction,
+  } from "./lib/fileOpenCoordinator";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
@@ -995,25 +1001,53 @@
     action: FileOpenIntentAction,
     dirtyReason: string,
   ) {
-    switch (action.kind) {
+    await executeFileOpenCommand(
+      createFileOpenCommand({
+        action,
+        state: { dirty },
+        dirtyReason,
+      }),
+    );
+  }
+
+  async function executeFileOpenCommand(command: FileOpenCommand) {
+    switch (command.kind) {
       case "cancel":
-        if (action.status) {
-          status = action.status;
+        if (command.status) {
+          status = command.status;
         }
         return;
       case "promptLargeFile": {
-        const choice = await requestLargeFileChoice(action.prompt);
+        const choice = await requestLargeFileChoice(command.prompt);
         await executeFileOpenIntent(
-          resolveLargeFilePromptIntent(action.entry, choice),
-          dirtyReason,
+          resolveLargeFilePromptIntent(command.entry, choice),
+          command.dirtyReason,
         );
         return;
       }
+      case "confirmDirty": {
+        const confirmed = await resolveDirtyBefore(command.reason);
+        await executeFileOpenCommand(
+          resumeFileOpenAfterDirtyChoice({
+            action: command.action,
+            confirmed,
+          }),
+        );
+        return;
+      }
+      case "openEditor":
       case "openViewer":
-        if (!(await resolveDirtyBefore(dirtyReason))) {
-          return;
-        }
+        await executeFileOpenAction(command);
+        return;
+    }
+  }
 
+  async function executeFileOpenAction(action: FileOpenExecutableAction) {
+    switch (action.kind) {
+      case "openEditor":
+        await openFileInEditor(action.path);
+        return;
+      case "openViewer":
         await loadLargeFilePage(
           action.entry.path,
           largeFileTotalPages(action.entry.metadata),
@@ -1021,13 +1055,6 @@
           action.entry.metadata,
           "bottom",
         );
-        return;
-      case "openEditor":
-        if (!(await resolveDirtyBefore(dirtyReason))) {
-          return;
-        }
-
-        await openFileInEditor(action.path);
         return;
     }
   }

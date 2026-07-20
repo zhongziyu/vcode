@@ -156,6 +156,15 @@ Connection Stop is the one foreground operation that intentionally changes the a
 
 It decides whether the App should cancel with status text, open in the editor, open in the viewer, or show the large-file prompt. It should not perform dirty-prompt handling or backend reads; `src/App.svelte` executes the returned intent action, asks dirty prompts, shows the large-file prompt, and then calls the editor or viewer loading flows.
 
+`src/lib/fileOpenCoordinator.ts` owns the pure execution shape after an open intent exists. It maps an intent action plus the current dirty flag into one of:
+
+- cancel with optional status
+- show the large-file prompt
+- confirm dirty changes before an executable open
+- execute an editor or viewer open
+
+`src/App.svelte` should keep the actual dialog Promise lifecycle, dirty resolution, status assignment, and backend loading calls, but it should use the coordinator result instead of duplicating dirty-guard branching in each open entry point.
+
 `src/lib/openFileWorkflow.ts` owns the pure freshness rules for foreground remote file reads.
 
 It covers:

@@ -1,0 +1,54 @@
+import type { RemoteEntry } from "./api";
+import type { LargeFilePromptState } from "./promptWorkflow";
+import type { FileOpenIntentAction } from "./fileOpenIntent";
+
+export type FileOpenExecutionState = {
+  dirty: boolean;
+};
+
+export type FileOpenCommand =
+  | { kind: "cancel"; status?: string }
+  | {
+    kind: "promptLargeFile";
+    entry: RemoteEntry;
+    prompt: LargeFilePromptState;
+    dirtyReason: string;
+  }
+  | { kind: "confirmDirty"; action: FileOpenExecutableAction; reason: string }
+  | FileOpenExecutableAction;
+
+export type FileOpenExecutableAction =
+  | { kind: "openEditor"; path: string }
+  | { kind: "openViewer"; entry: RemoteEntry };
+
+export function createFileOpenCommand({
+  action,
+  state,
+  dirtyReason,
+}: {
+  action: FileOpenIntentAction;
+  state: FileOpenExecutionState;
+  dirtyReason: string;
+}): FileOpenCommand {
+  switch (action.kind) {
+    case "cancel":
+      return action;
+    case "promptLargeFile":
+      return { ...action, dirtyReason };
+    case "openEditor":
+    case "openViewer":
+      return state.dirty
+        ? { kind: "confirmDirty", action, reason: dirtyReason }
+        : action;
+  }
+}
+
+export function resumeFileOpenAfterDirtyChoice({
+  action,
+  confirmed,
+}: {
+  action: FileOpenExecutableAction;
+  confirmed: boolean;
+}): FileOpenCommand {
+  return confirmed ? action : { kind: "cancel" };
+}
