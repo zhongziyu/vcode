@@ -178,15 +178,18 @@
     type AppOperationToken,
   } from "./lib/appOperation";
   import {
-    createDirtyPrompt,
     createLargeFilePrompt,
-    resolveDirtyPromptAnswer,
     resolveFileOpenModeFromLargeFileChoice,
-    resolveRenameDirtyPromptAnswer,
     type DirtyPromptState,
     type LargeFilePromptState,
     type SaveConflictPromptState,
   } from "./lib/promptWorkflow";
+  import {
+    createDirtyActionPrompt,
+    createRenameDirtyActionPrompt,
+    resolveDirtyActionWorkflow,
+    resolveRenameDirtyActionWorkflow,
+  } from "./lib/dirtyActionWorkflow";
   import {
     createSaveConflictWorkflowPrompt,
     resolveSaveConflictWorkflow,
@@ -2063,21 +2066,25 @@
       return false;
     }
 
-    const prompt = createDirtyPrompt(filePath, actionLabel);
+    const prompt = createDirtyActionPrompt(filePath, actionLabel);
     const choice = await requestDirtyChoice(prompt);
-    const outcome = resolveDirtyPromptAnswer(activePath, prompt, choice);
+    const outcome = resolveDirtyActionWorkflow({
+      activePath,
+      prompt,
+      choice,
+    });
 
     switch (outcome.kind) {
       case "cancel":
-        status = "Unsaved changes kept";
+        status = outcome.status;
         return false;
       case "stale":
-        status = `Action canceled; ${outcome.filePath} is no longer active`;
+        status = outcome.status;
         return false;
       case "discard":
         return true;
       case "save":
-        return saveActiveFile({ expectedPath: outcome.filePath });
+        return saveActiveFile(outcome.saveOptions);
     }
   }
 
@@ -2092,21 +2099,25 @@
       return false;
     }
 
-    const prompt = createDirtyPrompt(filePath, "renaming the file");
+    const prompt = createRenameDirtyActionPrompt(filePath);
     const choice = await requestDirtyChoice(prompt);
-    const outcome = resolveRenameDirtyPromptAnswer(activePath, prompt, choice);
+    const outcome = resolveRenameDirtyActionWorkflow({
+      activePath,
+      prompt,
+      choice,
+    });
 
     switch (outcome.kind) {
       case "cancel":
-        status = "Unsaved changes kept";
+        status = outcome.status;
         return false;
       case "stale":
-        status = `Rename canceled; ${outcome.filePath} is no longer active`;
+        status = outcome.status;
         return false;
       case "reload":
         return reloadActiveFile(outcome.filePath);
       case "save":
-        return saveActiveFile({ expectedPath: outcome.filePath });
+        return saveActiveFile(outcome.saveOptions);
     }
   }
 
