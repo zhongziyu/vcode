@@ -20,6 +20,7 @@ import type {
   LargeFileScrollTarget,
   LargeViewMode,
 } from "../large-file/largeFileTypes";
+import { createFileSessionFeedback } from "./fileSessionFeedback";
 import type { RemoteChangeNotice } from "../save/remoteChange";
 import type { SaveRetryState } from "../save/saveWorkflow";
 
@@ -186,10 +187,7 @@ function resetLargeFileViewState(
 }
 
 function clearActiveFileFeedback() {
-  return {
-    remoteChangeNotice: { kind: "unknown" } as const,
-    lastSaveFailure: null,
-  };
+  return createFileSessionFeedback();
 }
 
 function isRemotePathInside(path: string, possibleParent: string) {

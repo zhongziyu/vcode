@@ -392,11 +392,23 @@ The registry can create, reuse, activate, close, rename, and remove file session
 
 `src/App.svelte` currently uses the registry in single-visible-session mode. Active-file updates go through `setSingleActiveFileSessionInRegistry` or `updateFileSessionInRegistry`, while the UI still receives one derived `FileSession`. This keeps existing behavior stable and avoids creating hidden tabs before the tab UI exists.
 
-The next migration step is to let the tab bar render `sessionOrder`, activate sessions by id, and move prompt/retry/remote-change notices from global active-file state to session-scoped state.
+## File Session Feedback
+
+`src/lib/active-file/fileSessionFeedback.ts` owns session-scoped active-file feedback:
+
+- remote-change notices from manual checks and save conflicts
+- retry state for the most recent save failure
+
+`src/App.svelte` still keeps active feedback mirrors named `remoteChangeNotice` and `lastSaveFailure` for the current single visible file, because toolbar and save workflow code still consume one active session. Those mirrors should be updated only through the App feedback helpers around `fileSessionFeedback.ts`.
+
+Opening, closing, renaming, or switching the active file should apply the transition feedback and clear stale session feedback for sessions that no longer exist in the registry. Saving successfully should clear the active session feedback. Non-conflict save failures should update only the active session retry state. Local edits should clear only an `unchanged` remote-change notice, preserving `changed` and `unavailable` notices until a safer action replaces them.
+
+The next migration step is to let the tab bar render `sessionOrder`, activate sessions by id, and hydrate the active feedback mirrors from the newly active session.
 
 The same rules should remain:
 
 - tab UI reads derived state from the active session
 - save snapshots are session-scoped
+- retry and remote-change feedback are session-scoped
 - prompt answers are path/session scoped
 - stale save results cannot mutate a different active session

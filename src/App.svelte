@@ -125,6 +125,20 @@
     type FileSessionRegistryState,
   } from "./lib/active-file/fileSessionRegistry";
   import {
+    clearLastSaveFailure,
+    clearUnchangedRemoteChangeNotice,
+    createFileSessionFeedback,
+    createFileSessionFeedbackState,
+    getFileSessionFeedback,
+    retainFileSessionFeedback,
+    setFileSessionFeedback,
+    setLastSaveFailure,
+    setRemoteChangeNotice,
+    updateFileSessionFeedback,
+    type FileSessionFeedback,
+    type FileSessionFeedbackState,
+  } from "./lib/active-file/fileSessionFeedback";
+  import {
     beginSaveWorkflow,
     canRetrySaveFailure,
     rememberSaveFailure,
@@ -258,6 +272,9 @@
   let openFileWorkflow: OpenFileWorkflowState = createOpenFileWorkflowState();
   let fileSessionRegistry: FileSessionRegistryState = createFileSessionRegistry();
   let fileSession: FileSession = createFileSession();
+  let fileSessionFeedbackState: FileSessionFeedbackState = createFileSessionFeedbackState();
+  let remoteChangeNotice: RemoteChangeNotice = { kind: "unknown" };
+  let lastSaveFailure: SaveRetryState | null = null;
   let editorToolbarState: EditorToolbarState = createEditorToolbarState({
     session: fileSession,
     connected: false,
@@ -326,8 +343,6 @@
   let dirtyPromptPromise: Promise<DirtyChoice> | null = null;
   let saveConflictPrompt: SaveConflictPrompt | null = null;
   let saveConflictPromptPromise: Promise<SaveConflictChoice> | null = null;
-  let lastSaveFailure: SaveRetryState | null = null;
-  let remoteChangeNotice: RemoteChangeNotice = { kind: "unknown" };
   let remoteChangeWorkflow: RemoteChangeWorkflowState = createRemoteChangeWorkflowState();
   let checkingRemoteChange = false;
   let largeFilePrompt: LargeFilePrompt | null = null;
@@ -906,8 +921,16 @@
 
   function setActiveFileSession(nextSession: FileSession) {
     const result = setSingleActiveFileSessionInRegistry(fileSessionRegistry, nextSession);
+    fileSessionFeedbackState = retainFileSessionFeedback(
+      fileSessionFeedbackState,
+      result.state.sessionOrder,
+    );
     fileSessionRegistry = result.state;
     fileSession = result.session;
+    applyActiveFileFeedbackMirror(getFileSessionFeedback(
+      fileSessionFeedbackState,
+      result.state.activeSessionId,
+    ));
   }
 
   function updateActiveFileSession(update: (session: FileSession) => FileSession) {
@@ -931,6 +954,38 @@
 
     fileSessionRegistry = result.state;
     fileSession = result.session;
+  }
+
+  function applyActiveFileFeedback(nextFeedback: FileSessionFeedback) {
+    const activeSessionId = fileSessionRegistry.activeSessionId;
+
+    if (activeSessionId) {
+      fileSessionFeedbackState = setFileSessionFeedback(
+        fileSessionFeedbackState,
+        activeSessionId,
+        nextFeedback,
+      );
+    }
+
+    applyActiveFileFeedbackMirror(nextFeedback);
+  }
+
+  function updateActiveFileFeedback(
+    update: (feedback: FileSessionFeedback) => FileSessionFeedback,
+  ) {
+    const activeSessionId = fileSessionRegistry.activeSessionId;
+    const result = updateFileSessionFeedback(
+      fileSessionFeedbackState,
+      activeSessionId,
+      update,
+    );
+    fileSessionFeedbackState = result.state;
+    applyActiveFileFeedbackMirror(result.feedback);
+  }
+
+  function applyActiveFileFeedbackMirror(nextFeedback: FileSessionFeedback) {
+    remoteChangeNotice = nextFeedback.remoteChangeNotice;
+    lastSaveFailure = nextFeedback.lastSaveFailure;
   }
 
   function beginRemoteOpenRequest(kind: OpenFileRequestKind, path: string) {
@@ -1194,8 +1249,7 @@
       const result = await saveFile(connectionId, prepared.request);
       const saveOutcome = resolveSaveSuccessWorkflow(fileSession, prepared.snapshot, result);
       setActiveFileSession(saveOutcome.session);
-      lastSaveFailure = null;
-      remoteChangeNotice = { kind: "unknown" };
+      applyActiveFileFeedback(createFileSessionFeedback());
 
       if (saveOutcome.kind === "staleActiveFile") {
         status = `Saved ${saveOutcome.path}; active file changed`;
@@ -1230,20 +1284,27 @@
     }
 
     if (conflictPath) {
-      lastSaveFailure = null;
-      if (conflictDetails) {
-        remoteChangeNotice = {
-          kind: "changed",
-          path: conflictPath,
-          details: conflictDetails,
-        };
-      }
+      applyActiveFileFeedback({
+        remoteChangeNotice: conflictDetails
+          ? {
+              kind: "changed",
+              path: conflictPath,
+              details: conflictDetails,
+            }
+          : remoteChangeNotice,
+        lastSaveFailure: null,
+      });
       status = "Remote file changed";
       return resolveSaveConflict(conflictPath, conflictDetails);
     }
 
     if (failureMessage) {
-      lastSaveFailure = rememberSaveFailure(fileSession, prepared.snapshot.path, failureMessage);
+      updateActiveFileFeedback((feedback) =>
+        setLastSaveFailure(
+          feedback,
+          rememberSaveFailure(fileSession, prepared.snapshot.path, failureMessage),
+        ),
+      );
       status = failureMessage;
       return false;
     }
@@ -1295,11 +1356,15 @@
 
       switch (result.kind) {
         case "unchanged":
-          remoteChangeNotice = result.notice;
+          updateActiveFileFeedback((feedback) =>
+            setRemoteChangeNotice(feedback, result.notice),
+          );
           status = "Remote unchanged";
           return true;
         case "changed":
-          remoteChangeNotice = result.notice;
+          updateActiveFileFeedback((feedback) =>
+            setRemoteChangeNotice(feedback, result.notice),
+          );
           status = "Remote file changed";
           return false;
         case "stale":
@@ -1322,7 +1387,9 @@
       remoteChangeWorkflow = result.state;
 
       if (result.kind === "failed") {
-        remoteChangeNotice = result.notice;
+        updateActiveFileFeedback((feedback) =>
+          setRemoteChangeNotice(feedback, result.notice),
+        );
         status = result.notice.message;
       }
       return false;
@@ -1915,9 +1982,7 @@
 
   function markDirty() {
     updateActiveFileSession(markFileSessionDirty);
-    if (remoteChangeNotice.kind === "unchanged") {
-      remoteChangeNotice = { kind: "unknown" };
-    }
+    updateActiveFileFeedback(clearUnchangedRemoteChangeNotice);
   }
 
   function currentEditorText() {
@@ -2233,7 +2298,7 @@
 
   function retryLastSaveFailure() {
     if (!canRetrySaveFailure(fileSession, lastSaveFailure)) {
-      lastSaveFailure = null;
+      updateActiveFileFeedback(clearLastSaveFailure);
       status = "No failed save to retry";
       return;
     }
@@ -2321,8 +2386,10 @@
     largeFileWindow = result.state.largeFileWindow;
     largeFilePageIndex = result.state.largeFilePageIndex;
     largeFileScrollTarget = result.state.largeFileScrollTarget;
-    remoteChangeNotice = result.state.remoteChangeNotice;
-    lastSaveFailure = result.state.lastSaveFailure;
+    applyActiveFileFeedback({
+      remoteChangeNotice: result.state.remoteChangeNotice,
+      lastSaveFailure: result.state.lastSaveFailure,
+    });
   }
 
   function applyActiveFileTransitionEffects(effects: ActiveFileTransitionEffect[]) {
