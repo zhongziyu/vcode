@@ -27,7 +27,7 @@ It owns:
 - `renameFileSessionPath`
 - `clearFileSession`
 
-This makes the editing state machine testable without Tauri, SFTP, or CodeMirror.
+This makes the editing state machine testable without Tauri, SFTP, or Monaco.
 
 `src/lib/active-file/activeFileEffects.ts` owns the small set of App-executable effects shared by active-file flows:
 
@@ -201,9 +201,9 @@ Large-file background fill and neighbor prefetch still use `largeFileCacheModel.
 
 `FileSession.editorText` is the last loaded or successfully saved baseline text for the session. It is not updated on every keystroke.
 
-`src/lib/editor/editorLiveText.ts` owns the session-scoped live editor text for dirty editor tabs that are not currently held only by the active CodeMirror instance. This live-text cache is keyed by `FileSessionId`, retained with the registry session ids, and cleared when a session is saved, reloaded, discarded, closed, or removed.
+`src/lib/editor/editorLiveText.ts` owns the session-scoped live editor text for dirty editor tabs that are not currently held only by the active Monaco instance. This live-text cache is keyed by `FileSessionId`, retained with the registry session ids, and cleared when a session is saved, reloaded, discarded, closed, or removed.
 
-The active editor still reads its exact text from CodeMirror through:
+The active editor still reads its exact text from Monaco through:
 
 ```ts
 currentEditorText()
@@ -215,11 +215,11 @@ Before tab switches, file opens, dirty prompts, and saves, `src/App.svelte` sync
 getEditorLiveText(editorLiveTextState, activeSessionId, fileSession.editorText)
 ```
 
-`Editor.svelte` receives `documentKey={activeSessionId}` in addition to path and document version, so switching between two sessions can force CodeMirror to rebuild from that session's baseline or live draft even when path/version values happen to match.
+`Editor.svelte` receives `documentKey={activeSessionId}` in addition to path and document version, so switching between two sessions can force Monaco to rebuild from that session's baseline or live draft even when path/version values happen to match.
 
 ## Dirty Tracking
 
-CodeMirror calls `onChange` when the document changes. App routes that to:
+Monaco calls `onChange` when the document changes. App routes that to:
 
 ```ts
 fileSession = markFileSessionDirty(fileSession);
@@ -280,7 +280,7 @@ Non-conflict save failures may be remembered for Retry. The retry state must cap
 - editor document version
 - failure message
 
-Retry is valid only while the active session is still the same editor document. It should save the current live CodeMirror text, not the stale text from the failed attempt. This lets the user keep editing after a transient network or SFTP failure and retry the latest local contents safely.
+Retry is valid only while the active session is still the same editor document. It should save the current live Monaco text, not the stale text from the failed attempt. This lets the user keep editing after a transient network or SFTP failure and retry the latest local contents safely.
 
 ## Remote Change Checks
 
@@ -396,11 +396,11 @@ Opening a large file view should use `openLargeFileSession`. This switches the a
 - `sessionOrder`
 - `sessionsById`
 
-The registry can create, reuse, activate, close, rename, and remove file sessions without touching Tauri, CodeMirror, dialogs, large-file cache state, or timers. It also provides a session-scoped save-success application path so a late save result can update only the session that issued the snapshot.
+The registry can create, reuse, activate, close, rename, and remove file sessions without touching Tauri, Monaco, dialogs, large-file cache state, or timers. It also provides a session-scoped save-success application path so a late save result can update only the session that issued the snapshot.
 
 `src/App.svelte` renders a registry-backed tab bar from `sessionOrder` and keeps one derived active `FileSession` mirror for the editor, toolbar, status bar, save flow, and large-file viewer. Opening a file creates or activates a registry session. Clicking a tab activates that session. Closing a tab removes it from the registry and activates a neighbor.
 
-Dirty editor text is preserved per editor session. Switching tabs and opening another file first sync the active dirty CodeMirror document into `editorLiveTextState`, then activate or create the requested session without forcing an immediate save/discard decision. Reopening a path that already has a dirty editor session must activate the existing session and keep its live text instead of replacing it with freshly read remote content. Choosing Don't Save routes through `discardFileSessionChanges`, clears that session's live text, and bumps `editorDocumentVersion` so CodeMirror reloads the clean baseline.
+Dirty editor text is preserved per editor session. Switching tabs and opening another file first sync the active dirty Monaco document into `editorLiveTextState`, then activate or create the requested session without forcing an immediate save/discard decision. Reopening a path that already has a dirty editor session must activate the existing session and keep its live text instead of replacing it with freshly read remote content. Choosing Don't Save routes through `discardFileSessionChanges`, clears that session's live text, and bumps `editorDocumentVersion` so Monaco reloads the clean baseline.
 
 Actions that can remove sessions or close the connection still require dirty confirmation. Window close, disconnect, and connecting to another host walk every dirty session in registry order, activate the relevant tab, and ask the existing Save/Don't Save/Cancel prompt. Cancel stops the global action. Save writes only that session's live text and leaves newer local edits dirty if the session changed again before the save result returned.
 

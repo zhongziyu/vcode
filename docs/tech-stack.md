@@ -8,7 +8,7 @@ Recommended stack:
 Desktop: Tauri 2
 Backend: Rust
 Frontend: Svelte 5 or React + TypeScript
-Editor: CodeMirror 6
+Editor: Monaco Editor
 SSH: system OpenSSH through openssh crate
 SFTP: openssh-sftp-client
 Virtual list: TanStack Virtual or equivalent
@@ -51,15 +51,7 @@ Core packages:
 
 ```json
 {
-  "@codemirror/state": "latest",
-  "@codemirror/view": "latest",
-  "@codemirror/commands": "latest",
-  "@codemirror/search": "latest",
-  "@codemirror/language": "latest",
-  "@codemirror/lang-rust": "latest",
-  "@codemirror/lang-python": "latest",
-  "@codemirror/lang-javascript": "latest",
-  "@codemirror/lang-json": "latest"
+  "monaco-editor": "latest"
 }
 ```
 
@@ -97,26 +89,27 @@ The MVP should reuse the user's real SSH environment:
 Reimplementing all of that through a native Rust SSH library is not a good MVP
 tradeoff.
 
-## Why CodeMirror
+## Why Monaco
 
-CodeMirror 6 is preferred over Monaco for MVP:
+Monaco Editor is now the primary editor surface for vcode:
 
-- smaller default footprint
-- modular features
-- good enough code editing
-- easier to keep lightweight
-- future-friendly for cell-based editing
+- familiar VS Code-like editing behavior
+- built-in find and replace
+- mature context menu and editor actions
+- JSON, CSS, HTML, JavaScript, and TypeScript worker support
+- strong fit for future Go to Definition and language-service workflows
+- better default editor affordances for users coming from VS Code
 
-Go to Definition does not require Monaco. CodeMirror can provide cursor
-position, commands, decorations, and keybindings while the actual definition
-lookup lives behind vcode's backend or optional remote agent.
+The tradeoff is a larger frontend bundle and more worker setup. This is
+acceptable as long as remote startup stays lightweight and normal SSH/SFTP file
+editing remains reliable.
 
-Monaco remains a possible future option if VS Code-like editing becomes more
-important than startup size and simplicity. Treat a Monaco migration as a
-product-direction change rather than a small editor swap.
+Large file viewing should still stay outside Monaco. The large-file viewer uses
+windowed reads and stream buffers so logs do not have to be loaded into the main
+editor model.
 
 See [Language Agent Strategy](language-agent-strategy.md) for the remote agent
-and Monaco decision record.
+and editor decision record.
 
 ## Future Optional Pieces
 

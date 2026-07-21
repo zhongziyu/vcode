@@ -29,7 +29,7 @@ Mitigation:
 
 Risk:
 
-- opening huge files in CodeMirror can freeze UI or consume too much memory
+- opening huge files in Monaco can freeze UI or consume too much memory
 
 Mitigation:
 

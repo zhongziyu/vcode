@@ -18,13 +18,13 @@ Implemented now:
 - writes a same-directory temp file before renaming it over the target
 - preserves existing permission bits on the temp file where SFTP allows it
 - removes the temp file on write/chmod/rename failure when possible
-- edits files in a CodeMirror 6 editor surface
-- views large files outside CodeMirror with a small tail-first page read that
+- edits files in a Monaco editor surface
+- views large files outside Monaco with a small tail-first page read that
   automatically fills the current 128 KiB page in the background
 - streams large logs through SFTP polling with pause/resume, follow mode, and a
   bounded frontend buffer
 - supports `Ctrl+S`/`Cmd+S` save from the editor or app window
-- lazily loads CodeMirror language support for common file types
+- uses Monaco language support for common file types
 - shows encoding, line ending style, and file size in the status bar
 - warns before discarding unsaved changes when switching files or connections
 - shows a save conflict dialog with reload, overwrite, and cancel choices
@@ -115,7 +115,7 @@ in 32 KiB background chunks up to 128 KiB and opportunistically caches up to
 three 128 KiB pages before and after the current page. The backend clamps each
 window request to at most 512 KiB. Users can still choose full editing
 explicitly, but that path can be slow for very large logs because it reads the
-whole file into CodeMirror.
+whole file into Monaco.
 
 Stream mode uses SFTP polling instead of a remote shell command. It polls
 metadata once per second, reads at most 256 KiB of new content per poll, and

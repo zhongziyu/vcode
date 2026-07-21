@@ -320,71 +320,49 @@ First implementation constraints:
 - stop button for language server or agent
 - language failure must not affect open/save/viewer behavior
 
-## Monaco Vs CodeMirror
+## Editor Direction
 
 ### Current Recommendation
 
-Keep CodeMirror 6 for vcode's MVP and near-term language features.
+Use Monaco Editor as vcode's primary editor surface.
 
-Monaco is not a bad editor, but it is not the best match for vcode's current
-product constraint: small, predictable, SSH-first, and deliberately not a VS
-Code clone.
+The Monaco branch showed enough practical value to justify making it the main
+editor direction:
 
-### Why CodeMirror Still Fits
+- built-in find and replace
+- mature context menu and editor actions
+- familiar VS Code-like keyboard behavior
+- JSON, CSS, HTML, JavaScript, and TypeScript worker support
+- better fit for future language-service workflows
+- session-scoped cursor, selection, and scroll restoration
 
-CodeMirror is a better default for vcode because it is:
+The cost is a larger frontend bundle and more worker setup. That cost is
+acceptable as long as it remains local to the desktop app and does not make the
+remote connection path heavier.
 
-- modular
-- relatively small
-- easy to embed in Svelte/Tauri
-- good enough for text editing
-- compatible with custom save/session logic
-- suitable for lightweight syntax highlighting
-- easier to keep separate from the large-file viewer
-- less likely to pull the product toward full IDE behavior
+### Boundary
 
-Go to Definition does not require Monaco. CodeMirror can expose cursor position,
-commands, decorations, clickable definition targets, and keybindings. The actual
-definition lookup should live behind vcode's backend/agent protocol, not inside
-the editor widget.
+Choosing Monaco does not change vcode's remote philosophy.
 
-### Where Monaco Is Stronger
+The editor can become richer, but remote work should still follow these rules:
 
-Monaco becomes attractive if vcode intentionally moves toward a VS Code-like
-editing experience:
+- no mandatory remote agent
+- no automatic language server startup
+- no automatic tool installation
+- no automatic recursive project indexing
+- no language features in large-file viewer sessions
+- language features must be manually enabled and stoppable
 
-- richer editor defaults
-- familiar VS Code keybindings and behavior
-- mature minimap, overview ruler, and editor UI affordances
-- strong TypeScript/JavaScript editing story
-- easier mental model for users expecting VS Code-like interactions
-- larger ecosystem around Monaco/LSP integration
+Go to Definition should still live behind vcode's backend or optional tiny-agent
+protocol. Monaco is the editor surface, not the remote architecture.
 
-However, these strengths come with costs:
+### Large Files
 
-- larger frontend bundle
-- web worker setup complexity
-- more VS Code-shaped assumptions
-- more complicated language integration story in Tauri
-- higher chance of duplicating VS Code/Lapce instead of staying focused
-- less control over keeping the editor minimal
+Large files should not be loaded into Monaco by default.
 
-### Decision Rule
-
-Use CodeMirror while vcode's primary job is:
-
-```text
-safe remote file editing + large file viewing + optional Go to Definition
-```
-
-Consider Monaco only if the primary job changes to:
-
-```text
-VS Code-like editor surface + broad language intelligence
-```
-
-Switching to Monaco should be treated as a product direction change, not a small
-implementation detail.
+The large-file viewer remains a separate surface with page and stream modes. It
+protects the app from freezing on logs or generated output and keeps Monaco
+focused on editable text files.
 
 ## Near-Term Plan
 
@@ -395,4 +373,3 @@ implementation detail.
 5. Measure remote upload size, startup time, definition latency, and shutdown
    reliability.
 6. Add more LSP methods only if the first vertical slice stays lightweight.
-

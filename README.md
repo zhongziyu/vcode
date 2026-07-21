@@ -70,7 +70,7 @@ Frontend:
 
 - Tauri WebView
 - Svelte or React
-- CodeMirror 6
+- Monaco Editor
 - virtualized file tree
 
 Backend:

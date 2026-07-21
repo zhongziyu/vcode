@@ -18,7 +18,7 @@ Required features:
 - open UTF-8 text files
 - detect likely binary files
 - protect against large file freezes
-- edit with CodeMirror
+- edit with Monaco Editor
 - save with conflict detection
 - save through same-directory temp file and rename
 - show clear errors for permission, connection, conflict, and size problems
@@ -31,7 +31,7 @@ Suggested first UI:
 +--------------+-------------------------------+
 | file tree    | editor tabs                   |
 |              +-------------------------------+
-|              | CodeMirror editor             |
+|              | Monaco editor                 |
 +--------------+-------------------------------+
 | status bar: path, encoding, line ending, save |
 +----------------------------------------------+
@@ -127,5 +127,5 @@ MVP performance comes from restraint:
 - do not start language servers
 - do not probe Python or notebook environments
 - do not run Git status on the whole repository automatically
-- do not read huge files into CodeMirror
+- do not read huge files into Monaco
 - do not keep polling large directory trees

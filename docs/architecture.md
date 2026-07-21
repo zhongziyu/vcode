@@ -10,7 +10,7 @@ SSH/SFTP to interact with the remote server.
 | Tauri WebView Frontend       |
 | - file tree                  |
 | - editor tabs                |
-| - CodeMirror editor          |
+| - Monaco editor              |
 | - dialogs/status             |
 +--------------+---------------+
                | Tauri commands/events
@@ -52,7 +52,7 @@ Recommended frontend building blocks:
 - Tauri WebView
 - Svelte 5 or React
 - TypeScript
-- CodeMirror 6
+- Monaco Editor
 - TanStack Virtual or equivalent virtual list
 - lucide icons
 
