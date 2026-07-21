@@ -89,6 +89,7 @@ See [docs/architecture.md](docs/architecture.md).
 - [Architecture](docs/architecture.md)
 - [MVP Plan](docs/mvp.md)
 - [Remote File Editing Design](docs/remote-file-editing.md)
+- [Language Agent Strategy](docs/language-agent-strategy.md)
 - [Technology Stack](docs/tech-stack.md)
 - [Risks](docs/risks.md)
 - [ADR 0001: Use OpenSSH for MVP](docs/adr/0001-use-openssh-for-mvp.md)

@@ -107,8 +107,16 @@ CodeMirror 6 is preferred over Monaco for MVP:
 - easier to keep lightweight
 - future-friendly for cell-based editing
 
+Go to Definition does not require Monaco. CodeMirror can provide cursor
+position, commands, decorations, and keybindings while the actual definition
+lookup lives behind vcode's backend or optional remote agent.
+
 Monaco remains a possible future option if VS Code-like editing becomes more
-important than startup size and simplicity.
+important than startup size and simplicity. Treat a Monaco migration as a
+product-direction change rather than a small editor swap.
+
+See [Language Agent Strategy](language-agent-strategy.md) for the remote agent
+and Monaco decision record.
 
 ## Future Optional Pieces
 
@@ -121,3 +129,6 @@ Not in MVP:
 - Jupyter server integration
 - LSP support
 
+If `vcode-agent` is added, it should start as a tiny optional process for
+document sync and Go to Definition only. It should not inherit Lapce's plugin,
+debugger, terminal, Git, watcher, or WASI runtime architecture by default.
