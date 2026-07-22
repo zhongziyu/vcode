@@ -171,6 +171,13 @@ export async function renameEntry(
   return invoke<RemoteEntry>("rename_entry", { connectionId, path, newName });
 }
 
+export async function deleteEntry(
+  connectionId: string,
+  path: string,
+): Promise<RemoteEntry> {
+  return invoke<RemoteEntry>("delete_entry", { connectionId, path });
+}
+
 export async function openFile(connectionId: string, path: string): Promise<OpenFileResult> {
   return invoke<OpenFileResult>("open_file", { connectionId, path });
 }

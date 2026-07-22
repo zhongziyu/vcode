@@ -174,9 +174,14 @@ textarea {
 
 .workspace {
   display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width, 280px) 6px minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
+}
+
+.workspace.resizing-sidebar {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .sidebar {
@@ -185,8 +190,31 @@ textarea {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-right: 1px solid #3c3c3c;
   background: #252526;
+}
+
+.workspace-resizer {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-right: 1px solid #3c3c3c;
+  border-left: 1px solid #1f1f1f;
+  background: #252526;
+  cursor: col-resize;
+}
+
+.workspace-resizer::before {
+  position: absolute;
+  inset: 0 2px;
+  content: "";
+}
+
+.workspace-resizer:hover,
+.workspace-resizer:focus-visible,
+.workspace.resizing-sidebar .workspace-resizer {
+  background: #094771;
+  outline: none;
 }
 
 .pane-title {
@@ -724,6 +752,16 @@ textarea {
   background: #094771;
   color: #ffffff;
   outline: none;
+}
+
+.context-menu-item.danger {
+  color: #f48771;
+}
+
+.context-menu-item.danger:hover:not(:disabled),
+.context-menu-item.danger:focus-visible {
+  background: #5a1d1d;
+  color: #ffffff;
 }
 
 .context-menu-item:disabled {

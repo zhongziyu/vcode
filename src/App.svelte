@@ -14,6 +14,7 @@
   import LargeFileViewer from "./lib/large-file/LargeFileViewer.svelte";
   import StatusBar from "./lib/status/StatusBar.svelte";
   import CreateEntryDialog from "./lib/dialogs/CreateEntryDialog.svelte";
+  import DeleteEntryDialog from "./lib/dialogs/DeleteEntryDialog.svelte";
   import DirtyChangesDialog from "./lib/dialogs/DirtyChangesDialog.svelte";
   import LargeFileDialog from "./lib/dialogs/LargeFileDialog.svelte";
   import RenameEntryDialog from "./lib/dialogs/RenameEntryDialog.svelte";
@@ -24,6 +25,7 @@
     cancelConnectHost,
     createDir,
     createFile,
+    deleteEntry,
     disconnectHost,
     getAppInfo,
     listDir,
@@ -46,6 +48,10 @@
     type SshHost,
   } from "./lib/api/api";
   import type { CreateEntryKind, DirectoryChange } from "./lib/tree/fileTreeTypes";
+  import {
+    createDeleteEntryIntent,
+    type DeleteEntryPromptState,
+  } from "./lib/tree/deleteEntryModel";
   import {
     adjacentLargeFilePageRanges,
     largeFilePageIndexFromResult,
@@ -129,6 +135,7 @@
     findFileSessionId,
     openEditorFileInRegistry,
     openLargeFileInRegistry,
+    removeFileSessionsUnderPath,
     renameFileSessionsInRegistry,
     updateFileSessionInRegistry,
     type FileSessionId,
@@ -170,6 +177,15 @@
     createEditorToolbarState,
     type EditorToolbarState,
   } from "./lib/editor/editorToolbarModel";
+  import {
+    DEFAULT_SIDEBAR_WIDTH,
+    SIDEBAR_WIDTH_STORAGE_KEY,
+    clampSidebarWidth as clampSidebarWidthValue,
+    parseStoredSidebarWidth,
+    sidebarWidthBounds as createSidebarWidthBounds,
+    sidebarWidthForKey,
+    sidebarWidthFromClientX as sidebarWidthFromClientPoint,
+  } from "./lib/layout/sidebarResizeModel";
   import {
     clearEditorLiveText,
     createEditorLiveTextState,
@@ -268,6 +284,7 @@
   type LargeFilePrompt = LargeFilePromptState & {
     resolve: (choice: LargeFileChoice) => void;
   };
+
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
   let selectedHost = "";
@@ -367,6 +384,9 @@
   let createEntryError = "";
   let renameEntryTarget: RemoteEntry | null = null;
   let renameEntryError = "";
+  let deleteEntryTarget: RemoteEntry | null = null;
+  let deleteEntryPrompt: DeleteEntryPromptState | null = null;
+  let deleteEntryError = "";
   let editorComponent: { getText: () => string } | null = null;
   let editorDocumentVersion = fileSession.editorDocumentVersion;
   let editorSessionIds: FileSessionId[] = [];
@@ -374,6 +394,9 @@
   let activeEditorPath = "";
   let activeEditorText = "";
   let activeEditorDocumentVersion = 0;
+  let workspaceElement: HTMLElement | null = null;
+  let sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
+  let resizingSidebar = false;
 
   $: activeSessionId = fileSessionRegistry.activeSessionId;
   $: editorText = getEditorLiveText(
@@ -436,6 +459,8 @@
   });
 
   onMount(() => {
+    restoreSidebarWidth();
+
     const handleKeydown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
@@ -484,6 +509,86 @@
       unlistenClose?.();
     };
   });
+
+  function restoreSidebarWidth() {
+    try {
+      sidebarWidth = parseStoredSidebarWidth(
+        window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY),
+        workspaceWidth(),
+      );
+    } catch {
+      sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
+    }
+  }
+
+  function persistSidebarWidth() {
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(sidebarWidth));
+    } catch {
+      // Keeping the resized width for the current session is still useful.
+    }
+  }
+
+  function startSidebarResize(event: PointerEvent) {
+    if (event.button !== 0) {
+      return;
+    }
+
+    event.preventDefault();
+    resizingSidebar = true;
+    sidebarWidth = sidebarWidthFromClientX(event.clientX);
+
+    const target = event.currentTarget as HTMLElement;
+    const pointerId = event.pointerId;
+    target.setPointerCapture(pointerId);
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      sidebarWidth = sidebarWidthFromClientX(moveEvent.clientX);
+    };
+    const stopResize = () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", stopResize);
+      window.removeEventListener("pointercancel", stopResize);
+      if (target.hasPointerCapture(pointerId)) {
+        target.releasePointerCapture(pointerId);
+      }
+      resizingSidebar = false;
+      persistSidebarWidth();
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", stopResize);
+    window.addEventListener("pointercancel", stopResize);
+  }
+
+  function handleSidebarResizeKeydown(event: KeyboardEvent) {
+    const nextWidth = sidebarWidthForKey(event.key, sidebarWidth, workspaceWidth());
+
+    if (nextWidth === null) {
+      return;
+    }
+
+    event.preventDefault();
+    sidebarWidth = clampSidebarWidth(nextWidth);
+    persistSidebarWidth();
+  }
+
+  function sidebarWidthFromClientX(clientX: number) {
+    const left = workspaceElement?.getBoundingClientRect().left ?? 0;
+    return sidebarWidthFromClientPoint(clientX, left, workspaceWidth());
+  }
+
+  function clampSidebarWidth(width: number) {
+    return clampSidebarWidthValue(width, workspaceWidth());
+  }
+
+  function sidebarWidthBounds() {
+    return createSidebarWidthBounds(workspaceWidth());
+  }
+
+  function workspaceWidth() {
+    return workspaceElement?.getBoundingClientRect().width ?? window.innerWidth;
+  }
 
   async function initialize() {
     try {
@@ -862,6 +967,77 @@
     } catch (error) {
       renameEntryError = errorMessage(error);
       status = renameEntryError;
+    } finally {
+      finishOperation(operation);
+    }
+  }
+
+  async function openDeleteEntryPrompt(entry: RemoteEntry) {
+    if (!connectionId || busy) {
+      return;
+    }
+
+    const intent = createDeleteEntryIntent(entry);
+    if (intent.kind === "blocked") {
+      status = intent.reason;
+      return;
+    }
+
+    if (!(await resolveDirtyBeforeDeleting(entry, intent.prompt.actionLabel))) {
+      return;
+    }
+
+    deleteEntryTarget = entry;
+    deleteEntryPrompt = intent.prompt;
+    deleteEntryError = "";
+  }
+
+  function closeDeleteEntryPrompt() {
+    if (busy) {
+      return;
+    }
+
+    deleteEntryTarget = null;
+    deleteEntryPrompt = null;
+    deleteEntryError = "";
+  }
+
+  async function submitDeleteEntry() {
+    if (!connectionId || !deleteEntryTarget || !deleteEntryPrompt || busy) {
+      return;
+    }
+
+    const target = deleteEntryTarget;
+    const prompt = deleteEntryPrompt;
+    const intent = createDeleteEntryIntent(target);
+    if (intent.kind === "blocked") {
+      deleteEntryError = intent.reason;
+      status = intent.reason;
+      return;
+    }
+
+    if (!(await resolveDirtyBeforeDeleting(target, prompt.actionLabel))) {
+      return;
+    }
+
+    const operation = startOperation("deletingEntry", `deleting ${target.name}`);
+    if (!operation) {
+      return;
+    }
+
+    deleteEntryError = "";
+    status = `Deleting ${target.name}`;
+
+    try {
+      const deleted = await deleteEntry(connectionId, target.path);
+      await refreshDirectoryAfterChange(parentRemotePath(deleted.path));
+      applyDeletedActivePath(deleted.path);
+      deleteEntryTarget = null;
+      deleteEntryPrompt = null;
+      status = `Deleted ${deleted.name}`;
+    } catch (error) {
+      deleteEntryError = errorMessage(error);
+      status = deleteEntryError;
     } finally {
       finishOperation(operation);
     }
@@ -2511,6 +2687,39 @@
     }
   }
 
+  async function resolveDirtyBeforeDeleting(entry: RemoteEntry, actionLabel: string) {
+    syncActiveEditorLiveText();
+
+    while (true) {
+      const removal = removeFileSessionsUnderPath(fileSessionRegistry, entry.path);
+      if (removal.kind !== "dirty") {
+        return true;
+      }
+
+      if (busy) {
+        status = "Wait for the current operation";
+        return false;
+      }
+
+      const dirtySessionId = removal.dirtySessionIds[0];
+      if (!dirtySessionId) {
+        return true;
+      }
+
+      if (dirtySessionId !== fileSessionRegistry.activeSessionId) {
+        const activated = await activateFileTab(dirtySessionId);
+        if (!activated) {
+          return false;
+        }
+      }
+
+      const resolved = await resolveDirtySessionBefore(dirtySessionId, actionLabel);
+      if (!resolved) {
+        return false;
+      }
+    }
+  }
+
   function requestDirtyChoice(prompt: DirtyPromptState) {
     if (dirtyPromptPromise) {
       return dirtyPromptPromise;
@@ -2837,6 +3046,25 @@
     applyActiveFileFeedback(createFileSessionFeedback());
   }
 
+  function applyDeletedActivePath(path: string) {
+    applyActiveFileEffects([
+      { kind: "invalidateOpenFileRequests" },
+      { kind: "invalidateRemoteChangeChecks" },
+    ]);
+
+    const removedSessions = removeFileSessionsUnderPath(
+      fileSessionRegistry,
+      path,
+      { force: true },
+    );
+
+    if (removedSessions.kind !== "removed") {
+      return;
+    }
+
+    applyFileSessionRegistry(removedSessions.state);
+  }
+
   function applyActiveFileEffects(effects: ActiveFileEffect[]) {
     for (const effect of effects) {
       switch (effect.kind) {
@@ -3030,7 +3258,12 @@
     </button>
   </header>
 
-  <section class="workspace">
+  <section
+    bind:this={workspaceElement}
+    class="workspace"
+    class:resizing-sidebar={resizingSidebar}
+    style={`--sidebar-width: ${sidebarWidth}px;`}
+  >
     <FileTree
       connected={Boolean(connectionId)}
       treeSessionKey={connectionId}
@@ -3045,10 +3278,25 @@
       onOpenWithViewer={openFileWithViewer}
       onEnterDirectory={(entry) => loadDirectory(entry.path)}
       onRename={openRenameEntryPrompt}
+      onDelete={openDeleteEntryPrompt}
       onCreate={openCreateEntryPrompt}
       onRefresh={refreshDirectory}
       onStatus={updateStatus}
     />
+
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <div
+      class="workspace-resizer"
+      role="separator"
+      aria-label="Resize file tree"
+      aria-orientation="vertical"
+      aria-valuemin={sidebarWidthBounds().min}
+      aria-valuemax={sidebarWidthBounds().max}
+      aria-valuenow={sidebarWidth}
+      tabindex="0"
+      onpointerdown={startSidebarResize}
+      onkeydown={handleSidebarResizeKeydown}
+    ></div>
 
     <section class="editor-pane">
       <EditorToolbar
@@ -3141,6 +3389,16 @@
       {busy}
       onCancel={closeRenameEntryPrompt}
       onSubmit={submitRenameEntry}
+    />
+  {/if}
+
+  {#if deleteEntryPrompt}
+    <DeleteEntryDialog
+      prompt={deleteEntryPrompt}
+      error={deleteEntryError}
+      {busy}
+      onCancel={closeDeleteEntryPrompt}
+      onConfirm={submitDeleteEntry}
     />
   {/if}
 </main>

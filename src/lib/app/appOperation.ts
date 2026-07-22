@@ -6,6 +6,7 @@ export type AppOperationKind =
   | "loadingDirectory"
   | "creatingEntry"
   | "renamingEntry"
+  | "deletingEntry"
   | "openingFile"
   | "savingFile"
   | "reloadingFile"

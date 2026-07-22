@@ -1,4 +1,5 @@
 import type { RemoteEntry } from "../api/api";
+import { canDeleteEntry } from "./deleteEntryModel";
 import type { ContextMenuItem } from "./fileTreeTypes";
 
 export type EntryTreeContextMenuOptions = {
@@ -42,6 +43,12 @@ export function createEntryTreeContextMenuItems({
 
   items.push(
     { id: "rename", label: "Rename", separatorBefore: !isDirectory },
+    {
+      id: "delete",
+      label: "Delete",
+      danger: true,
+      disabled: !canDeleteEntry(entry),
+    },
     { id: "copyPath", label: "Copy Path" },
     {
       id: "refresh",

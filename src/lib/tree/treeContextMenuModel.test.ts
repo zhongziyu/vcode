@@ -50,6 +50,7 @@ describe("treeContextMenuModel", () => {
       "newFile",
       "newDirectory",
       "rename",
+      "delete",
       "copyPath",
       "refresh",
     ]);
@@ -63,6 +64,12 @@ describe("treeContextMenuModel", () => {
       id: "rename",
       label: "Rename",
       separatorBefore: false,
+    });
+    expect(items.find((item) => item.id === "delete")).toEqual({
+      id: "delete",
+      label: "Delete",
+      danger: true,
+      disabled: false,
     });
     expect(items.find((item) => item.id === "refresh")).toEqual({
       id: "refresh",
@@ -122,7 +129,7 @@ describe("treeContextMenuModel", () => {
       loading: false,
     });
 
-    expect(itemIds(items)).toEqual(["open", "openViewer", "rename", "copyPath", "refresh"]);
+    expect(itemIds(items)).toEqual(["open", "openViewer", "rename", "delete", "copyPath", "refresh"]);
     expect(items[0]).toEqual({ id: "open", label: "Open" });
     expect(items.find((item) => item.id === "openViewer")).toEqual({
       id: "openViewer",
@@ -132,6 +139,12 @@ describe("treeContextMenuModel", () => {
       id: "rename",
       label: "Rename",
       separatorBefore: true,
+    });
+    expect(items.find((item) => item.id === "delete")).toEqual({
+      id: "delete",
+      label: "Delete",
+      danger: true,
+      disabled: false,
     });
     expect(items.find((item) => item.id === "refresh")).toEqual({
       id: "refresh",
@@ -149,7 +162,13 @@ describe("treeContextMenuModel", () => {
       loading: false,
     });
 
-    expect(itemIds(items)).toEqual(["open", "rename", "copyPath", "refresh"]);
+    expect(itemIds(items)).toEqual(["open", "rename", "delete", "copyPath", "refresh"]);
     expect(items[0]).toEqual({ id: "open", label: "Open" });
+    expect(items.find((item) => item.id === "delete")).toEqual({
+      id: "delete",
+      label: "Delete",
+      danger: true,
+      disabled: true,
+    });
   });
 });

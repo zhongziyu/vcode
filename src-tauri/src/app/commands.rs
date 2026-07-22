@@ -255,6 +255,20 @@ pub async fn rename_entry(
 }
 
 #[tauri::command]
+pub async fn delete_entry(
+    connection_id: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<RemoteEntry, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+
+    crate::remote_fs::openssh_backend::delete_entry(&sftp, &path).await
+}
+
+#[tauri::command]
 pub async fn open_file(
     connection_id: String,
     path: String,

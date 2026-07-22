@@ -137,6 +137,33 @@ pub async fn rename_entry(
     })
 }
 
+pub async fn delete_entry(sftp: &Arc<Sftp>, path: &str) -> Result<RemoteEntry, CommandError> {
+    let (parent, name) = split_remote_child_path(path)?;
+    let target_path = join_remote_path(&parent, &name);
+    let mut fs = sftp.fs();
+    let metadata = metadata_to_remote(fs.symlink_metadata(Path::new(&target_path)).await?);
+
+    match metadata.kind {
+        RemoteFileKind::File | RemoteFileKind::Symlink => {
+            fs.remove_file(Path::new(&target_path)).await?;
+        }
+        RemoteFileKind::Directory => {
+            fs.remove_dir(Path::new(&target_path)).await?;
+        }
+        RemoteFileKind::Other => {
+            return Err(remote_fs_error(format!(
+                "{target_path} is not a file, directory, or symlink"
+            )));
+        }
+    }
+
+    Ok(RemoteEntry {
+        path: target_path,
+        name,
+        metadata,
+    })
+}
+
 pub async fn open_file(sftp: &Arc<Sftp>, path: &str) -> Result<OpenFileResult, CommandError> {
     let mut fs = sftp.fs();
     let metadata = metadata_to_remote(fs.metadata(Path::new(path)).await?);
@@ -355,7 +382,16 @@ fn split_remote_child_path(path: &str) -> Result<(String, String), CommandError>
 
     if normalized.is_empty() || normalized == "." || normalized == "/" {
         return Err(remote_fs_error(
-            "cannot rename a path without a parent directory".to_string(),
+            "cannot operate on a path without a parent directory".to_string(),
+        ));
+    }
+
+    if normalized
+        .split('/')
+        .any(|component| component == "." || component == "..")
+    {
+        return Err(remote_fs_error(
+            "cannot operate on a path containing . or .. components".to_string(),
         ));
     }
 
@@ -363,7 +399,9 @@ fn split_remote_child_path(path: &str) -> Result<(String, String), CommandError>
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| remote_fs_error("cannot rename a path without a valid name".to_string()))?
+        .ok_or_else(|| {
+            remote_fs_error("cannot operate on a path without a valid name".to_string())
+        })?
         .to_string();
 
     let parent = path
@@ -664,6 +702,9 @@ mod tests {
 
         assert!(split_remote_child_path("").is_err());
         assert!(split_remote_child_path(".").is_err());
+        assert!(split_remote_child_path("..").is_err());
         assert!(split_remote_child_path("/").is_err());
+        assert!(split_remote_child_path("/tmp/../work").is_err());
+        assert!(split_remote_child_path("/tmp/./work").is_err());
     }
 }

@@ -52,6 +52,7 @@
   export let onOpenWithViewer: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onEnterDirectory: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onRename: (entry: RemoteEntry) => void | Promise<void> = () => {};
+  export let onDelete: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onCreate: (kind: CreateEntryKind, parentPath: string) => void | Promise<void> = () => {};
   export let onRefresh: () => void | Promise<void> = () => {};
   export let onStatus: (message: string) => void = () => {};
@@ -689,6 +690,8 @@
       await onCreate("directory", entry.path);
     } else if (id === "rename") {
       await onRename(entry);
+    } else if (id === "delete") {
+      await onDelete(entry);
     } else if (id === "copyPath") {
       await copyPath(entry.path);
     } else if (id === "refresh") {
@@ -722,7 +725,7 @@
 
   function clampContextMenuPosition(clientX: number, clientY: number) {
     const menuWidth = 184;
-    const menuHeight = 140;
+    const menuHeight = 236;
     const padding = 6;
     const maxX = Math.max(padding, window.innerWidth - menuWidth - padding);
     const maxY = Math.max(padding, window.innerHeight - menuHeight - padding);
