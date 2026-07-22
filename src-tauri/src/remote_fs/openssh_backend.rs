@@ -10,7 +10,8 @@ use tokio::io::AsyncSeekExt;
 
 use crate::app::errors::CommandError;
 use crate::remote_fs::delete_task::{
-    DeletePlanAction, DeletePlannedEntry, DeleteTaskCancelToken, DeleteTaskPlan, DeleteTaskSnapshot,
+    DeletePlanAction, DeletePlannedEntry, DeletePlannedEntryKind, DeleteTaskCancelToken,
+    DeleteTaskSnapshot,
 };
 use crate::remote_fs::types::{
     ConflictPolicy, FileWindowAnchor, FileWindowEncoding, FileWindowRequest, FileWindowResult,
@@ -174,7 +175,7 @@ pub async fn delete_entry(sftp: &Arc<Sftp>, path: &str) -> Result<RemoteEntry, C
     })
 }
 
-pub async fn run_delete_task<F>(
+pub async fn run_delete_task_scan<F>(
     sftp: &Arc<Sftp>,
     task_id: String,
     connection_id: String,
@@ -198,7 +199,7 @@ where
         DeleteTaskSnapshot::new(task_id, connection_id, task_path.clone()).begin_scanning();
     emit_snapshot(snapshot.clone());
 
-    let plan = match scan_delete_task_plan(
+    match scan_delete_task_preview(
         sftp,
         &task_path,
         &cancel_token,
@@ -207,7 +208,7 @@ where
     )
     .await
     {
-        Ok(Some(plan)) => plan,
+        Ok(Some(())) => {}
         Ok(None) => {
             let canceled = snapshot.cancel();
             emit_snapshot(canceled.clone());
@@ -228,7 +229,18 @@ where
 
     snapshot = snapshot.ready_to_delete();
     emit_snapshot(snapshot.clone());
+    snapshot
+}
 
+pub async fn run_delete_task_execution<F>(
+    sftp: &Arc<Sftp>,
+    mut snapshot: DeleteTaskSnapshot,
+    cancel_token: DeleteTaskCancelToken,
+    mut emit_snapshot: F,
+) -> DeleteTaskSnapshot
+where
+    F: FnMut(DeleteTaskSnapshot) + Send,
+{
     if cancel_token.is_cancel_requested() {
         let canceled = snapshot.cancel();
         emit_snapshot(canceled.clone());
@@ -238,26 +250,31 @@ where
     snapshot = snapshot.begin_deleting();
     emit_snapshot(snapshot.clone());
 
-    for action in plan.delete_actions() {
-        if cancel_token.is_cancel_requested() {
+    match delete_directory_recursive_for_task(
+        sftp,
+        &snapshot.root_path.clone(),
+        &cancel_token,
+        &mut snapshot,
+        &mut emit_snapshot,
+    )
+    .await
+    {
+        Ok(true) => {
+            let completed = snapshot.complete();
+            emit_snapshot(completed.clone());
+            completed
+        }
+        Ok(false) => {
             let canceled = snapshot.cancel();
             emit_snapshot(canceled.clone());
-            return canceled;
+            canceled
         }
-
-        if let Err(error) = run_delete_plan_action(sftp, &action).await {
+        Err(error) => {
             let failed = snapshot.fail(error.to_string());
             emit_snapshot(failed.clone());
-            return failed;
+            failed
         }
-
-        snapshot = snapshot.record_delete_action(&action);
-        emit_snapshot(snapshot.clone());
     }
-
-    let completed = snapshot.complete();
-    emit_snapshot(completed.clone());
-    completed
 }
 
 async fn delete_directory_recursive(sftp: &Arc<Sftp>, root_path: &str) -> Result<(), CommandError> {
@@ -344,83 +361,151 @@ async fn delete_directory_recursive(sftp: &Arc<Sftp>, root_path: &str) -> Result
     Ok(())
 }
 
-async fn scan_delete_task_plan<F>(
+async fn delete_directory_recursive_for_task<F>(
     sftp: &Arc<Sftp>,
     root_path: &str,
     cancel_token: &DeleteTaskCancelToken,
     snapshot: &mut DeleteTaskSnapshot,
     emit_snapshot: &mut F,
-) -> Result<Option<DeleteTaskPlan>, CommandError>
+) -> Result<bool, CommandError>
 where
     F: FnMut(DeleteTaskSnapshot) + Send,
 {
-    let mut plan = DeleteTaskPlan::new(root_path.to_string());
-    let mut directories_to_visit = vec![root_path.to_string()];
+    enum DeleteVisit {
+        Inspect(String),
+        RemoveDirectory(String),
+    }
 
-    while let Some(path) = directories_to_visit.pop() {
+    let mut stack = vec![DeleteVisit::Inspect(root_path.to_string())];
+
+    while let Some(visit) = stack.pop() {
+        if cancel_token.is_cancel_requested() {
+            return Ok(false);
+        }
+
+        match visit {
+            DeleteVisit::Inspect(path) => {
+                let metadata = symlink_metadata_for_delete(sftp, &path).await?;
+                match metadata.kind {
+                    RemoteFileKind::File | RemoteFileKind::Symlink => {
+                        let action = DeletePlanAction::RemoveFileLike(path);
+                        run_delete_plan_action(sftp, &action).await?;
+                        *snapshot = snapshot.clone().record_delete_action(&action);
+                        emit_snapshot(snapshot.clone());
+                    }
+                    RemoteFileKind::Directory => {
+                        stack.push(DeleteVisit::RemoveDirectory(path.clone()));
+
+                        let mut fs = sftp.fs();
+                        let dir = fs
+                            .open_dir(Path::new(&path))
+                            .await
+                            .map_err(|error| delete_sftp_error("read folder", &path, error))?;
+                        let read_dir = dir.read_dir();
+                        pin_mut!(read_dir);
+
+                        while let Some(entry) = read_dir.next().await {
+                            if cancel_token.is_cancel_requested() {
+                                return Ok(false);
+                            }
+
+                            let entry = entry
+                                .map_err(|error| delete_sftp_error("read folder", &path, error))?;
+                            let name = entry.filename().to_string_lossy().to_string();
+
+                            if name == "." || name == ".." {
+                                continue;
+                            }
+
+                            stack.push(DeleteVisit::Inspect(join_remote_path(&path, &name)));
+                        }
+                    }
+                    RemoteFileKind::Other => {
+                        return Err(remote_fs_error(format!(
+                            "cannot delete {path}; unsupported entry type"
+                        )));
+                    }
+                }
+            }
+            DeleteVisit::RemoveDirectory(path) => {
+                let action = DeletePlanAction::RemoveDirectory(path);
+                run_delete_plan_action(sftp, &action).await?;
+                *snapshot = snapshot.clone().record_delete_action(&action);
+                emit_snapshot(snapshot.clone());
+            }
+        }
+    }
+
+    Ok(true)
+}
+
+async fn scan_delete_task_preview<F>(
+    sftp: &Arc<Sftp>,
+    root_path: &str,
+    cancel_token: &DeleteTaskCancelToken,
+    snapshot: &mut DeleteTaskSnapshot,
+    emit_snapshot: &mut F,
+) -> Result<Option<()>, CommandError>
+where
+    F: FnMut(DeleteTaskSnapshot) + Send,
+{
+    if cancel_token.is_cancel_requested() {
+        return Ok(None);
+    }
+
+    let metadata = symlink_metadata_for_delete(sftp, root_path).await?;
+    if !matches!(metadata.kind, RemoteFileKind::Directory) {
+        return Err(remote_fs_error(format!(
+            "delete tasks can only scan folders; {root_path} is not a folder"
+        )));
+    }
+
+    let mut fs = sftp.fs();
+    let dir = fs
+        .open_dir(Path::new(root_path))
+        .await
+        .map_err(|error| delete_sftp_error("read folder", root_path, error))?;
+    let read_dir = dir.read_dir();
+    pin_mut!(read_dir);
+
+    while let Some(entry) = read_dir.next().await {
         if cancel_token.is_cancel_requested() {
             return Ok(None);
         }
 
-        let metadata = symlink_metadata_for_delete(sftp, &path).await?;
-        match metadata.kind {
-            RemoteFileKind::File => {
-                record_delete_plan_entry(snapshot, emit_snapshot, plan.push_file(path));
-            }
-            RemoteFileKind::Symlink => {
-                record_delete_plan_entry(snapshot, emit_snapshot, plan.push_symlink(path));
-            }
-            RemoteFileKind::Directory => {
-                record_delete_plan_entry(
-                    snapshot,
-                    emit_snapshot,
-                    plan.push_directory(path.clone()),
-                );
+        let entry = entry.map_err(|error| delete_sftp_error("read folder", root_path, error))?;
+        let name = entry.filename().to_string_lossy().to_string();
 
-                let mut fs = sftp.fs();
-                let dir = fs
-                    .open_dir(Path::new(&path))
-                    .await
-                    .map_err(|error| delete_sftp_error("read folder", &path, error))?;
-                let read_dir = dir.read_dir();
-                pin_mut!(read_dir);
+        if name == "." || name == ".." {
+            continue;
+        }
 
-                while let Some(entry) = read_dir.next().await {
-                    if cancel_token.is_cancel_requested() {
-                        return Ok(None);
-                    }
-
-                    let entry =
-                        entry.map_err(|error| delete_sftp_error("read folder", &path, error))?;
-                    let name = entry.filename().to_string_lossy().to_string();
-
-                    if name == "." || name == ".." {
-                        continue;
-                    }
-
-                    directories_to_visit.push(join_remote_path(&path, &name));
-                }
-            }
+        let path = join_remote_path(root_path, &name);
+        let metadata = metadata_to_remote(entry.metadata());
+        let planned_entry = match metadata.kind {
+            RemoteFileKind::File => DeletePlannedEntry {
+                path,
+                kind: DeletePlannedEntryKind::File,
+            },
+            RemoteFileKind::Symlink => DeletePlannedEntry {
+                path,
+                kind: DeletePlannedEntryKind::Symlink,
+            },
+            RemoteFileKind::Directory => DeletePlannedEntry {
+                path,
+                kind: DeletePlannedEntryKind::Directory,
+            },
             RemoteFileKind::Other => {
                 return Err(remote_fs_error(format!(
                     "cannot delete {path}; unsupported entry type"
                 )));
             }
-        }
+        };
+        *snapshot = snapshot.clone().record_planned_entry(&planned_entry);
+        emit_snapshot(snapshot.clone());
     }
 
-    Ok(Some(plan))
-}
-
-fn record_delete_plan_entry<F>(
-    snapshot: &mut DeleteTaskSnapshot,
-    emit_snapshot: &mut F,
-    entry: DeletePlannedEntry,
-) where
-    F: FnMut(DeleteTaskSnapshot) + Send,
-{
-    *snapshot = snapshot.clone().record_planned_entry(&entry);
-    emit_snapshot(snapshot.clone());
+    Ok(Some(()))
 }
 
 async fn run_delete_plan_action(

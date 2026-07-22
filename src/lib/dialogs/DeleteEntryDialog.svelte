@@ -9,19 +9,27 @@
   export let taskSnapshot: DeleteTaskSnapshot | null = null;
   export let progressLabel = "";
   export let taskRunning = false;
-  export let canCancelTask = false;
+  export let taskReady = false;
+  export let canConfirmTask = false;
+  export let canStopTask = false;
   export let onCancel: () => void | Promise<void> = () => {};
   export let onConfirm: () => void | Promise<void> = () => {};
   export let onCancelTask: () => void | Promise<void> = () => {};
+  export let onConfirmTask: () => void | Promise<void> = () => {};
 
   let deleteButton: HTMLButtonElement | null = null;
+  let cancelButton: HTMLButtonElement | null = null;
   let closeButton: HTMLButtonElement | null = null;
 
   onMount(() => {
     void tick().then(() => deleteButton?.focus());
   });
 
-  $: if (taskSnapshot && !taskRunning) {
+  $: if (taskReady) {
+    void tick().then(() => cancelButton?.focus());
+  }
+
+  $: if (taskSnapshot && !taskRunning && !taskReady) {
     void tick().then(() => closeButton?.focus());
   }
 </script>
@@ -39,6 +47,10 @@
     {/if}
     {#if taskRunning}
       <p class="dialog-detail">Stop is best-effort. Entries already deleted will remain deleted.</p>
+    {:else if taskReady}
+      <p class="dialog-detail">
+        Only direct children were counted. Delete still recurses into nested folders.
+      </p>
     {/if}
     {#if error}
       <p class="dialog-error">{error}</p>
@@ -51,10 +63,29 @@
           bind:this={deleteButton}
           class="dialog-button"
           type="button"
-          disabled={busy || !canCancelTask}
+          disabled={busy || !canStopTask}
           onclick={onCancelTask}
         >
           {taskSnapshot.cancelRequested ? "Stop requested..." : "Request stop"}
+        </button>
+      {:else if taskSnapshot && taskReady}
+        <button
+          bind:this={cancelButton}
+          class="dialog-button"
+          type="button"
+          disabled={busy}
+          onclick={onCancelTask}
+        >
+          Cancel
+        </button>
+        <button
+          bind:this={deleteButton}
+          class="dialog-button danger"
+          type="button"
+          disabled={busy || !canConfirmTask}
+          onclick={onConfirmTask}
+        >
+          Delete folder
         </button>
       {:else if taskSnapshot}
         <button

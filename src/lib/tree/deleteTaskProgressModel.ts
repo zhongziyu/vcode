@@ -8,9 +8,21 @@ export function isDeleteTaskTerminal(snapshot: DeleteTaskSnapshot | null) {
 }
 
 export function canCancelDeleteTask(snapshot: DeleteTaskSnapshot | null) {
+  return canStopDeleteTask(snapshot) || canConfirmDeleteTask(snapshot);
+}
+
+export function canStopDeleteTask(snapshot: DeleteTaskSnapshot | null) {
   return Boolean(
     snapshot
-      && ["queued", "scanning", "readyToDelete", "deleting"].includes(snapshot.phase)
+      && ["queued", "scanning", "deleting"].includes(snapshot.phase)
+      && !snapshot.cancelRequested,
+  );
+}
+
+export function canConfirmDeleteTask(snapshot: DeleteTaskSnapshot | null) {
+  return Boolean(
+    snapshot
+      && snapshot.phase === "readyToDelete"
       && !snapshot.cancelRequested,
   );
 }
@@ -20,7 +32,6 @@ export function deleteTaskProgressLabel(snapshot: DeleteTaskSnapshot | null) {
     return "";
   }
 
-  const total = deleteTaskPlannedTotal(snapshot);
   const deleted = snapshot.progress.deletedFiles + snapshot.progress.deletedDirectories;
 
   switch (snapshot.phase) {
@@ -28,21 +39,27 @@ export function deleteTaskProgressLabel(snapshot: DeleteTaskSnapshot | null) {
       return "Starting delete task...";
     case "scanning":
       return snapshot.progress.scannedEntries > 0
-        ? `Scanning... ${snapshot.progress.scannedEntries} entries`
-        : "Scanning...";
+        ? `Scanning top level... ${formatDeleteTaskTopLevelCounts(snapshot)}`
+        : "Scanning top level...";
     case "readyToDelete":
-      return `Ready to delete ${total} entries`;
+      return `Ready. Top level: ${formatDeleteTaskTopLevelCounts(snapshot)}`;
     case "deleting":
-      return total > 0 ? `Deleting... ${deleted} / ${total}` : "Deleting...";
+      return deleted > 0 ? `Deleting... ${deleted} entries removed` : "Deleting...";
     case "canceling":
-      return total > 0 ? `Stop requested... ${deleted} / ${total}` : "Stop requested...";
+      return deleted > 0 ? `Stop requested... ${deleted} entries removed` : "Stop requested...";
     case "completed":
-      return `Deleted ${total} entries`;
+      return deleted > 0 ? `Deleted ${deleted} entries` : "Deleted";
     case "canceled":
-      return total > 0 ? `Stopped at ${deleted} / ${total}` : "Stopped";
+      return deleted > 0 ? `Stopped after deleting ${deleted} entries` : "Stopped";
     case "failed":
       return "Failed";
   }
+}
+
+export function formatDeleteTaskTopLevelCounts(snapshot: DeleteTaskSnapshot) {
+  const fileLikeCount = snapshot.progress.plannedFiles + snapshot.progress.plannedSymlinks;
+  const folderCount = snapshot.progress.plannedDirectories;
+  return `${fileLikeCount} files, ${folderCount} folders`;
 }
 
 export function deleteTaskPlannedTotal(snapshot: DeleteTaskSnapshot) {

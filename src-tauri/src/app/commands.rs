@@ -3,7 +3,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::app::errors::CommandError;
 use crate::app::state::AppState;
-use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskSnapshot};
+use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
 use crate::remote_fs::types::{
     FileWindowRequest, FileWindowResult, OpenFileResult, RemoteEntry, RemoteMetadata, SaveRequest,
     SaveResult,
@@ -295,23 +295,14 @@ pub async fn start_delete_entry(
         .create_delete_task(snapshot.clone(), cancel_token.clone())
         .await;
 
-    let (snapshot_tx, mut snapshot_rx) =
-        tokio::sync::mpsc::unbounded_channel::<DeleteTaskSnapshot>();
-    let update_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        while let Some(snapshot) = snapshot_rx.recv().await {
-            let state = update_app.state::<AppState>();
-            state.update_delete_task_snapshot(snapshot.clone()).await;
-            let _ = update_app.emit("delete_task_progress", snapshot);
-        }
-    });
+    let snapshot_tx = spawn_delete_task_snapshot_updater(app.clone());
 
     let task_sftp = sftp;
     let task_id_for_run = task_id.clone();
     let connection_id_for_run = connection_id.clone();
     let path_for_run = path.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        crate::remote_fs::openssh_backend::run_delete_task(
+        crate::remote_fs::openssh_backend::run_delete_task_scan(
             &task_sftp,
             task_id_for_run,
             connection_id_for_run,
@@ -331,6 +322,62 @@ pub async fn start_delete_entry(
     }
 
     Ok(DeleteTaskStarted { task_id, snapshot })
+}
+
+#[tauri::command]
+pub async fn confirm_delete_task(
+    task_id: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<DeleteTaskSnapshot, CommandError> {
+    let current = state
+        .delete_task_snapshot(&task_id)
+        .await
+        .ok_or_else(|| missing_delete_task(task_id.clone()))?;
+
+    if current.phase != DeleteTaskPhase::ReadyToDelete || current.cancel_requested {
+        return Err(CommandError::RemoteFs {
+            message: format!("Delete task {task_id} is not ready to delete"),
+        });
+    }
+
+    let sftp = state
+        .sftp(&current.connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(current.connection_id.clone()))?;
+    let (snapshot, cancel_token) = state
+        .begin_delete_task_execution(&task_id)
+        .await
+        .ok_or_else(|| CommandError::RemoteFs {
+            message: format!("Delete task {task_id} is not ready to delete"),
+        })?;
+    let _ = app.emit("delete_task_progress", snapshot.clone());
+
+    let snapshot_tx = spawn_delete_task_snapshot_updater(app);
+    let task_id_for_handle = task_id.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        crate::remote_fs::openssh_backend::run_delete_task_execution(
+            &sftp,
+            snapshot,
+            cancel_token,
+            |snapshot| {
+                let _ = snapshot_tx.send(snapshot);
+            },
+        )
+        .await;
+    });
+
+    if !state
+        .replace_delete_task_handle(&task_id_for_handle, handle)
+        .await
+    {
+        return Err(missing_delete_task(task_id_for_handle));
+    }
+
+    state
+        .delete_task_snapshot(&task_id)
+        .await
+        .ok_or_else(|| missing_delete_task(task_id))
 }
 
 #[tauri::command]
@@ -426,4 +473,20 @@ fn missing_delete_task(task_id: String) -> CommandError {
     CommandError::RemoteFs {
         message: format!("No delete task for id: {task_id}"),
     }
+}
+
+fn spawn_delete_task_snapshot_updater(
+    app: AppHandle,
+) -> tokio::sync::mpsc::UnboundedSender<DeleteTaskSnapshot> {
+    let (snapshot_tx, mut snapshot_rx) =
+        tokio::sync::mpsc::unbounded_channel::<DeleteTaskSnapshot>();
+    tauri::async_runtime::spawn(async move {
+        while let Some(snapshot) = snapshot_rx.recv().await {
+            let state = app.state::<AppState>();
+            state.update_delete_task_snapshot(snapshot.clone()).await;
+            let _ = app.emit("delete_task_progress", snapshot);
+        }
+    });
+
+    snapshot_tx
 }

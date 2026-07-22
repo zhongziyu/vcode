@@ -220,6 +220,10 @@ export async function startDeleteEntry(
   return invoke<DeleteTaskStarted>("start_delete_entry", { connectionId, path });
 }
 
+export async function confirmDeleteTask(taskId: string): Promise<DeleteTaskSnapshot> {
+  return invoke<DeleteTaskSnapshot>("confirm_delete_task", { taskId });
+}
+
 export async function getDeleteTask(taskId: string): Promise<DeleteTaskSnapshot> {
   return invoke<DeleteTaskSnapshot>("get_delete_task", { taskId });
 }

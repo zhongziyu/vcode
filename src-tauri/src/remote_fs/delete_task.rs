@@ -156,12 +156,17 @@ impl DeleteTaskSnapshot {
     #[allow(dead_code)]
     pub fn request_cancel(mut self) -> Self {
         self.cancel_requested = true;
-        if !matches!(
-            self.phase,
-            DeleteTaskPhase::Completed | DeleteTaskPhase::Canceled | DeleteTaskPhase::Failed
-        ) {
-            self.phase = DeleteTaskPhase::Canceling;
+        match self.phase {
+            DeleteTaskPhase::ReadyToDelete => {
+                self.phase = DeleteTaskPhase::Canceled;
+                self.progress.current_path = None;
+            }
+            DeleteTaskPhase::Completed | DeleteTaskPhase::Canceled | DeleteTaskPhase::Failed => {}
+            _ => {
+                self.phase = DeleteTaskPhase::Canceling;
+            }
         }
+
         self
     }
 
@@ -354,6 +359,20 @@ mod tests {
 
         assert_eq!(completed.phase, DeleteTaskPhase::Completed);
         assert!(completed.cancel_requested);
+    }
+
+    #[test]
+    fn canceling_ready_snapshot_finishes_without_deleting() {
+        let canceled = DeleteTaskSnapshot::new(
+            "task-1".to_string(),
+            "connection-1".to_string(),
+            "/work/output".to_string(),
+        )
+        .ready_to_delete()
+        .request_cancel();
+
+        assert_eq!(canceled.phase, DeleteTaskPhase::Canceled);
+        assert!(canceled.cancel_requested);
     }
 
     #[test]

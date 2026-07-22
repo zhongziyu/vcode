@@ -153,6 +153,30 @@ impl AppState {
         false
     }
 
+    pub async fn begin_delete_task_execution(
+        &self,
+        id: &str,
+    ) -> Option<(DeleteTaskSnapshot, DeleteTaskCancelToken)> {
+        let mut tasks = self.delete_tasks.write().await;
+        let task = tasks.get_mut(id)?;
+
+        if task.snapshot.phase != DeleteTaskPhase::ReadyToDelete || task.snapshot.cancel_requested {
+            return None;
+        }
+
+        task.snapshot = task.snapshot.clone().begin_deleting();
+        Some((task.snapshot.clone(), task.cancel_token.clone()))
+    }
+
+    pub async fn replace_delete_task_handle(&self, id: &str, handle: JoinHandle<()>) -> bool {
+        if let Some(task) = self.delete_tasks.write().await.get_mut(id) {
+            task.handle = Some(handle);
+            return true;
+        }
+
+        false
+    }
+
     pub async fn cancel_delete_task(&self, id: &str) -> Option<DeleteTaskSnapshot> {
         let mut tasks = self.delete_tasks.write().await;
         let task = tasks.get_mut(id)?;
@@ -227,6 +251,61 @@ mod tests {
         assert_eq!(
             state.delete_task_snapshot("task-1").await.unwrap().phase,
             DeleteTaskPhase::Canceling,
+        );
+    }
+
+    #[tokio::test]
+    async fn cancels_ready_delete_tasks_without_waiting_for_a_worker() {
+        let state = AppState::default();
+        let token = DeleteTaskCancelToken::new();
+        let snapshot = DeleteTaskSnapshot::new(
+            "task-1".to_string(),
+            "connection-1".to_string(),
+            "/work/output".to_string(),
+        )
+        .ready_to_delete();
+
+        state.create_delete_task(snapshot, token.clone()).await;
+
+        let canceled = state.cancel_delete_task("task-1").await.unwrap();
+
+        assert_eq!(canceled.phase, DeleteTaskPhase::Canceled);
+        assert!(token.is_cancel_requested());
+        assert_eq!(
+            state.delete_task_snapshot("task-1").await.unwrap().phase,
+            DeleteTaskPhase::Canceled,
+        );
+    }
+
+    #[tokio::test]
+    async fn starts_execution_only_from_ready_delete_tasks() {
+        let state = AppState::default();
+        let token = DeleteTaskCancelToken::new();
+        let queued = DeleteTaskSnapshot::new(
+            "task-1".to_string(),
+            "connection-1".to_string(),
+            "/work/output".to_string(),
+        );
+
+        state.create_delete_task(queued, token.clone()).await;
+        assert!(state.begin_delete_task_execution("task-1").await.is_none());
+
+        let ready = state
+            .delete_task_snapshot("task-1")
+            .await
+            .unwrap()
+            .ready_to_delete();
+        state.update_delete_task_snapshot(ready).await;
+
+        let (deleting, execution_token) =
+            state.begin_delete_task_execution("task-1").await.unwrap();
+
+        assert_eq!(deleting.phase, DeleteTaskPhase::Deleting);
+        assert!(!execution_token.is_cancel_requested());
+        assert!(!token.is_cancel_requested());
+        assert_eq!(
+            state.delete_task_snapshot("task-1").await.unwrap().phase,
+            DeleteTaskPhase::Deleting,
         );
     }
 

@@ -36,6 +36,7 @@ pub fn run() {
             app::commands::rename_entry,
             app::commands::delete_entry,
             app::commands::start_delete_entry,
+            app::commands::confirm_delete_task,
             app::commands::get_delete_task,
             app::commands::cancel_delete_task,
             app::commands::dismiss_delete_task,

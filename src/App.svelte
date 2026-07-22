@@ -25,6 +25,7 @@
     STREAM_POLL_MS,
     cancelConnectHost,
     cancelDeleteTask,
+    confirmDeleteTask,
     createDir,
     createFile,
     deleteEntry,
@@ -60,7 +61,8 @@
     type DeleteEntryPromptState,
   } from "./lib/tree/deleteEntryModel";
   import {
-    canCancelDeleteTask,
+    canConfirmDeleteTask,
+    canStopDeleteTask,
     deleteTaskProgressLabel,
     isDeleteTaskTerminal,
   } from "./lib/tree/deleteTaskProgressModel";
@@ -416,7 +418,9 @@
   let sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
   let resizingSidebar = false;
   let deleteTaskProgressText = "";
-  let deleteTaskCanCancel = false;
+  let deleteTaskCanConfirm = false;
+  let deleteTaskCanStop = false;
+  let deleteTaskReady = false;
   let deleteTaskRunning = false;
 
   $: activeSessionId = fileSessionRegistry.activeSessionId;
@@ -440,8 +444,14 @@
   $: canStopConnection = canStopConnecting(connectionWorkflow);
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
   $: deleteTaskProgressText = deleteTaskProgressLabel(deleteTaskSnapshot);
-  $: deleteTaskCanCancel = canCancelDeleteTask(deleteTaskSnapshot);
-  $: deleteTaskRunning = Boolean(deleteTaskSnapshot && !isDeleteTaskTerminal(deleteTaskSnapshot));
+  $: deleteTaskCanConfirm = canConfirmDeleteTask(deleteTaskSnapshot);
+  $: deleteTaskCanStop = canStopDeleteTask(deleteTaskSnapshot);
+  $: deleteTaskReady = Boolean(deleteTaskSnapshot?.phase === "readyToDelete");
+  $: deleteTaskRunning = Boolean(
+    deleteTaskSnapshot
+      && !deleteTaskReady
+      && !isDeleteTaskTerminal(deleteTaskSnapshot),
+  );
   $: editorToolbarState = createEditorToolbarState({
     session: fileSession,
     registry: fileSessionRegistry,
@@ -1042,6 +1052,11 @@
     }
 
     if (deleteTaskSnapshot && !isDeleteTaskTerminal(deleteTaskSnapshot)) {
+      if (deleteTaskSnapshot.phase === "readyToDelete") {
+        await cancelActiveDeleteTask();
+        return;
+      }
+
       status = "Cancel the delete task before closing";
       return;
     }
@@ -1081,7 +1096,7 @@
     }
 
     deleteEntryError = "";
-    status = `Deleting ${target.name}`;
+    status = shouldUseDeleteTask(target) ? `Scanning ${target.name}` : `Deleting ${target.name}`;
 
     try {
       if (shouldUseDeleteTask(target)) {
@@ -1112,16 +1127,56 @@
   }
 
   async function cancelActiveDeleteTask() {
-    if (!deleteTaskSnapshot || !deleteTaskCanCancel) {
+    if (!deleteTaskSnapshot || (!deleteTaskCanStop && !deleteTaskReady)) {
       return;
     }
+
+    const wasReady = deleteTaskSnapshot.phase === "readyToDelete";
 
     try {
       const snapshot = await cancelDeleteTask(deleteTaskSnapshot.taskId);
       await handleDeleteTaskProgress(snapshot);
+      if (wasReady) {
+        await dismissDeleteTaskSafely(snapshot.taskId);
+        deleteEntryTarget = null;
+        deleteEntryPrompt = null;
+        deleteEntryError = "";
+        deleteTaskSnapshot = null;
+        deleteTaskTerminalHandledTaskId = "";
+        stopDeleteTaskPoll();
+        status = `Canceled delete for ${basenameRemotePath(snapshot.rootPath)}`;
+      }
     } catch (error) {
       deleteEntryError = errorMessage(error);
       status = deleteEntryError;
+    }
+  }
+
+  async function confirmActiveDeleteTask() {
+    if (!deleteTaskSnapshot || !deleteTaskCanConfirm || busy) {
+      return;
+    }
+
+    const taskId = deleteTaskSnapshot.taskId;
+    const operation = startOperation(
+      "deletingEntry",
+      `deleting ${basenameRemotePath(deleteTaskSnapshot.rootPath)}`,
+    );
+    if (!operation) {
+      return;
+    }
+
+    deleteEntryError = "";
+    status = `Deleting ${basenameRemotePath(deleteTaskSnapshot.rootPath)}`;
+
+    try {
+      const snapshot = await confirmDeleteTask(taskId);
+      await handleDeleteTaskProgress(snapshot);
+    } catch (error) {
+      deleteEntryError = errorMessage(error);
+      status = deleteEntryError;
+    } finally {
+      finishOperation(operation);
     }
   }
 
@@ -1185,6 +1240,11 @@
     deleteTaskSnapshot = snapshot;
     deleteEntryError = snapshot.phase === "failed" ? (snapshot.error ?? "Delete failed") : "";
     status = deleteTaskProgressLabel(snapshot);
+
+    if (snapshot.phase === "readyToDelete") {
+      stopDeleteTaskPoll();
+      return;
+    }
 
     if (!isDeleteTaskTerminal(snapshot)) {
       scheduleDeleteTaskPoll(snapshot.taskId, deleteTaskPollDelay(snapshot));
@@ -3616,11 +3676,14 @@
       taskSnapshot={deleteTaskSnapshot}
       progressLabel={deleteTaskProgressText}
       taskRunning={deleteTaskRunning}
-      canCancelTask={deleteTaskCanCancel}
+      taskReady={deleteTaskReady}
+      canConfirmTask={deleteTaskCanConfirm}
+      canStopTask={deleteTaskCanStop}
       {busy}
       onCancel={closeDeleteEntryPrompt}
       onConfirm={submitDeleteEntry}
       onCancelTask={cancelActiveDeleteTask}
+      onConfirmTask={confirmActiveDeleteTask}
     />
   {/if}
 </main>
