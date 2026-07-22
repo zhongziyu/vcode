@@ -1,11 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import * as monaco from "monaco-editor/editor/editor.main.js";
-  import cssWorker from "monaco-editor/language/css/css.worker.js?worker";
-  import editorWorker from "monaco-editor/editor/editor.worker.js?worker";
-  import htmlWorker from "monaco-editor/language/html/html.worker.js?worker";
-  import jsonWorker from "monaco-editor/language/json/json.worker.js?worker";
-  import tsWorker from "monaco-editor/language/typescript/ts.worker.js?worker";
+  import * as monaco from "monaco-editor/editor/editor.api.js";
+  import "monaco-editor/features/register.all.js";
   import {
     activateEditorDocument,
     createEditorDocumentModelState,
@@ -16,6 +12,12 @@
     retainedEditorDocumentKeys,
     type EditorDocumentModelState,
   } from "./editorDocumentModel";
+  import {
+    monacoLanguageContributionsForLanguage,
+    monacoWorkerKindForLabel,
+    type MonacoLanguageContribution,
+    type MonacoWorkerKind,
+  } from "./monacoLoadPlan";
 
   export let value = "";
   export let path = "";
@@ -31,7 +33,15 @@
     model: monaco.editor.ITextModel;
     path: string;
     documentVersion: number;
+    languageId: string;
   };
+
+  type WorkerModule = {
+    default: new () => Worker;
+  };
+
+  type WorkerLoader = () => Promise<WorkerModule>;
+  type LanguageContributionLoader = () => Promise<unknown>;
 
   let container: HTMLDivElement;
   let editor: monaco.editor.IStandaloneCodeEditor | null = null;
@@ -41,6 +51,53 @@
   let documentModelState: EditorDocumentModelState<monaco.editor.ICodeEditorViewState> =
     createEditorDocumentModelState();
   const documents = new Map<string, MonacoDocument>();
+  const loadedLanguageContributions = new Set<string>(["plaintext"]);
+  const pendingLanguageContributions = new Map<string, Promise<boolean>>();
+
+  const editorWorkerLoader: WorkerLoader = () =>
+    import("monaco-editor/editor/editor.worker.js?worker");
+  const cssWorkerLoader: WorkerLoader = () =>
+    import("monaco-editor/language/css/css.worker.js?worker");
+  const htmlWorkerLoader: WorkerLoader = () =>
+    import("monaco-editor/language/html/html.worker.js?worker");
+  const jsonWorkerLoader: WorkerLoader = () =>
+    import("monaco-editor/language/json/json.worker.js?worker");
+  const tsWorkerLoader: WorkerLoader = () =>
+    import("monaco-editor/language/typescript/ts.worker.js?worker");
+
+  const workerLoaders: Record<MonacoWorkerKind, WorkerLoader> = {
+    css: cssWorkerLoader,
+    editor: editorWorkerLoader,
+    html: htmlWorkerLoader,
+    json: jsonWorkerLoader,
+    typescript: tsWorkerLoader,
+  };
+
+  const languageContributionLoaders: Record<
+    MonacoLanguageContribution,
+    LanguageContributionLoader
+  > = {
+    cssDefinition: () => import("monaco-editor/languages/definitions/css/register.js"),
+    cssFeature: () => import("monaco-editor/languages/features/css/register.js"),
+    htmlDefinition: () => import("monaco-editor/languages/definitions/html/register.js"),
+    htmlFeature: () => import("monaco-editor/languages/features/html/register.js"),
+    javascriptDefinition: () =>
+      import("monaco-editor/languages/definitions/javascript/register.js"),
+    jsonFeature: () => import("monaco-editor/languages/features/json/register.js"),
+    markdownDefinition: () =>
+      import("monaco-editor/languages/definitions/markdown/register.js"),
+    pythonDefinition: () =>
+      import("monaco-editor/languages/definitions/python/register.js"),
+    rustDefinition: () => import("monaco-editor/languages/definitions/rust/register.js"),
+    shellDefinition: () =>
+      import("monaco-editor/languages/definitions/shell/register.js"),
+    typescriptDefinition: () =>
+      import("monaco-editor/languages/definitions/typescript/register.js"),
+    typescriptFeature: () =>
+      import("monaco-editor/languages/features/typescript/register.js"),
+    yamlDefinition: () =>
+      import("monaco-editor/languages/definitions/yaml/register.js"),
+  };
 
   const monacoEnvironment = globalThis as typeof globalThis & {
     MonacoEnvironment?: monaco.Environment;
@@ -48,23 +105,9 @@
 
   monacoEnvironment.MonacoEnvironment = {
     getWorker(_workerId: string, label: string) {
-      switch (label) {
-        case "css":
-        case "scss":
-        case "less":
-          return new cssWorker();
-        case "html":
-        case "handlebars":
-        case "razor":
-          return new htmlWorker();
-        case "json":
-          return new jsonWorker();
-        case "javascript":
-        case "typescript":
-          return new tsWorker();
-        default:
-          return new editorWorker();
-      }
+      return workerLoaders[monacoWorkerKindForLabel(label)]().then(
+        (workerModule) => new workerModule.default(),
+      );
     },
   };
 
@@ -237,10 +280,7 @@
 
     if (result.pathChanged) {
       nextDocument.document.path = nextPath;
-      monaco.editor.setModelLanguage(
-        nextDocument.document.model,
-        languageIdFromPath(nextPath),
-      );
+      applyDocumentLanguage(nextDocument.document, nextPath);
     }
 
     const activeVersionViewState = result.versionChanged
@@ -264,9 +304,11 @@
     if (editor && editor.getModel() !== nextDocument.document.model) {
       activeModelKey = result.key;
       editor.setModel(nextDocument.document.model);
+      applyDocumentLanguage(nextDocument.document, nextPath);
       restoreViewState();
     } else {
       activeModelKey = result.key;
+      applyDocumentLanguage(nextDocument.document, nextPath);
     }
   }
 
@@ -314,11 +356,16 @@
     }
 
     const nextDocument: MonacoDocument = {
-      model: monaco.editor.createModel(nextValue, languageIdFromPath(nextPath)),
+      model: monaco.editor.createModel(
+        nextValue,
+        loadedLanguageIdForPath(nextPath),
+      ),
       path: nextPath,
       documentVersion: nextDocumentVersion,
+      languageId: loadedLanguageIdForPath(nextPath),
     };
     documents.set(key, nextDocument);
+    applyDocumentLanguage(nextDocument, nextPath);
 
     return {
       key,
@@ -367,6 +414,74 @@
     }
 
     documents.clear();
+  }
+
+  function loadedLanguageIdForPath(nextPath: string) {
+    const languageId = languageIdFromPath(nextPath);
+    return loadedLanguageContributions.has(languageId) ? languageId : "plaintext";
+  }
+
+  function applyDocumentLanguage(document: MonacoDocument, nextPath: string) {
+    const languageId = languageIdFromPath(nextPath);
+    if (document.languageId === languageId) {
+      return;
+    }
+
+    if (loadedLanguageContributions.has(languageId)) {
+      document.languageId = languageId;
+      monaco.editor.setModelLanguage(document.model, languageId);
+      return;
+    }
+
+    if (document.languageId !== "plaintext") {
+      document.languageId = "plaintext";
+      monaco.editor.setModelLanguage(document.model, "plaintext");
+    }
+
+    void loadLanguageContribution(languageId).then((loaded) => {
+      if (!loaded) {
+        return;
+      }
+
+      if (document.path !== nextPath || languageIdFromPath(document.path) !== languageId) {
+        return;
+      }
+
+      document.languageId = languageId;
+      monaco.editor.setModelLanguage(document.model, languageId);
+    });
+  }
+
+  function loadLanguageContribution(languageId: string) {
+    if (loadedLanguageContributions.has(languageId)) {
+      return Promise.resolve(true);
+    }
+
+    const pending = pendingLanguageContributions.get(languageId);
+    if (pending) {
+      return pending;
+    }
+
+    const contributions = monacoLanguageContributionsForLanguage(languageId);
+    if (contributions.length === 0) {
+      loadedLanguageContributions.add(languageId);
+      return Promise.resolve(true);
+    }
+
+    const loading = Promise.all(
+      contributions.map((contribution) => languageContributionLoaders[contribution]()),
+    ).then(() => {
+      loadedLanguageContributions.add(languageId);
+      pendingLanguageContributions.delete(languageId);
+      return true;
+    })
+      .catch((error) => {
+        pendingLanguageContributions.delete(languageId);
+        console.warn(`Failed to load Monaco language contribution for ${languageId}`, error);
+        return false;
+      });
+    pendingLanguageContributions.set(languageId, loading);
+    return loading;
   }
 </script>
 

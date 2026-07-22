@@ -219,6 +219,8 @@ getEditorLiveText(editorLiveTextState, activeSessionId, fileSession.editorText)
 
 `src/lib/editor/editorDocumentModel.ts` owns the pure document-key, language-id, and retention rules for Monaco-backed editor documents. `Editor.svelte` keeps a Monaco model per editor session id, preserves cursor/selection/scroll view state per document, and disposes closed-session models after App passes the retained editor session ids. The component stays mounted while the large-file viewer is visible, but receives an empty active document in viewer mode so large-view files do not accidentally become Monaco editor models.
 
+`src/lib/editor/monacoLoadPlan.ts` owns the pure load-plan rules for Monaco language contributions and worker labels. Editor startup registers core editor actions, but language contributions are loaded on demand when a file with that language is opened. A new Monaco model is created immediately with `plaintext` if the target language contribution is not ready yet, so file contents can render before syntax highlighting. Once the contribution finishes loading, `Editor.svelte` switches that still-current model to the target language. JavaScript and TypeScript language features share the TypeScript contribution, and the TypeScript worker is created only when Monaco requests the `javascript` or `typescript` worker label.
+
 ## Dirty Tracking
 
 Monaco calls `onChange` when the document changes. App routes that to:

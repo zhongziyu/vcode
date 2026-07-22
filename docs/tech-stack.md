@@ -104,6 +104,13 @@ The tradeoff is a larger frontend bundle and more worker setup. This is
 acceptable as long as remote startup stays lightweight and normal SSH/SFTP file
 editing remains reliable.
 
+Monaco language contributions are loaded on demand. The editor can first show a
+new document as plaintext, then upgrade syntax highlighting after the matching
+language module arrives. Worker scripts are also created lazily from
+`MonacoEnvironment.getWorker`; the TypeScript worker is reserved for JavaScript
+and TypeScript labels so Python, YAML, shell, Markdown, Rust, text, and log files
+do not trigger it.
+
 Large file viewing should still stay outside Monaco. The large-file viewer uses
 windowed reads and stream buffers so logs do not have to be loaded into the main
 editor model.
