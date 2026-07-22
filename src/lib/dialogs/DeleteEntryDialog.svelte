@@ -26,8 +26,8 @@
       <h2 id="delete-dialog-title">{prompt.title}</h2>
       <p>{prompt.question}</p>
       <p class="dialog-detail"><span>{prompt.detail}</span></p>
-      {#if prompt.entry.metadata.kind === "directory"}
-        <p class="dialog-detail">Only empty folders can be deleted.</p>
+      {#if prompt.note}
+        <p class="dialog-detail">{prompt.note}</p>
       {/if}
       {#if error}
         <p class="dialog-error">{error}</p>

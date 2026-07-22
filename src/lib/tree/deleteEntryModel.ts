@@ -5,6 +5,7 @@ export type DeleteEntryPromptState = {
   title: string;
   question: string;
   detail: string;
+  note: string;
   actionLabel: string;
   confirmLabel: string;
 };
@@ -29,8 +30,9 @@ export function createDeleteEntryIntent(entry: RemoteEntry): DeleteEntryIntent {
     prompt: {
       entry,
       title: `Delete ${entryLabel}`,
-      question: `Delete ${entryLabel} ${entry.name}?`,
+      question: deleteEntryQuestion(entry, entryLabel),
       detail: entry.path,
+      note: deleteEntryNote(entry),
       actionLabel: `deleting ${entryLabel}`,
       confirmLabel: "Delete",
     },
@@ -56,5 +58,25 @@ function deleteEntryLabel(entry: RemoteEntry) {
       return "symlink";
     case "other":
       return "entry";
+  }
+}
+
+function deleteEntryQuestion(entry: RemoteEntry, entryLabel: string) {
+  if (entry.metadata.kind === "directory") {
+    return `Delete folder ${entry.name} and all contents?`;
+  }
+
+  return `Delete ${entryLabel} ${entry.name}?`;
+}
+
+function deleteEntryNote(entry: RemoteEntry) {
+  switch (entry.metadata.kind) {
+    case "directory":
+      return "This recursively deletes files and folders under this path. Symlinks are deleted as links.";
+    case "symlink":
+      return "Only the symlink is deleted. Its target is left untouched.";
+    case "file":
+    case "other":
+      return "";
   }
 }

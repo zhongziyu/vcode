@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use bytes::BytesMut;
 use futures_util::{pin_mut, stream, StreamExt};
+use openssh_sftp_client::error::SftpErrorKind;
 use openssh_sftp_client::metadata::{MetaData, Permissions};
 use openssh_sftp_client::Sftp;
 use tokio::io::AsyncSeekExt;
@@ -141,14 +142,20 @@ pub async fn delete_entry(sftp: &Arc<Sftp>, path: &str) -> Result<RemoteEntry, C
     let (parent, name) = split_remote_child_path(path)?;
     let target_path = join_remote_path(&parent, &name);
     let mut fs = sftp.fs();
-    let metadata = metadata_to_remote(fs.symlink_metadata(Path::new(&target_path)).await?);
+    let metadata = metadata_to_remote(
+        fs.symlink_metadata(Path::new(&target_path))
+            .await
+            .map_err(|error| delete_sftp_error("inspect entry", &target_path, error))?,
+    );
 
     match metadata.kind {
         RemoteFileKind::File | RemoteFileKind::Symlink => {
-            fs.remove_file(Path::new(&target_path)).await?;
+            fs.remove_file(Path::new(&target_path))
+                .await
+                .map_err(|error| delete_sftp_error("delete file", &target_path, error))?;
         }
         RemoteFileKind::Directory => {
-            fs.remove_dir(Path::new(&target_path)).await?;
+            delete_directory_recursive(sftp, &target_path).await?;
         }
         RemoteFileKind::Other => {
             return Err(remote_fs_error(format!(
@@ -162,6 +169,90 @@ pub async fn delete_entry(sftp: &Arc<Sftp>, path: &str) -> Result<RemoteEntry, C
         name,
         metadata,
     })
+}
+
+async fn delete_directory_recursive(sftp: &Arc<Sftp>, root_path: &str) -> Result<(), CommandError> {
+    let mut directories_to_visit = vec![root_path.to_string()];
+    let mut directories_to_remove = Vec::new();
+    let mut files_to_remove = Vec::new();
+
+    while let Some(directory_path) = directories_to_visit.pop() {
+        let mut fs = sftp.fs();
+        let metadata = metadata_to_remote(
+            fs.symlink_metadata(Path::new(&directory_path))
+                .await
+                .map_err(|error| delete_sftp_error("inspect entry", &directory_path, error))?,
+        );
+
+        match metadata.kind {
+            RemoteFileKind::File | RemoteFileKind::Symlink => {
+                files_to_remove.push(directory_path);
+                continue;
+            }
+            RemoteFileKind::Directory => {}
+            RemoteFileKind::Other => {
+                return Err(remote_fs_error(format!(
+                    "cannot delete {directory_path}; unsupported entry type"
+                )));
+            }
+        }
+
+        let dir = fs
+            .open_dir(Path::new(&directory_path))
+            .await
+            .map_err(|error| delete_sftp_error("read folder", &directory_path, error))?;
+        let read_dir = dir.read_dir();
+        pin_mut!(read_dir);
+        directories_to_remove.push(directory_path.clone());
+
+        while let Some(entry) = read_dir.next().await {
+            let entry =
+                entry.map_err(|error| delete_sftp_error("read folder", &directory_path, error))?;
+            let name = entry.filename().to_string_lossy().to_string();
+
+            if name == "." || name == ".." {
+                continue;
+            }
+
+            let child_path = join_remote_path(&directory_path, &name);
+            let mut fs = sftp.fs();
+            let metadata = metadata_to_remote(
+                fs.symlink_metadata(Path::new(&child_path))
+                    .await
+                    .map_err(|error| delete_sftp_error("inspect entry", &child_path, error))?,
+            );
+
+            match metadata.kind {
+                RemoteFileKind::File | RemoteFileKind::Symlink => {
+                    files_to_remove.push(child_path);
+                }
+                RemoteFileKind::Directory => {
+                    directories_to_visit.push(child_path);
+                }
+                RemoteFileKind::Other => {
+                    return Err(remote_fs_error(format!(
+                        "cannot delete {child_path}; unsupported entry type"
+                    )));
+                }
+            }
+        }
+    }
+
+    for file_path in files_to_remove {
+        let mut fs = sftp.fs();
+        fs.remove_file(Path::new(&file_path))
+            .await
+            .map_err(|error| delete_sftp_error("delete file", &file_path, error))?;
+    }
+
+    for directory_path in directories_to_remove.iter().rev() {
+        let mut fs = sftp.fs();
+        fs.remove_dir(Path::new(directory_path))
+            .await
+            .map_err(|error| delete_sftp_error("delete folder", directory_path, error))?;
+    }
+
+    Ok(())
 }
 
 pub async fn open_file(sftp: &Arc<Sftp>, path: &str) -> Result<OpenFileResult, CommandError> {
@@ -586,13 +677,46 @@ fn remote_fs_error(message: String) -> CommandError {
     CommandError::RemoteFs { message }
 }
 
+fn delete_sftp_error(action: &str, path: &str, error: openssh_sftp_client::Error) -> CommandError {
+    remote_fs_error(format!(
+        "Delete failed for {path}: {action}: {}",
+        concise_sftp_error(&error)
+    ))
+}
+
+fn concise_sftp_error(error: &openssh_sftp_client::Error) -> String {
+    match error {
+        openssh_sftp_client::Error::SftpError(kind, message) => {
+            let (server_message, _) = message.get();
+            let reason = match kind {
+                SftpErrorKind::NoSuchFile => "not found",
+                SftpErrorKind::PermDenied => "permission denied",
+                SftpErrorKind::Failure => "remote host returned Failure",
+                SftpErrorKind::BadMessage => "bad SFTP message",
+                SftpErrorKind::OpUnsupported => "operation unsupported by remote host",
+                SftpErrorKind::Unknown => "unknown SFTP error",
+                _ => "SFTP error",
+            };
+
+            let server_message = server_message.trim();
+            if server_message.is_empty() || server_message.eq_ignore_ascii_case("failure") {
+                reason.to_string()
+            } else {
+                format!("{reason}: {server_message}")
+            }
+        }
+        _ => error.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        detect_line_ending, file_window_start_offset, looks_binary, metadata_changed,
-        normalize_to_lf, split_remote_child_path, validate_child_name,
+        concise_sftp_error, detect_line_ending, file_window_start_offset, looks_binary,
+        metadata_changed, normalize_to_lf, split_remote_child_path, validate_child_name,
     };
     use crate::remote_fs::types::{FileWindowAnchor, LineEnding, RemoteFileKind, RemoteMetadata};
+    use openssh_sftp_client::error::{SftpErrMsg, SftpErrorKind};
 
     fn test_metadata(size: u64, mtime_ms: Option<i64>) -> RemoteMetadata {
         RemoteMetadata {
@@ -706,5 +830,15 @@ mod tests {
         assert!(split_remote_child_path("/").is_err());
         assert!(split_remote_child_path("/tmp/../work").is_err());
         assert!(split_remote_child_path("/tmp/./work").is_err());
+    }
+
+    #[test]
+    fn shortens_noisy_sftp_failure_errors() {
+        let error = openssh_sftp_client::Error::SftpError(
+            SftpErrorKind::Failure,
+            serde_json::from_str::<SftpErrMsg>(r#"["Failure", ""]"#).unwrap(),
+        );
+
+        assert_eq!(concise_sftp_error(&error), "remote host returned Failure");
     }
 }

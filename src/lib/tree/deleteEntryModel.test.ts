@@ -33,6 +33,7 @@ describe("deleteEntryModel", () => {
       title: "Delete file",
       question: "Delete file app.py?",
       detail: "/work/app.py",
+      note: "",
       actionLabel: "deleting file",
       confirmLabel: "Delete",
     });
@@ -46,10 +47,21 @@ describe("deleteEntryModel", () => {
       throw new Error("expected delete to be allowed");
     }
     expect(intent.prompt.title).toBe("Delete folder");
-    expect(intent.prompt.question).toBe("Delete folder src?");
+    expect(intent.prompt.question).toBe("Delete folder src and all contents?");
+    expect(intent.prompt.note).toBe(
+      "This recursively deletes files and folders under this path. Symlinks are deleted as links.",
+    );
   });
 
   it("allows symlink deletion but blocks root, current path, and unsupported entries", () => {
+    const symlinkIntent = createDeleteEntryIntent(entry("/work/link", "symlink"));
+    expect(symlinkIntent.kind).toBe("allowed");
+    if (symlinkIntent.kind !== "allowed") {
+      throw new Error("expected symlink delete to be allowed");
+    }
+    expect(symlinkIntent.prompt.note).toBe(
+      "Only the symlink is deleted. Its target is left untouched.",
+    );
     expect(canDeleteEntry(entry("/work/link", "symlink"))).toBe(true);
     expect(createDeleteEntryIntent(entry("/", "directory"))).toEqual({
       kind: "blocked",
