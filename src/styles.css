@@ -883,6 +883,16 @@ textarea {
   font-size: 12px;
 }
 
+.dialog-progress {
+  margin-top: 10px;
+  padding: 7px 8px;
+  border: 1px solid #3c3c3c;
+  border-radius: 6px;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  font-size: 12px;
+}
+
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
@@ -899,8 +909,13 @@ textarea {
   color: #cccccc;
 }
 
-.dialog-button:hover {
+.dialog-button:hover:not(:disabled) {
   background: #3f3f46;
+}
+
+.dialog-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .dialog-button.primary {
@@ -909,7 +924,7 @@ textarea {
   color: #ffffff;
 }
 
-.dialog-button.primary:hover {
+.dialog-button.primary:hover:not(:disabled) {
   background: #2ea043;
 }
 
@@ -919,6 +934,6 @@ textarea {
   color: #ffffff;
 }
 
-.dialog-button.danger:hover {
+.dialog-button.danger:hover:not(:disabled) {
   background: #f85149;
 }

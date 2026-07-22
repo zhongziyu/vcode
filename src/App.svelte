@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
     Power,
@@ -23,11 +24,13 @@
   import {
     STREAM_POLL_MS,
     cancelConnectHost,
+    cancelDeleteTask,
     createDir,
     createFile,
-    deleteEntry,
+    dismissDeleteTask,
     disconnectHost,
     getAppInfo,
+    getDeleteTask,
     listDir,
     listSshHosts,
     openFile,
@@ -36,9 +39,11 @@
     runConnectHost,
     saveFile,
     statPath,
+    startDeleteEntry,
     startConnectHost,
     type AppInfo,
     type ConnectAttemptFinished,
+    type DeleteTaskSnapshot,
     type FileWindowEncoding,
     type FileWindowResult,
     type OpenFileResult,
@@ -52,6 +57,11 @@
     createDeleteEntryIntent,
     type DeleteEntryPromptState,
   } from "./lib/tree/deleteEntryModel";
+  import {
+    canCancelDeleteTask,
+    deleteTaskProgressLabel,
+    isDeleteTaskTerminal,
+  } from "./lib/tree/deleteTaskProgressModel";
   import {
     adjacentLargeFilePageRanges,
     largeFilePageIndexFromResult,
@@ -387,6 +397,8 @@
   let deleteEntryTarget: RemoteEntry | null = null;
   let deleteEntryPrompt: DeleteEntryPromptState | null = null;
   let deleteEntryError = "";
+  let deleteTaskSnapshot: DeleteTaskSnapshot | null = null;
+  let deleteTaskTerminalHandledTaskId = "";
   let editorComponent: { getText: () => string } | null = null;
   let editorDocumentVersion = fileSession.editorDocumentVersion;
   let editorSessionIds: FileSessionId[] = [];
@@ -397,6 +409,9 @@
   let workspaceElement: HTMLElement | null = null;
   let sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
   let resizingSidebar = false;
+  let deleteTaskProgressText = "";
+  let deleteTaskCanCancel = false;
+  let deleteTaskRunning = false;
 
   $: activeSessionId = fileSessionRegistry.activeSessionId;
   $: editorText = getEditorLiveText(
@@ -418,6 +433,9 @@
   $: activeEditorDocumentVersion = activeMode === "editor" ? editorDocumentVersion : 0;
   $: canStopConnection = canStopConnecting(connectionWorkflow);
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
+  $: deleteTaskProgressText = deleteTaskProgressLabel(deleteTaskSnapshot);
+  $: deleteTaskCanCancel = canCancelDeleteTask(deleteTaskSnapshot);
+  $: deleteTaskRunning = Boolean(deleteTaskSnapshot && !isDeleteTaskTerminal(deleteTaskSnapshot));
   $: editorToolbarState = createEditorToolbarState({
     session: fileSession,
     registry: fileSessionRegistry,
@@ -469,10 +487,25 @@
     };
     let alive = true;
     let unlistenClose: (() => void) | undefined;
+    let unlistenDeleteTaskProgress: (() => void) | undefined;
 
     window.addEventListener("keydown", handleKeydown);
     if ("__TAURI_INTERNALS__" in window) {
       const appWindow = getCurrentWindow();
+      void listen<DeleteTaskSnapshot>("delete_task_progress", (event) => {
+        void handleDeleteTaskProgress(event.payload);
+      })
+        .then((unlisten) => {
+          if (!alive) {
+            unlisten();
+            return;
+          }
+
+          unlistenDeleteTaskProgress = unlisten;
+        })
+        .catch((error) => {
+          status = errorMessage(error);
+        });
       void appWindow
         .onCloseRequested(async (event) => {
           syncActiveEditorLiveText();
@@ -507,6 +540,7 @@
       alive = false;
       window.removeEventListener("keydown", handleKeydown);
       unlistenClose?.();
+      unlistenDeleteTaskProgress?.();
     };
   });
 
@@ -990,16 +1024,28 @@
     deleteEntryTarget = entry;
     deleteEntryPrompt = intent.prompt;
     deleteEntryError = "";
+    deleteTaskSnapshot = null;
+    deleteTaskTerminalHandledTaskId = "";
   }
 
-  function closeDeleteEntryPrompt() {
-    if (busy) {
+  async function closeDeleteEntryPrompt() {
+    if (busy && !deleteTaskSnapshot) {
       return;
     }
+
+    if (deleteTaskSnapshot && !isDeleteTaskTerminal(deleteTaskSnapshot)) {
+      status = "Cancel the delete task before closing";
+      return;
+    }
+
+    const taskId = deleteTaskSnapshot?.taskId ?? "";
+    await dismissDeleteTaskSafely(taskId);
 
     deleteEntryTarget = null;
     deleteEntryPrompt = null;
     deleteEntryError = "";
+    deleteTaskSnapshot = null;
+    deleteTaskTerminalHandledTaskId = "";
   }
 
   async function submitDeleteEntry() {
@@ -1029,17 +1075,99 @@
     status = `Deleting ${target.name}`;
 
     try {
-      const deleted = await deleteEntry(connectionId, target.path);
-      await refreshDirectoryAfterChange(parentRemotePath(deleted.path));
-      applyDeletedActivePath(deleted.path);
-      deleteEntryTarget = null;
-      deleteEntryPrompt = null;
-      status = `Deleted ${deleted.name}`;
+      const started = await startDeleteEntry(connectionId, target.path);
+      deleteTaskSnapshot = started.snapshot;
+      deleteTaskTerminalHandledTaskId = "";
+      status = deleteTaskProgressLabel(started.snapshot);
+      await handleDeleteTaskProgress(started.snapshot);
+      await syncDeleteTaskSnapshot(started.taskId);
     } catch (error) {
       deleteEntryError = errorMessage(error);
       status = deleteEntryError;
     } finally {
       finishOperation(operation);
+    }
+  }
+
+  async function cancelActiveDeleteTask() {
+    if (!deleteTaskSnapshot || !deleteTaskCanCancel) {
+      return;
+    }
+
+    try {
+      const snapshot = await cancelDeleteTask(deleteTaskSnapshot.taskId);
+      await handleDeleteTaskProgress(snapshot);
+    } catch (error) {
+      deleteEntryError = errorMessage(error);
+      status = deleteEntryError;
+    }
+  }
+
+  async function syncDeleteTaskSnapshot(taskId: string) {
+    try {
+      const snapshot = await getDeleteTask(taskId);
+      await handleDeleteTaskProgress(snapshot);
+    } catch (error) {
+      if (deleteTaskSnapshot?.taskId === taskId) {
+        const message = errorMessage(error);
+        deleteEntryError = message;
+        status = message;
+      }
+    }
+  }
+
+  async function handleDeleteTaskProgress(snapshot: DeleteTaskSnapshot) {
+    if (!deleteTaskSnapshot || snapshot.taskId !== deleteTaskSnapshot.taskId) {
+      return;
+    }
+
+    deleteTaskSnapshot = snapshot;
+    deleteEntryError = snapshot.phase === "failed" ? (snapshot.error ?? "Delete failed") : "";
+    status = deleteTaskProgressLabel(snapshot);
+
+    if (!isDeleteTaskTerminal(snapshot) || deleteTaskTerminalHandledTaskId === snapshot.taskId) {
+      return;
+    }
+
+    deleteTaskTerminalHandledTaskId = snapshot.taskId;
+
+    try {
+      await refreshDirectoryAfterChange(parentRemotePath(snapshot.rootPath));
+    } catch (error) {
+      status = errorMessage(error);
+    }
+
+    if (snapshot.phase === "completed") {
+      await dismissDeleteTaskSafely(snapshot.taskId);
+      applyDeletedActivePath(snapshot.rootPath);
+      deleteEntryTarget = null;
+      deleteEntryPrompt = null;
+      deleteEntryError = "";
+      deleteTaskSnapshot = null;
+      deleteTaskTerminalHandledTaskId = "";
+      status = `Deleted ${basenameRemotePath(snapshot.rootPath)}`;
+      return;
+    }
+
+    if (snapshot.phase === "canceled") {
+      status = `Canceled delete for ${basenameRemotePath(snapshot.rootPath)}`;
+      return;
+    }
+
+    if (snapshot.phase === "failed") {
+      status = deleteEntryError || "Delete failed";
+    }
+  }
+
+  async function dismissDeleteTaskSafely(taskId: string) {
+    if (!taskId) {
+      return;
+    }
+
+    try {
+      await dismissDeleteTask(taskId);
+    } catch {
+      // Terminal delete tasks are best-effort to dismiss.
     }
   }
 
@@ -3112,6 +3240,20 @@
     return normalized.slice(0, slashIndex);
   }
 
+  function basenameRemotePath(path: string) {
+    const normalized = path.replace(/\/+$/, "");
+    if (!normalized || normalized === "/") {
+      return "/";
+    }
+
+    const slashIndex = normalized.lastIndexOf("/");
+    if (slashIndex < 0) {
+      return normalized;
+    }
+
+    return normalized.slice(slashIndex + 1) || normalized;
+  }
+
   function isRemotePathInside(path: string, possibleParent: string) {
     const parent = possibleParent.endsWith("/") ? possibleParent : `${possibleParent}/`;
     return path.startsWith(parent);
@@ -3396,9 +3538,14 @@
     <DeleteEntryDialog
       prompt={deleteEntryPrompt}
       error={deleteEntryError}
+      taskSnapshot={deleteTaskSnapshot}
+      progressLabel={deleteTaskProgressText}
+      taskRunning={deleteTaskRunning}
+      canCancelTask={deleteTaskCanCancel}
       {busy}
       onCancel={closeDeleteEntryPrompt}
       onConfirm={submitDeleteEntry}
+      onCancelTask={cancelActiveDeleteTask}
     />
   {/if}
 </main>

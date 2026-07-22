@@ -1,45 +1,83 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import type { DeleteTaskSnapshot } from "../api/api";
   import type { DeleteEntryPromptState } from "../tree/deleteEntryModel";
 
   export let prompt: DeleteEntryPromptState;
   export let error = "";
   export let busy = false;
-  export let onCancel: () => void = () => {};
+  export let taskSnapshot: DeleteTaskSnapshot | null = null;
+  export let progressLabel = "";
+  export let taskRunning = false;
+  export let canCancelTask = false;
+  export let onCancel: () => void | Promise<void> = () => {};
   export let onConfirm: () => void | Promise<void> = () => {};
+  export let onCancelTask: () => void | Promise<void> = () => {};
 
   let deleteButton: HTMLButtonElement | null = null;
+  let closeButton: HTMLButtonElement | null = null;
 
   onMount(() => {
     void tick().then(() => deleteButton?.focus());
   });
 
-  function submit(event: SubmitEvent) {
-    event.preventDefault();
-    void onConfirm();
+  $: if (taskSnapshot && !taskRunning) {
+    void tick().then(() => closeButton?.focus());
   }
 </script>
 
 <section class="modal-backdrop" aria-label="Delete entry dialog">
   <div class="dirty-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-dialog-title">
-    <form onsubmit={submit}>
-      <h2 id="delete-dialog-title">{prompt.title}</h2>
-      <p>{prompt.question}</p>
-      <p class="dialog-detail"><span>{prompt.detail}</span></p>
-      {#if prompt.note}
-        <p class="dialog-detail">{prompt.note}</p>
-      {/if}
-      {#if error}
-        <p class="dialog-error">{error}</p>
-      {/if}
-      <div class="dialog-actions">
+    <h2 id="delete-dialog-title">{prompt.title}</h2>
+    <p>{prompt.question}</p>
+    <p class="dialog-detail"><span>{prompt.detail}</span></p>
+    {#if prompt.note}
+      <p class="dialog-detail">{prompt.note}</p>
+    {/if}
+    {#if progressLabel}
+      <p class="dialog-progress">{progressLabel}</p>
+    {/if}
+    {#if error}
+      <p class="dialog-error">{error}</p>
+    {:else if taskSnapshot?.error}
+      <p class="dialog-error">{taskSnapshot.error}</p>
+    {/if}
+    <div class="dialog-actions">
+      {#if taskSnapshot}
+        <button
+          bind:this={closeButton}
+          class="dialog-button"
+          type="button"
+          disabled={busy || taskRunning}
+          onclick={onCancel}
+        >
+          Close
+        </button>
+        {#if taskRunning}
+          <button
+            bind:this={deleteButton}
+            class="dialog-button danger"
+            type="button"
+            disabled={busy || !canCancelTask}
+            onclick={onCancelTask}
+          >
+            {taskSnapshot.cancelRequested ? "Canceling..." : "Cancel delete"}
+          </button>
+        {/if}
+      {:else}
         <button class="dialog-button" type="button" disabled={busy} onclick={onCancel}>
           Cancel
         </button>
-        <button bind:this={deleteButton} class="dialog-button danger" type="submit" disabled={busy}>
+        <button
+          bind:this={deleteButton}
+          class="dialog-button danger"
+          type="button"
+          disabled={busy}
+          onclick={onConfirm}
+        >
           {prompt.confirmLabel}
         </button>
-      </div>
-    </form>
+      {/if}
+    </div>
   </div>
 </section>
