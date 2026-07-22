@@ -43,6 +43,10 @@ export function canDeleteEntry(entry: RemoteEntry) {
   return createDeleteEntryIntent(entry).kind === "allowed";
 }
 
+export function shouldUseDeleteTask(entry: RemoteEntry) {
+  return entry.metadata.kind === "directory";
+}
+
 function canDeleteEntryPath(path: string) {
   const normalized = path.trim().replace(/\/+$/, "");
   return Boolean(normalized && normalized !== "." && normalized !== "/");

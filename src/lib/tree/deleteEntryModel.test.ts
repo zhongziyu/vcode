@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { RemoteEntry, RemoteFileKind, RemoteMetadata } from "../api/api";
-import { canDeleteEntry, createDeleteEntryIntent } from "./deleteEntryModel";
+import {
+  canDeleteEntry,
+  createDeleteEntryIntent,
+  shouldUseDeleteTask,
+} from "./deleteEntryModel";
 
 function metadata(kind: RemoteFileKind): RemoteMetadata {
   return {
@@ -75,5 +79,11 @@ describe("deleteEntryModel", () => {
       kind: "blocked",
       reason: "Cannot delete unsupported entry type",
     });
+  });
+
+  it("uses delete tasks only for directories", () => {
+    expect(shouldUseDeleteTask(entry("/work/src", "directory"))).toBe(true);
+    expect(shouldUseDeleteTask(entry("/work/app.py", "file"))).toBe(false);
+    expect(shouldUseDeleteTask(entry("/work/link", "symlink"))).toBe(false);
   });
 });

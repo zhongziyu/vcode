@@ -27,6 +27,7 @@
     cancelDeleteTask,
     createDir,
     createFile,
+    deleteEntry,
     dismissDeleteTask,
     disconnectHost,
     getAppInfo,
@@ -55,6 +56,7 @@
   import type { CreateEntryKind, DirectoryChange } from "./lib/tree/fileTreeTypes";
   import {
     createDeleteEntryIntent,
+    shouldUseDeleteTask,
     type DeleteEntryPromptState,
   } from "./lib/tree/deleteEntryModel";
   import {
@@ -1075,12 +1077,24 @@
     status = `Deleting ${target.name}`;
 
     try {
-      const started = await startDeleteEntry(connectionId, target.path);
-      deleteTaskSnapshot = started.snapshot;
-      deleteTaskTerminalHandledTaskId = "";
-      status = deleteTaskProgressLabel(started.snapshot);
-      await handleDeleteTaskProgress(started.snapshot);
-      await syncDeleteTaskSnapshot(started.taskId);
+      if (shouldUseDeleteTask(target)) {
+        const started = await startDeleteEntry(connectionId, target.path);
+        deleteTaskSnapshot = started.snapshot;
+        deleteTaskTerminalHandledTaskId = "";
+        status = deleteTaskProgressLabel(started.snapshot);
+        await handleDeleteTaskProgress(started.snapshot);
+        await syncDeleteTaskSnapshot(started.taskId);
+      } else {
+        const deleted = await deleteEntry(connectionId, target.path);
+        await refreshDirectoryAfterChange(parentRemotePath(deleted.path));
+        applyDeletedActivePath(deleted.path);
+        deleteEntryTarget = null;
+        deleteEntryPrompt = null;
+        deleteEntryError = "";
+        deleteTaskSnapshot = null;
+        deleteTaskTerminalHandledTaskId = "";
+        status = `Deleted ${deleted.name}`;
+      }
     } catch (error) {
       deleteEntryError = errorMessage(error);
       status = deleteEntryError;
