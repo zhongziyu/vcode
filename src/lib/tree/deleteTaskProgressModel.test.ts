@@ -30,13 +30,26 @@ function snapshot(phase: DeleteTaskPhase, overrides: Partial<DeleteTaskSnapshot>
 describe("deleteTaskProgressModel", () => {
   it("formats task progress labels", () => {
     expect(deleteTaskProgressLabel(null)).toBe("");
-    expect(deleteTaskProgressLabel(snapshot("queued"))).toBe("Queued");
+    expect(deleteTaskProgressLabel(snapshot("queued"))).toBe("Starting delete task...");
     expect(deleteTaskProgressLabel(snapshot("scanning"))).toBe("Scanning... 12 entries");
+    expect(
+      deleteTaskProgressLabel(snapshot("scanning", {
+        progress: {
+          scannedEntries: 0,
+          plannedFiles: 0,
+          plannedDirectories: 0,
+          plannedSymlinks: 0,
+          deletedFiles: 0,
+          deletedDirectories: 0,
+          currentPath: null,
+        },
+      })),
+    ).toBe("Scanning...");
     expect(deleteTaskProgressLabel(snapshot("readyToDelete"))).toBe("Ready to delete 12 entries");
     expect(deleteTaskProgressLabel(snapshot("deleting"))).toBe("Deleting... 7 / 12");
-    expect(deleteTaskProgressLabel(snapshot("canceling"))).toBe("Canceling... 7 / 12");
+    expect(deleteTaskProgressLabel(snapshot("canceling"))).toBe("Stop requested... 7 / 12");
     expect(deleteTaskProgressLabel(snapshot("completed"))).toBe("Deleted 12 entries");
-    expect(deleteTaskProgressLabel(snapshot("canceled"))).toBe("Canceled at 7 / 12");
+    expect(deleteTaskProgressLabel(snapshot("canceled"))).toBe("Stopped at 7 / 12");
     expect(deleteTaskProgressLabel(snapshot("failed"))).toBe("Failed");
   });
 

@@ -37,33 +37,35 @@
     {#if progressLabel}
       <p class="dialog-progress">{progressLabel}</p>
     {/if}
+    {#if taskRunning}
+      <p class="dialog-detail">Stop is best-effort. Entries already deleted will remain deleted.</p>
+    {/if}
     {#if error}
       <p class="dialog-error">{error}</p>
     {:else if taskSnapshot?.error}
       <p class="dialog-error">{taskSnapshot.error}</p>
     {/if}
     <div class="dialog-actions">
-      {#if taskSnapshot}
+      {#if taskSnapshot && taskRunning}
+        <button
+          bind:this={deleteButton}
+          class="dialog-button"
+          type="button"
+          disabled={busy || !canCancelTask}
+          onclick={onCancelTask}
+        >
+          {taskSnapshot.cancelRequested ? "Stop requested..." : "Request stop"}
+        </button>
+      {:else if taskSnapshot}
         <button
           bind:this={closeButton}
           class="dialog-button"
           type="button"
-          disabled={busy || taskRunning}
+          disabled={busy}
           onclick={onCancel}
         >
           Close
         </button>
-        {#if taskRunning}
-          <button
-            bind:this={deleteButton}
-            class="dialog-button danger"
-            type="button"
-            disabled={busy || !canCancelTask}
-            onclick={onCancelTask}
-          >
-            {taskSnapshot.cancelRequested ? "Canceling..." : "Cancel delete"}
-          </button>
-        {/if}
       {:else}
         <button class="dialog-button" type="button" disabled={busy} onclick={onCancel}>
           Cancel

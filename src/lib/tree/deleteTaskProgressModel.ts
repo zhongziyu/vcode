@@ -25,19 +25,21 @@ export function deleteTaskProgressLabel(snapshot: DeleteTaskSnapshot | null) {
 
   switch (snapshot.phase) {
     case "queued":
-      return "Queued";
+      return "Starting delete task...";
     case "scanning":
-      return `Scanning... ${snapshot.progress.scannedEntries} entries`;
+      return snapshot.progress.scannedEntries > 0
+        ? `Scanning... ${snapshot.progress.scannedEntries} entries`
+        : "Scanning...";
     case "readyToDelete":
       return `Ready to delete ${total} entries`;
     case "deleting":
-      return `Deleting... ${deleted} / ${total}`;
+      return total > 0 ? `Deleting... ${deleted} / ${total}` : "Deleting...";
     case "canceling":
-      return total > 0 ? `Canceling... ${deleted} / ${total}` : "Canceling...";
+      return total > 0 ? `Stop requested... ${deleted} / ${total}` : "Stop requested...";
     case "completed":
       return `Deleted ${total} entries`;
     case "canceled":
-      return total > 0 ? `Canceled at ${deleted} / ${total}` : "Canceled";
+      return total > 0 ? `Stopped at ${deleted} / ${total}` : "Stopped";
     case "failed":
       return "Failed";
   }

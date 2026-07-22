@@ -297,6 +297,9 @@
     resolve: (choice: LargeFileChoice) => void;
   };
 
+  const DELETE_TASK_INITIAL_POLL_MS = 100;
+  const DELETE_TASK_POLL_MS = 400;
+
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
   let selectedHost = "";
@@ -401,6 +404,7 @@
   let deleteEntryError = "";
   let deleteTaskSnapshot: DeleteTaskSnapshot | null = null;
   let deleteTaskTerminalHandledTaskId = "";
+  let deleteTaskPollTimer: ReturnType<typeof window.setTimeout> | null = null;
   let editorComponent: { getText: () => string } | null = null;
   let editorDocumentVersion = fileSession.editorDocumentVersion;
   let editorSessionIds: FileSessionId[] = [];
@@ -543,6 +547,7 @@
       window.removeEventListener("keydown", handleKeydown);
       unlistenClose?.();
       unlistenDeleteTaskProgress?.();
+      stopDeleteTaskPoll();
     };
   });
 
@@ -1028,6 +1033,7 @@
     deleteEntryError = "";
     deleteTaskSnapshot = null;
     deleteTaskTerminalHandledTaskId = "";
+    stopDeleteTaskPoll();
   }
 
   async function closeDeleteEntryPrompt() {
@@ -1048,6 +1054,7 @@
     deleteEntryError = "";
     deleteTaskSnapshot = null;
     deleteTaskTerminalHandledTaskId = "";
+    stopDeleteTaskPoll();
   }
 
   async function submitDeleteEntry() {
@@ -1093,6 +1100,7 @@
         deleteEntryError = "";
         deleteTaskSnapshot = null;
         deleteTaskTerminalHandledTaskId = "";
+        stopDeleteTaskPoll();
         status = `Deleted ${deleted.name}`;
       }
     } catch (error) {
@@ -1130,6 +1138,45 @@
     }
   }
 
+  function scheduleDeleteTaskPoll(taskId: string, delay = DELETE_TASK_POLL_MS) {
+    if (deleteTaskPollTimer !== null) {
+      return;
+    }
+
+    deleteTaskPollTimer = window.setTimeout(() => {
+      deleteTaskPollTimer = null;
+      void pollDeleteTaskSnapshot(taskId);
+    }, delay);
+  }
+
+  function stopDeleteTaskPoll() {
+    if (deleteTaskPollTimer !== null) {
+      window.clearTimeout(deleteTaskPollTimer);
+      deleteTaskPollTimer = null;
+    }
+  }
+
+  async function pollDeleteTaskSnapshot(taskId: string) {
+    if (
+      !deleteTaskSnapshot
+      || deleteTaskSnapshot.taskId !== taskId
+      || isDeleteTaskTerminal(deleteTaskSnapshot)
+    ) {
+      return;
+    }
+
+    try {
+      const snapshot = await getDeleteTask(taskId);
+      await handleDeleteTaskProgress(snapshot);
+    } catch (error) {
+      if (deleteTaskSnapshot?.taskId === taskId) {
+        deleteEntryError = errorMessage(error);
+        status = deleteEntryError;
+        scheduleDeleteTaskPoll(taskId, DELETE_TASK_POLL_MS * 2);
+      }
+    }
+  }
+
   async function handleDeleteTaskProgress(snapshot: DeleteTaskSnapshot) {
     if (!deleteTaskSnapshot || snapshot.taskId !== deleteTaskSnapshot.taskId) {
       return;
@@ -1139,7 +1186,14 @@
     deleteEntryError = snapshot.phase === "failed" ? (snapshot.error ?? "Delete failed") : "";
     status = deleteTaskProgressLabel(snapshot);
 
-    if (!isDeleteTaskTerminal(snapshot) || deleteTaskTerminalHandledTaskId === snapshot.taskId) {
+    if (!isDeleteTaskTerminal(snapshot)) {
+      scheduleDeleteTaskPoll(snapshot.taskId, deleteTaskPollDelay(snapshot));
+      return;
+    }
+
+    stopDeleteTaskPoll();
+
+    if (deleteTaskTerminalHandledTaskId === snapshot.taskId) {
       return;
     }
 
@@ -1159,6 +1213,7 @@
       deleteEntryError = "";
       deleteTaskSnapshot = null;
       deleteTaskTerminalHandledTaskId = "";
+      stopDeleteTaskPoll();
       status = `Deleted ${basenameRemotePath(snapshot.rootPath)}`;
       return;
     }
@@ -1183,6 +1238,12 @@
     } catch {
       // Terminal delete tasks are best-effort to dismiss.
     }
+  }
+
+  function deleteTaskPollDelay(snapshot: DeleteTaskSnapshot) {
+    return snapshot.phase === "queued" || snapshot.progress.scannedEntries === 0
+      ? DELETE_TASK_INITIAL_POLL_MS
+      : DELETE_TASK_POLL_MS;
   }
 
   async function loadParentDirectory() {
