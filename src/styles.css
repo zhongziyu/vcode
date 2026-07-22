@@ -365,6 +365,28 @@ textarea {
   background: #1e1e1e;
 }
 
+.editor-content {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #1e1e1e;
+}
+
+.editor-layer,
+.viewer-layer {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.hidden-pane {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .tabs {
   display: flex;
   align-items: center;

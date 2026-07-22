@@ -369,6 +369,11 @@
   let renameEntryError = "";
   let editorComponent: { getText: () => string } | null = null;
   let editorDocumentVersion = fileSession.editorDocumentVersion;
+  let editorSessionIds: FileSessionId[] = [];
+  let activeEditorSessionId = "";
+  let activeEditorPath = "";
+  let activeEditorText = "";
+  let activeEditorDocumentVersion = 0;
 
   $: activeSessionId = fileSessionRegistry.activeSessionId;
   $: editorText = getEditorLiveText(
@@ -381,6 +386,13 @@
   $: activeMode = fileSession.mode;
   $: dirty = fileSession.dirty;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
+  $: editorSessionIds = fileSessionRegistry.sessionOrder.filter(
+    (sessionId) => fileSessionRegistry.sessionsById[sessionId]?.mode === "editor",
+  );
+  $: activeEditorSessionId = activeMode === "editor" ? activeSessionId : "";
+  $: activeEditorPath = activeMode === "editor" ? activePath : "";
+  $: activeEditorText = activeMode === "editor" ? editorText : "";
+  $: activeEditorDocumentVersion = activeMode === "editor" ? editorDocumentVersion : 0;
   $: canStopConnection = canStopConnecting(connectionWorkflow);
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
   $: editorToolbarState = createEditorToolbarState({
@@ -3047,35 +3059,41 @@
         onCheckRemoteChange={requestRemoteChangeCheck}
         onRetrySave={retryLastSaveFailure}
       />
-      {#if activeMode === "largeView"}
-        <LargeFileViewer
-          state={largeFileViewerState}
-          onHead={loadLargeFileHead}
-          onPrevious={loadLargeFilePrevious}
-          onNext={loadLargeFileNext}
-          onTail={loadLargeFileTail}
-          onRefresh={refreshLargeFileWindow}
-          onEdit={editLargeFileAnyway}
-          onGoPage={goToLargeFilePage}
-          onStream={startLargeFileStream}
-          onPauseStream={pauseLargeFileStream}
-          onResumeStream={resumeLargeFileStream}
-          onSetStreamFollow={setLargeFileStreamFollow}
-          onBackToPage={backToLargeFilePage}
-        />
-      {:else}
-        <Editor
-          bind:this={editorComponent}
-          value={editorText}
-          path={activePath}
-          documentKey={activeSessionId}
-          documentVersion={editorDocumentVersion}
-          placeholder="Select a file"
-          readOnly={!activePath || activeMode !== "editor"}
-          onChange={markDirty}
-          onSave={requestActiveSave}
-        />
-      {/if}
+      <div class="editor-content">
+        <div class="editor-layer" class:hidden-pane={activeMode === "largeView"}>
+          <Editor
+            bind:this={editorComponent}
+            value={activeEditorText}
+            path={activeEditorPath}
+            documentKey={activeEditorSessionId}
+            documentKeys={editorSessionIds}
+            documentVersion={activeEditorDocumentVersion}
+            placeholder="Select a file"
+            readOnly={!activeEditorPath || activeMode !== "editor"}
+            onChange={markDirty}
+            onSave={requestActiveSave}
+          />
+        </div>
+        {#if activeMode === "largeView"}
+          <div class="viewer-layer">
+            <LargeFileViewer
+              state={largeFileViewerState}
+              onHead={loadLargeFileHead}
+              onPrevious={loadLargeFilePrevious}
+              onNext={loadLargeFileNext}
+              onTail={loadLargeFileTail}
+              onRefresh={refreshLargeFileWindow}
+              onEdit={editLargeFileAnyway}
+              onGoPage={goToLargeFilePage}
+              onStream={startLargeFileStream}
+              onPauseStream={pauseLargeFileStream}
+              onResumeStream={resumeLargeFileStream}
+              onSetStreamFollow={setLargeFileStreamFollow}
+              onBackToPage={backToLargeFilePage}
+            />
+          </div>
+        {/if}
+      </div>
     </section>
   </section>
 

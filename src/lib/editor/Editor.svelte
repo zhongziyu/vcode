@@ -6,25 +6,41 @@
   import htmlWorker from "monaco-editor/language/html/html.worker.js?worker";
   import jsonWorker from "monaco-editor/language/json/json.worker.js?worker";
   import tsWorker from "monaco-editor/language/typescript/ts.worker.js?worker";
+  import {
+    activateEditorDocument,
+    createEditorDocumentModelState,
+    editorDocumentKey,
+    languageIdFromPath,
+    rememberEditorDocumentViewState,
+    retainEditorDocuments,
+    retainedEditorDocumentKeys,
+    type EditorDocumentModelState,
+  } from "./editorDocumentModel";
 
   export let value = "";
   export let path = "";
   export let documentKey = "";
+  export let documentKeys: string[] = [];
   export let documentVersion = 0;
   export let readOnly = false;
   export let placeholder = "";
   export let onChange: () => void = () => {};
   export let onSave: () => void | Promise<unknown> = () => {};
 
+  type MonacoDocument = {
+    model: monaco.editor.ITextModel;
+    path: string;
+    documentVersion: number;
+  };
+
   let container: HTMLDivElement;
   let editor: monaco.editor.IStandaloneCodeEditor | null = null;
-  let model: monaco.editor.ITextModel | null = null;
   let resizeObserver: ResizeObserver | null = null;
   let applyingExternalValue = false;
-  let loadedDocumentKey = "";
-  let loadedPath = "";
-  let loadedDocumentVersion = 0;
-  const viewStates = new Map<string, monaco.editor.ICodeEditorViewState | null>();
+  let activeModelKey = "";
+  let documentModelState: EditorDocumentModelState<monaco.editor.ICodeEditorViewState> =
+    createEditorDocumentModelState();
+  const documents = new Map<string, MonacoDocument>();
 
   const monacoEnvironment = globalThis as typeof globalThis & {
     MonacoEnvironment?: monaco.Environment;
@@ -82,9 +98,10 @@
   });
 
   onMount(() => {
-    model = monaco.editor.createModel(value, languageIdFromPath(path));
+    const initialDocument = getOrCreateDocument(value, path, documentKey, documentVersion);
+    activeModelKey = initialDocument.key;
     editor = monaco.editor.create(container, {
-      model,
+      model: initialDocument.document.model,
       theme: "vcode-monaco-dark",
       readOnly,
       automaticLayout: false,
@@ -154,9 +171,7 @@
     });
     resizeObserver.observe(container);
 
-    loadedDocumentKey = documentKey;
-    loadedPath = path;
-    loadedDocumentVersion = documentVersion;
+    restoreViewState();
 
     return () => {
       rememberViewState();
@@ -164,34 +179,21 @@
       resizeObserver?.disconnect();
       resizeObserver = null;
       editor?.dispose();
-      model?.dispose();
+      disposeAllDocuments();
       editor = null;
-      model = null;
     };
   });
 
-  $: if (
-    editor &&
-    model &&
-    (
-      documentKey !== loadedDocumentKey ||
-      path !== loadedPath ||
-      documentVersion !== loadedDocumentVersion
-    )
-  ) {
-    rememberViewState();
-    loadedDocumentKey = documentKey;
-    loadedPath = path;
-    loadedDocumentVersion = documentVersion;
-    applyingExternalValue = true;
-    model.setValue(value);
-    monaco.editor.setModelLanguage(model, languageIdFromPath(path));
-    restoreViewState();
-    applyingExternalValue = false;
+  $: if (editor) {
+    activateDocument(value, path, documentKey, documentVersion);
   }
 
   $: if (editor) {
     editor.updateOptions({ readOnly });
+  }
+
+  $: if (editor) {
+    retainDocumentsForOpenSessions();
   }
 
   $: if (editor && path) {
@@ -204,78 +206,167 @@
     return editor?.getValue() ?? value;
   }
 
-  function languageIdFromPath(nextPath: string) {
-    const extension = nextPath.toLowerCase().split(".").pop() ?? "";
+  function activateDocument(
+    nextValue: string,
+    nextPath: string,
+    nextDocumentKey: string,
+    nextDocumentVersion: number,
+  ) {
+    const previousKey = activeModelKey;
+    const result = activateEditorDocument(documentModelState, {
+      documentKey: nextDocumentKey,
+      path: nextPath,
+      documentVersion: nextDocumentVersion,
+    });
+    const nextDocument = getOrCreateDocument(
+      nextValue,
+      nextPath,
+      nextDocumentKey,
+      nextDocumentVersion,
+    );
 
-    switch (extension) {
-      case "py":
-      case "pyw":
-      case "ipy":
-        return "python";
-      case "js":
-      case "mjs":
-      case "cjs":
-        return "javascript";
-      case "jsx":
-        return "javascript";
-      case "ts":
-      case "mts":
-      case "cts":
-        return "typescript";
-      case "tsx":
-        return "typescript";
-      case "json":
-      case "jsonl":
-        return "json";
-      case "yaml":
-      case "yml":
-        return "yaml";
-      case "sh":
-      case "bash":
-      case "zsh":
-        return "shell";
-      case "html":
-      case "htm":
-      case "svelte":
-        return "html";
-      case "css":
-        return "css";
-      case "md":
-      case "markdown":
-        return "markdown";
-      case "rs":
-        return "rust";
-      default:
-        return "plaintext";
+    documentModelState = result.state;
+
+    if (result.switched && editor) {
+      documentModelState = rememberEditorDocumentViewState(
+        documentModelState,
+        previousKey,
+        editor.saveViewState(),
+      );
     }
-  }
 
-  function viewStateKey(nextDocumentKey = documentKey, nextPath = path) {
-    return nextDocumentKey || nextPath || "empty";
+    if (result.pathChanged) {
+      nextDocument.document.path = nextPath;
+      monaco.editor.setModelLanguage(
+        nextDocument.document.model,
+        languageIdFromPath(nextPath),
+      );
+    }
+
+    const activeVersionViewState = result.versionChanged
+      && editor?.getModel() === nextDocument.document.model
+      ? editor.saveViewState()
+      : null;
+
+    if (result.versionChanged) {
+      setDocumentValue(nextDocument.document, nextValue, nextDocumentVersion);
+    }
+
+    if (activeVersionViewState) {
+      documentModelState = rememberEditorDocumentViewState(
+        documentModelState,
+        result.key,
+        activeVersionViewState,
+      );
+      editor?.restoreViewState(activeVersionViewState);
+    }
+
+    if (editor && editor.getModel() !== nextDocument.document.model) {
+      activeModelKey = result.key;
+      editor.setModel(nextDocument.document.model);
+      restoreViewState();
+    } else {
+      activeModelKey = result.key;
+    }
   }
 
   function rememberViewState() {
-    if (!editor) {
+    if (!editor || !activeModelKey) {
       return;
     }
 
-    viewStates.set(viewStateKey(loadedDocumentKey, loadedPath), editor.saveViewState());
+    documentModelState = rememberEditorDocumentViewState(
+      documentModelState,
+      activeModelKey,
+      editor.saveViewState(),
+    );
   }
 
   function restoreViewState() {
-    if (!editor) {
+    if (!editor || !activeModelKey) {
       return;
     }
 
-    const viewState = viewStates.get(viewStateKey());
-    if (viewState) {
-      editor.restoreViewState(viewState);
+    const document = documentModelState.documentsByKey[activeModelKey];
+    if (document?.viewState) {
+      editor.restoreViewState(document.viewState);
       return;
     }
 
     editor.setPosition({ lineNumber: 1, column: 1 });
     editor.setScrollTop(0);
     editor.setScrollLeft(0);
+  }
+
+  function getOrCreateDocument(
+    nextValue: string,
+    nextPath: string,
+    nextDocumentKey: string,
+    nextDocumentVersion: number,
+  ) {
+    const key = editorDocumentKey(nextDocumentKey, nextPath);
+    const existing = documents.get(key);
+    if (existing) {
+      return {
+        key,
+        document: existing,
+      };
+    }
+
+    const nextDocument: MonacoDocument = {
+      model: monaco.editor.createModel(nextValue, languageIdFromPath(nextPath)),
+      path: nextPath,
+      documentVersion: nextDocumentVersion,
+    };
+    documents.set(key, nextDocument);
+
+    return {
+      key,
+      document: nextDocument,
+    };
+  }
+
+  function setDocumentValue(
+    document: MonacoDocument,
+    nextValue: string,
+    nextDocumentVersion: number,
+  ) {
+    if (document.model.getValue() === nextValue) {
+      document.documentVersion = nextDocumentVersion;
+      return;
+    }
+
+    applyingExternalValue = true;
+    try {
+      document.model.setValue(nextValue);
+      document.documentVersion = nextDocumentVersion;
+    } finally {
+      applyingExternalValue = false;
+    }
+  }
+
+  function retainDocumentsForOpenSessions() {
+    const currentKey = editorDocumentKey(documentKey, path);
+    const retainedKeys = retainedEditorDocumentKeys(documentKeys, currentKey);
+
+    for (const [key, document] of documents) {
+      if (retainedKeys.has(key)) {
+        continue;
+      }
+
+      document.model.dispose();
+      documents.delete(key);
+    }
+
+    documentModelState = retainEditorDocuments(documentModelState, retainedKeys);
+  }
+
+  function disposeAllDocuments() {
+    for (const document of documents.values()) {
+      document.model.dispose();
+    }
+
+    documents.clear();
   }
 </script>
 

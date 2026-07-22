@@ -215,7 +215,9 @@ Before tab switches, file opens, dirty prompts, and saves, `src/App.svelte` sync
 getEditorLiveText(editorLiveTextState, activeSessionId, fileSession.editorText)
 ```
 
-`Editor.svelte` receives `documentKey={activeSessionId}` in addition to path and document version, so switching between two sessions can force Monaco to rebuild from that session's baseline or live draft even when path/version values happen to match.
+`Editor.svelte` receives `documentKey={activeSessionId}` in addition to path and document version, so switching between two sessions can select the correct Monaco document even when path/version values happen to match.
+
+`src/lib/editor/editorDocumentModel.ts` owns the pure document-key, language-id, and retention rules for Monaco-backed editor documents. `Editor.svelte` keeps a Monaco model per editor session id, preserves cursor/selection/scroll view state per document, and disposes closed-session models after App passes the retained editor session ids. The component stays mounted while the large-file viewer is visible, but receives an empty active document in viewer mode so large-view files do not accidentally become Monaco editor models.
 
 ## Dirty Tracking
 
@@ -415,7 +417,7 @@ Actions that can remove sessions or close the connection still require dirty con
 
 Opening, closing, renaming, or switching the active file should apply the transition feedback and clear stale session feedback for sessions that no longer exist in the registry. Saving successfully should clear the active session feedback. Non-conflict save failures should update only the active session retry state. Local edits should clear only an `unchanged` remote-change notice, preserving `changed` and `unavailable` notices until a safer action replaces them.
 
-The next migration step is to make cursor, selection, and scroll position session-scoped, using the same registry id as the editor live-text state.
+Cursor, selection, and scroll position are session-scoped inside the Monaco document model layer, using the same registry id as the editor live-text state.
 
 The same rules should remain:
 
