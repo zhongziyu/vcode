@@ -1,8 +1,9 @@
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::app::errors::CommandError;
 use crate::app::state::AppState;
+use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskSnapshot};
 use crate::remote_fs::types::{
     FileWindowRequest, FileWindowResult, OpenFileResult, RemoteEntry, RemoteMetadata, SaveRequest,
     SaveResult,
@@ -163,6 +164,13 @@ pub struct ConnectAttemptResult {
     pub attempt_id: String,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteTaskStarted {
+    pub task_id: String,
+    pub snapshot: DeleteTaskSnapshot,
+}
+
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub enum ConnectAttemptStatus {
@@ -269,6 +277,96 @@ pub async fn delete_entry(
 }
 
 #[tauri::command]
+pub async fn start_delete_entry(
+    connection_id: String,
+    path: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<DeleteTaskStarted, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let cancel_token = DeleteTaskCancelToken::new();
+    let snapshot = DeleteTaskSnapshot::new(task_id.clone(), connection_id.clone(), path.clone());
+
+    state
+        .create_delete_task(snapshot.clone(), cancel_token.clone())
+        .await;
+
+    let (snapshot_tx, mut snapshot_rx) =
+        tokio::sync::mpsc::unbounded_channel::<DeleteTaskSnapshot>();
+    let update_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Some(snapshot) = snapshot_rx.recv().await {
+            let state = update_app.state::<AppState>();
+            state.update_delete_task_snapshot(snapshot.clone()).await;
+            let _ = update_app.emit("delete_task_progress", snapshot);
+        }
+    });
+
+    let task_sftp = sftp;
+    let task_id_for_run = task_id.clone();
+    let connection_id_for_run = connection_id.clone();
+    let path_for_run = path.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        crate::remote_fs::openssh_backend::run_delete_task(
+            &task_sftp,
+            task_id_for_run,
+            connection_id_for_run,
+            path_for_run,
+            cancel_token,
+            |snapshot| {
+                let _ = snapshot_tx.send(snapshot);
+            },
+        )
+        .await;
+    });
+
+    if !state.start_delete_task(&task_id, handle).await {
+        return Err(CommandError::RemoteFs {
+            message: format!("delete task {task_id} could not be started"),
+        });
+    }
+
+    Ok(DeleteTaskStarted { task_id, snapshot })
+}
+
+#[tauri::command]
+pub async fn get_delete_task(
+    task_id: String,
+    state: State<'_, AppState>,
+) -> Result<DeleteTaskSnapshot, CommandError> {
+    state
+        .delete_task_snapshot(&task_id)
+        .await
+        .ok_or_else(|| missing_delete_task(task_id))
+}
+
+#[tauri::command]
+pub async fn cancel_delete_task(
+    task_id: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<DeleteTaskSnapshot, CommandError> {
+    let snapshot = state
+        .cancel_delete_task(&task_id)
+        .await
+        .ok_or_else(|| missing_delete_task(task_id))?;
+    let _ = app.emit("delete_task_progress", snapshot.clone());
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn dismiss_delete_task(
+    task_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, CommandError> {
+    Ok(state.dismiss_delete_task(&task_id).await)
+}
+
+#[tauri::command]
 pub async fn open_file(
     connection_id: String,
     path: String,
@@ -322,4 +420,10 @@ pub async fn save_file(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
 
     crate::remote_fs::openssh_backend::save_file(&sftp, request).await
+}
+
+fn missing_delete_task(task_id: String) -> CommandError {
+    CommandError::RemoteFs {
+        message: format!("No delete task for id: {task_id}"),
+    }
 }

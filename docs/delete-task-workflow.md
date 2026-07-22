@@ -34,16 +34,19 @@ Implemented now:
   components.
 - The frontend asks for confirmation and resolves dirty open sessions before
   calling the backend.
+- Backend task commands exist for the next UI migration, but the file tree still
+  calls the synchronous command.
 
 Limitations:
 
 - The UI waits for one command result.
-- There is no progress count for scan/delete phases.
-- Cancellation is not possible after the command starts.
+- Task progress is emitted by the backend, but no frontend task surface consumes
+  it yet.
+- The current file tree delete button cannot cancel after delete starts.
 
-## Future Command Surface
+## Backend Task Surface
 
-Recommended Tauri commands:
+Available Tauri commands:
 
 ```text
 start_delete_entry(connectionId, path) -> DeleteTaskStarted
@@ -52,7 +55,7 @@ cancel_delete_task(taskId) -> DeleteTaskSnapshot
 dismiss_delete_task(taskId) -> bool
 ```
 
-Recommended event:
+Available event:
 
 ```text
 delete_task_progress(DeleteTaskSnapshot)

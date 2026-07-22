@@ -19,6 +19,16 @@ pub enum DeleteTaskPhase {
     Failed,
 }
 
+impl DeleteTaskPhase {
+    #[allow(dead_code)]
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            DeleteTaskPhase::Completed | DeleteTaskPhase::Canceled | DeleteTaskPhase::Failed
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
@@ -198,18 +208,18 @@ impl DeleteTaskPlan {
     }
 
     #[allow(dead_code)]
-    pub fn push_file(&mut self, path: String) {
-        self.push(path, DeletePlannedEntryKind::File);
+    pub fn push_file(&mut self, path: String) -> DeletePlannedEntry {
+        self.push(path, DeletePlannedEntryKind::File)
     }
 
     #[allow(dead_code)]
-    pub fn push_directory(&mut self, path: String) {
-        self.push(path, DeletePlannedEntryKind::Directory);
+    pub fn push_directory(&mut self, path: String) -> DeletePlannedEntry {
+        self.push(path, DeletePlannedEntryKind::Directory)
     }
 
     #[allow(dead_code)]
-    pub fn push_symlink(&mut self, path: String) {
-        self.push(path, DeletePlannedEntryKind::Symlink);
+    pub fn push_symlink(&mut self, path: String) -> DeletePlannedEntry {
+        self.push(path, DeletePlannedEntryKind::Symlink)
     }
 
     #[allow(dead_code)]
@@ -234,8 +244,10 @@ impl DeleteTaskPlan {
         actions
     }
 
-    fn push(&mut self, path: String, kind: DeletePlannedEntryKind) {
-        self.entries.push(DeletePlannedEntry { path, kind });
+    fn push(&mut self, path: String, kind: DeletePlannedEntryKind) -> DeletePlannedEntry {
+        let entry = DeletePlannedEntry { path, kind };
+        self.entries.push(entry.clone());
+        entry
     }
 }
 
@@ -342,5 +354,14 @@ mod tests {
 
         assert_eq!(completed.phase, DeleteTaskPhase::Completed);
         assert!(completed.cancel_requested);
+    }
+
+    #[test]
+    fn marks_terminal_phases() {
+        assert!(!DeleteTaskPhase::Queued.is_terminal());
+        assert!(!DeleteTaskPhase::Deleting.is_terminal());
+        assert!(DeleteTaskPhase::Completed.is_terminal());
+        assert!(DeleteTaskPhase::Canceled.is_terminal());
+        assert!(DeleteTaskPhase::Failed.is_terminal());
     }
 }

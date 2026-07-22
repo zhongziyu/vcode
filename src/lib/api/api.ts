@@ -66,6 +66,41 @@ export type RemoteEntry = {
   metadata: RemoteMetadata;
 };
 
+export type DeleteTaskPhase =
+  | "queued"
+  | "scanning"
+  | "readyToDelete"
+  | "deleting"
+  | "completed"
+  | "canceling"
+  | "canceled"
+  | "failed";
+
+export type DeleteTaskProgress = {
+  scannedEntries: number;
+  plannedFiles: number;
+  plannedDirectories: number;
+  plannedSymlinks: number;
+  deletedFiles: number;
+  deletedDirectories: number;
+  currentPath: string | null;
+};
+
+export type DeleteTaskSnapshot = {
+  taskId: string;
+  connectionId: string;
+  rootPath: string;
+  phase: DeleteTaskPhase;
+  progress: DeleteTaskProgress;
+  cancelRequested: boolean;
+  error: string | null;
+};
+
+export type DeleteTaskStarted = {
+  taskId: string;
+  snapshot: DeleteTaskSnapshot;
+};
+
 export type TextEncoding = "utf8" | "utf8Bom" | { other: { label: string } };
 
 export type LineEnding = "lf" | "crlf" | "cr" | "mixed";
@@ -176,6 +211,25 @@ export async function deleteEntry(
   path: string,
 ): Promise<RemoteEntry> {
   return invoke<RemoteEntry>("delete_entry", { connectionId, path });
+}
+
+export async function startDeleteEntry(
+  connectionId: string,
+  path: string,
+): Promise<DeleteTaskStarted> {
+  return invoke<DeleteTaskStarted>("start_delete_entry", { connectionId, path });
+}
+
+export async function getDeleteTask(taskId: string): Promise<DeleteTaskSnapshot> {
+  return invoke<DeleteTaskSnapshot>("get_delete_task", { taskId });
+}
+
+export async function cancelDeleteTask(taskId: string): Promise<DeleteTaskSnapshot> {
+  return invoke<DeleteTaskSnapshot>("cancel_delete_task", { taskId });
+}
+
+export async function dismissDeleteTask(taskId: string): Promise<boolean> {
+  return invoke<boolean>("dismiss_delete_task", { taskId });
 }
 
 export async function openFile(connectionId: string, path: string): Promise<OpenFileResult> {
