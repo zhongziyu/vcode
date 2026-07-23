@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use bytes::BytesMut;
 use futures_util::{pin_mut, stream, StreamExt};
-use openssh_sftp_client::error::SftpErrorKind;
 use openssh_sftp_client::metadata::{MetaData, Permissions};
 use openssh_sftp_client::Sftp;
 use tokio::io::AsyncSeekExt;
@@ -18,6 +17,14 @@ use crate::remote_fs::types::{
     LineEnding, OpenFileResult, RemoteEntry, RemoteFileKind, RemoteMetadata, SaveRequest,
     SaveResult, TextEncoding,
 };
+
+mod entry_ops;
+mod errors;
+mod path;
+
+pub use self::entry_ops::{create_dir, create_file, rename_entry};
+use self::errors::{delete_sftp_error, remote_fs_error};
+use self::path::{join_remote_path, normalized_delete_task_path, split_remote_child_path};
 
 const BINARY_SAMPLE_BYTES: usize = 8 * 1024;
 const MAX_FILE_WINDOW_BYTES: u64 = 512 * 1024;
@@ -65,81 +72,6 @@ pub async fn list_dir(sftp: &Arc<Sftp>, path: &str) -> Result<Vec<RemoteEntry>, 
     });
 
     Ok(entries)
-}
-
-pub async fn create_file(
-    sftp: &Arc<Sftp>,
-    parent: &str,
-    name: &str,
-) -> Result<RemoteEntry, CommandError> {
-    validate_child_name(name)?;
-    let path = join_remote_path(parent, name);
-    ensure_entry_does_not_exist(sftp, &path, name).await?;
-    let file = sftp
-        .options()
-        .write(true)
-        .create_new(true)
-        .open(Path::new(&path))
-        .await?;
-    file.close().await?;
-
-    let mut fs = sftp.fs();
-    let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
-    Ok(RemoteEntry {
-        path,
-        name: name.to_string(),
-        metadata,
-    })
-}
-
-pub async fn create_dir(
-    sftp: &Arc<Sftp>,
-    parent: &str,
-    name: &str,
-) -> Result<RemoteEntry, CommandError> {
-    validate_child_name(name)?;
-    let path = join_remote_path(parent, name);
-    ensure_entry_does_not_exist(sftp, &path, name).await?;
-    let mut fs = sftp.fs();
-    fs.create_dir(Path::new(&path)).await?;
-    let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
-
-    Ok(RemoteEntry {
-        path,
-        name: name.to_string(),
-        metadata,
-    })
-}
-
-pub async fn rename_entry(
-    sftp: &Arc<Sftp>,
-    path: &str,
-    new_name: &str,
-) -> Result<RemoteEntry, CommandError> {
-    validate_child_name(new_name)?;
-    let (parent, old_name) = split_remote_child_path(path)?;
-    let new_path = join_remote_path(&parent, new_name);
-    let mut fs = sftp.fs();
-
-    if old_name == new_name {
-        let metadata = metadata_to_remote(fs.metadata(Path::new(path)).await?);
-        return Ok(RemoteEntry {
-            path: path.to_string(),
-            name: old_name,
-            metadata,
-        });
-    }
-
-    ensure_entry_does_not_exist(sftp, &new_path, new_name).await?;
-
-    fs.rename(Path::new(path), Path::new(&new_path)).await?;
-    let metadata = metadata_to_remote(fs.metadata(Path::new(&new_path)).await?);
-
-    Ok(RemoteEntry {
-        path: new_path,
-        name: new_name.to_string(),
-        metadata,
-    })
 }
 
 pub async fn delete_entry(sftp: &Arc<Sftp>, path: &str) -> Result<RemoteEntry, CommandError> {
@@ -716,122 +648,6 @@ async fn read_remote_file_window(
         .to_vec())
 }
 
-fn join_remote_path(parent: &str, name: &str) -> String {
-    if parent.is_empty() || parent == "." {
-        name.to_string()
-    } else {
-        PathBuf::from(parent)
-            .join(name)
-            .to_string_lossy()
-            .to_string()
-    }
-}
-
-fn validate_child_name(name: &str) -> Result<(), CommandError> {
-    let trimmed = name.trim();
-
-    if trimmed.is_empty() {
-        return Err(remote_fs_error("name cannot be empty".to_string()));
-    }
-
-    if trimmed != name {
-        return Err(remote_fs_error(
-            "name cannot start or end with whitespace".to_string(),
-        ));
-    }
-
-    if name == "." || name == ".." {
-        return Err(remote_fs_error(format!("{name} is not a valid name")));
-    }
-
-    if name.contains('/') || name.contains('\0') {
-        return Err(remote_fs_error(
-            "name cannot contain / or NUL characters".to_string(),
-        ));
-    }
-
-    Ok(())
-}
-
-async fn ensure_entry_does_not_exist(
-    sftp: &Arc<Sftp>,
-    path: &str,
-    name: &str,
-) -> Result<(), CommandError> {
-    let mut fs = sftp.fs();
-    match fs.symlink_metadata(Path::new(path)).await {
-        Ok(metadata) => {
-            let kind = metadata_to_remote(metadata).kind;
-            Err(remote_fs_error(format!(
-                "{name} already exists as a {}",
-                entry_kind_label(&kind)
-            )))
-        }
-        Err(error) if is_sftp_not_found(&error) => Ok(()),
-        Err(error) => Err(remote_fs_error(format!(
-            "Cannot check {path}: {}",
-            concise_sftp_error(&error)
-        ))),
-    }
-}
-
-fn is_sftp_not_found(error: &openssh_sftp_client::Error) -> bool {
-    matches!(
-        error,
-        openssh_sftp_client::Error::SftpError(SftpErrorKind::NoSuchFile, _)
-    )
-}
-
-fn entry_kind_label(kind: &RemoteFileKind) -> &'static str {
-    match kind {
-        RemoteFileKind::Directory => "folder",
-        RemoteFileKind::File => "file",
-        RemoteFileKind::Symlink => "symlink",
-        RemoteFileKind::Other => "entry",
-    }
-}
-
-fn split_remote_child_path(path: &str) -> Result<(String, String), CommandError> {
-    let normalized = path.trim_end_matches('/');
-
-    if normalized.is_empty() || normalized == "." || normalized == "/" {
-        return Err(remote_fs_error(
-            "cannot operate on a path without a parent directory".to_string(),
-        ));
-    }
-
-    if normalized
-        .split('/')
-        .any(|component| component == "." || component == "..")
-    {
-        return Err(remote_fs_error(
-            "cannot operate on a path containing . or .. components".to_string(),
-        ));
-    }
-
-    let path = Path::new(normalized);
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| {
-            remote_fs_error("cannot operate on a path without a valid name".to_string())
-        })?
-        .to_string();
-
-    let parent = path
-        .parent()
-        .map(|parent| parent.to_string_lossy().to_string())
-        .filter(|parent| !parent.is_empty())
-        .unwrap_or_else(|| ".".to_string());
-
-    Ok((parent, name))
-}
-
-fn normalized_delete_task_path(path: &str) -> Result<String, CommandError> {
-    let (parent, name) = split_remote_child_path(path)?;
-    Ok(join_remote_path(&parent, &name))
-}
-
 pub(crate) fn metadata_to_remote(metadata: MetaData) -> RemoteMetadata {
     RemoteMetadata {
         kind: metadata
@@ -1001,51 +817,13 @@ fn temporary_path_for(path: &str) -> Result<PathBuf, CommandError> {
     })
 }
 
-fn remote_fs_error(message: String) -> CommandError {
-    CommandError::RemoteFs { message }
-}
-
-fn delete_sftp_error(action: &str, path: &str, error: openssh_sftp_client::Error) -> CommandError {
-    remote_fs_error(format!(
-        "Delete failed for {path}: {action}: {}",
-        concise_sftp_error(&error)
-    ))
-}
-
-fn concise_sftp_error(error: &openssh_sftp_client::Error) -> String {
-    match error {
-        openssh_sftp_client::Error::SftpError(kind, message) => {
-            let (server_message, _) = message.get();
-            let reason = match kind {
-                SftpErrorKind::NoSuchFile => "not found",
-                SftpErrorKind::PermDenied => "permission denied",
-                SftpErrorKind::Failure => "remote host returned Failure",
-                SftpErrorKind::BadMessage => "bad SFTP message",
-                SftpErrorKind::OpUnsupported => "operation unsupported by remote host",
-                SftpErrorKind::Unknown => "unknown SFTP error",
-                _ => "SFTP error",
-            };
-
-            let server_message = server_message.trim();
-            if server_message.is_empty() || server_message.eq_ignore_ascii_case("failure") {
-                reason.to_string()
-            } else {
-                format!("{reason}: {server_message}")
-            }
-        }
-        _ => error.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        concise_sftp_error, detect_line_ending, entry_kind_label, file_window_start_offset,
-        is_sftp_not_found, looks_binary, metadata_changed, normalize_to_lf,
-        split_remote_child_path, validate_child_name,
+        detect_line_ending, file_window_start_offset, looks_binary, metadata_changed,
+        normalize_to_lf,
     };
     use crate::remote_fs::types::{FileWindowAnchor, LineEnding, RemoteFileKind, RemoteMetadata};
-    use openssh_sftp_client::error::{SftpErrMsg, SftpErrorKind};
 
     fn test_metadata(size: u64, mtime_ms: Option<i64>) -> RemoteMetadata {
         RemoteMetadata {
@@ -1120,77 +898,5 @@ mod tests {
             file_window_start_offset(&FileWindowAnchor::Offset, 140, 100, 20),
             100
         );
-    }
-
-    #[test]
-    fn validates_child_names() {
-        assert!(validate_child_name("main.py").is_ok());
-        assert!(validate_child_name("has space.txt").is_ok());
-        assert!(validate_child_name("").is_err());
-        assert!(validate_child_name(" name").is_err());
-        assert!(validate_child_name("name ").is_err());
-        assert!(validate_child_name(".").is_err());
-        assert!(validate_child_name("..").is_err());
-        assert!(validate_child_name("dir/name").is_err());
-    }
-
-    #[test]
-    fn labels_entry_kinds_for_create_conflicts() {
-        assert_eq!(entry_kind_label(&RemoteFileKind::Directory), "folder");
-        assert_eq!(entry_kind_label(&RemoteFileKind::File), "file");
-        assert_eq!(entry_kind_label(&RemoteFileKind::Symlink), "symlink");
-        assert_eq!(entry_kind_label(&RemoteFileKind::Other), "entry");
-    }
-
-    #[test]
-    fn identifies_sftp_not_found_errors() {
-        let missing = openssh_sftp_client::Error::SftpError(
-            SftpErrorKind::NoSuchFile,
-            serde_json::from_str::<SftpErrMsg>(r#"["No such file", ""]"#).unwrap(),
-        );
-        let failure = openssh_sftp_client::Error::SftpError(
-            SftpErrorKind::Failure,
-            serde_json::from_str::<SftpErrMsg>(r#"["Failure", ""]"#).unwrap(),
-        );
-
-        assert!(is_sftp_not_found(&missing));
-        assert!(!is_sftp_not_found(&failure));
-    }
-
-    #[test]
-    fn splits_remote_child_paths() {
-        assert_eq!(
-            split_remote_child_path("main.py").unwrap(),
-            (".".to_string(), "main.py".to_string())
-        );
-        assert_eq!(
-            split_remote_child_path("src/main.py").unwrap(),
-            ("src".to_string(), "main.py".to_string())
-        );
-        assert_eq!(
-            split_remote_child_path("/etc/hosts").unwrap(),
-            ("/etc".to_string(), "hosts".to_string())
-        );
-        assert_eq!(
-            split_remote_child_path("/tmp/work/").unwrap(),
-            ("/tmp".to_string(), "work".to_string())
-        );
-
-        assert!(split_remote_child_path("").is_err());
-        assert!(split_remote_child_path(".").is_err());
-        assert!(split_remote_child_path("..").is_err());
-        assert!(split_remote_child_path("/").is_err());
-        assert!(split_remote_child_path("/tmp/../work").is_err());
-        assert!(split_remote_child_path("/tmp/./work").is_err());
-    }
-
-    #[test]
-    fn shortens_noisy_sftp_failure_errors() {
-        let error = openssh_sftp_client::Error::SftpError(
-            SftpErrorKind::Failure,
-            serde_json::from_str::<SftpErrMsg>(r#"["Failure", ""]"#).unwrap(),
-        );
-
-        assert_eq!(concise_sftp_error(&error), "remote host returned Failure");
     }
 }
