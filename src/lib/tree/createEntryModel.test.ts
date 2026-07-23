@@ -5,6 +5,7 @@ import {
   findCreateEntryNameConflict,
   validateCreateEntryName,
   validateEntryNameSyntax,
+  validateRenameEntryName,
 } from "./createEntryModel";
 
 function metadata(kind: RemoteFileKind): RemoteMetadata {
@@ -64,6 +65,33 @@ describe("createEntryModel", () => {
       name: "link",
       existingEntries: [entry("link", "symlink")],
     })).toBe("link already exists as a symlink");
+  });
+
+  it("validates rename conflicts while ignoring the target entry", () => {
+    const target = entry("app.py", "file");
+    const entries = [
+      target,
+      entry("output", "directory"),
+      entry("test.log", "file"),
+    ];
+
+    expect(validateRenameEntryName({
+      name: "app.py",
+      targetEntry: target,
+      existingEntries: entries,
+    })).toBe("Name is unchanged");
+
+    expect(validateRenameEntryName({
+      name: "output",
+      targetEntry: target,
+      existingEntries: entries,
+    })).toBe("output already exists as a folder");
+
+    expect(validateRenameEntryName({
+      name: "renamed.py",
+      targetEntry: target,
+      existingEntries: entries,
+    })).toBe("");
   });
 
   it("keeps conflict checks case-sensitive for remote filesystem behavior", () => {

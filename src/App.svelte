@@ -290,7 +290,7 @@
   } from "./lib/open-file/fileOpenCoordinator";
   import {
     validateCreateEntryName,
-    validateEntryNameSyntax,
+    validateRenameEntryName,
   } from "./lib/tree/createEntryModel";
 
   type DirtyPrompt = DirtyPromptState & {
@@ -990,14 +990,14 @@
       return;
     }
 
-    const nameError = validateEntryNameSyntax(newName);
+    const targetParent = parentRemotePath(renameEntryTarget.path);
+    const nameError = validateRenameEntryName({
+      name: newName,
+      targetEntry: renameEntryTarget,
+      existingEntries: targetParent === currentPath ? entries : [],
+    });
     if (nameError) {
       renameEntryError = nameError;
-      return;
-    }
-
-    if (newName === renameEntryTarget.name) {
-      renameEntryError = "Name is unchanged";
       return;
     }
 

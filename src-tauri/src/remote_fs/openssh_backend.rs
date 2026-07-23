@@ -130,9 +130,7 @@ pub async fn rename_entry(
         });
     }
 
-    if fs.metadata(Path::new(&new_path)).await.is_ok() {
-        return Err(remote_fs_error(format!("{new_path} already exists")));
-    }
+    ensure_entry_does_not_exist(sftp, &new_path, new_name).await?;
 
     fs.rename(Path::new(path), Path::new(&new_path)).await?;
     let metadata = metadata_to_remote(fs.metadata(Path::new(&new_path)).await?);
