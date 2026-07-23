@@ -74,6 +74,7 @@ pub async fn create_file(
 ) -> Result<RemoteEntry, CommandError> {
     validate_child_name(name)?;
     let path = join_remote_path(parent, name);
+    ensure_entry_does_not_exist(sftp, &path, name).await?;
     let file = sftp
         .options()
         .write(true)
@@ -98,6 +99,7 @@ pub async fn create_dir(
 ) -> Result<RemoteEntry, CommandError> {
     validate_child_name(name)?;
     let path = join_remote_path(parent, name);
+    ensure_entry_does_not_exist(sftp, &path, name).await?;
     let mut fs = sftp.fs();
     fs.create_dir(Path::new(&path)).await?;
     let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
@@ -753,6 +755,44 @@ fn validate_child_name(name: &str) -> Result<(), CommandError> {
     Ok(())
 }
 
+async fn ensure_entry_does_not_exist(
+    sftp: &Arc<Sftp>,
+    path: &str,
+    name: &str,
+) -> Result<(), CommandError> {
+    let mut fs = sftp.fs();
+    match fs.symlink_metadata(Path::new(path)).await {
+        Ok(metadata) => {
+            let kind = metadata_to_remote(metadata).kind;
+            Err(remote_fs_error(format!(
+                "{name} already exists as a {}",
+                entry_kind_label(&kind)
+            )))
+        }
+        Err(error) if is_sftp_not_found(&error) => Ok(()),
+        Err(error) => Err(remote_fs_error(format!(
+            "Cannot check {path}: {}",
+            concise_sftp_error(&error)
+        ))),
+    }
+}
+
+fn is_sftp_not_found(error: &openssh_sftp_client::Error) -> bool {
+    matches!(
+        error,
+        openssh_sftp_client::Error::SftpError(SftpErrorKind::NoSuchFile, _)
+    )
+}
+
+fn entry_kind_label(kind: &RemoteFileKind) -> &'static str {
+    match kind {
+        RemoteFileKind::Directory => "folder",
+        RemoteFileKind::File => "file",
+        RemoteFileKind::Symlink => "symlink",
+        RemoteFileKind::Other => "entry",
+    }
+}
+
 fn split_remote_child_path(path: &str) -> Result<(String, String), CommandError> {
     let normalized = path.trim_end_matches('/');
 
@@ -1002,8 +1042,9 @@ fn concise_sftp_error(error: &openssh_sftp_client::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        concise_sftp_error, detect_line_ending, file_window_start_offset, looks_binary,
-        metadata_changed, normalize_to_lf, split_remote_child_path, validate_child_name,
+        concise_sftp_error, detect_line_ending, entry_kind_label, file_window_start_offset,
+        is_sftp_not_found, looks_binary, metadata_changed, normalize_to_lf,
+        split_remote_child_path, validate_child_name,
     };
     use crate::remote_fs::types::{FileWindowAnchor, LineEnding, RemoteFileKind, RemoteMetadata};
     use openssh_sftp_client::error::{SftpErrMsg, SftpErrorKind};
@@ -1093,6 +1134,29 @@ mod tests {
         assert!(validate_child_name(".").is_err());
         assert!(validate_child_name("..").is_err());
         assert!(validate_child_name("dir/name").is_err());
+    }
+
+    #[test]
+    fn labels_entry_kinds_for_create_conflicts() {
+        assert_eq!(entry_kind_label(&RemoteFileKind::Directory), "folder");
+        assert_eq!(entry_kind_label(&RemoteFileKind::File), "file");
+        assert_eq!(entry_kind_label(&RemoteFileKind::Symlink), "symlink");
+        assert_eq!(entry_kind_label(&RemoteFileKind::Other), "entry");
+    }
+
+    #[test]
+    fn identifies_sftp_not_found_errors() {
+        let missing = openssh_sftp_client::Error::SftpError(
+            SftpErrorKind::NoSuchFile,
+            serde_json::from_str::<SftpErrMsg>(r#"["No such file", ""]"#).unwrap(),
+        );
+        let failure = openssh_sftp_client::Error::SftpError(
+            SftpErrorKind::Failure,
+            serde_json::from_str::<SftpErrMsg>(r#"["Failure", ""]"#).unwrap(),
+        );
+
+        assert!(is_sftp_not_found(&missing));
+        assert!(!is_sftp_not_found(&failure));
     }
 
     #[test]

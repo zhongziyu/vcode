@@ -288,6 +288,10 @@
     type FileOpenCommand,
     type FileOpenExecutableAction,
   } from "./lib/open-file/fileOpenCoordinator";
+  import {
+    validateCreateEntryName,
+    validateEntryNameSyntax,
+  } from "./lib/tree/createEntryModel";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
@@ -906,13 +910,16 @@
       return;
     }
 
-    const nameError = validateEntryName(name);
+    const parent = createEntryParentPath || currentPath || ".";
+    const nameError = validateCreateEntryName({
+      name,
+      existingEntries: parent === currentPath ? entries : [],
+    });
     if (nameError) {
       createEntryError = nameError;
       return;
     }
 
-    const parent = createEntryParentPath || currentPath || ".";
     const kind = createEntryKind;
     const operation = startOperation(
       "creatingEntry",
@@ -983,7 +990,7 @@
       return;
     }
 
-    const nameError = validateEntryName(newName);
+    const nameError = validateEntryNameSyntax(newName);
     if (nameError) {
       renameEntryError = nameError;
       return;
@@ -3475,25 +3482,6 @@
     return commandErrorKind(error) === "conflict";
   }
 
-  function validateEntryName(name: string) {
-    if (!name) {
-      return "Name is required";
-    }
-
-    if (name.trim() !== name) {
-      return "Name cannot start or end with whitespace";
-    }
-
-    if (name === "." || name === "..") {
-      return `${name} is not a valid name`;
-    }
-
-    if (name.includes("/") || name.includes("\0")) {
-      return "Name cannot contain / or NUL characters";
-    }
-
-    return "";
-  }
 </script>
 
 <main class="app-shell">
