@@ -101,6 +101,38 @@ export type DeleteTaskStarted = {
   snapshot: DeleteTaskSnapshot;
 };
 
+export type TerminalPhase = "starting" | "running" | "stopped" | "failed";
+
+export type TerminalSize = {
+  cols: number;
+  rows: number;
+};
+
+export type TerminalSnapshot = {
+  terminalId: string;
+  connectionId: string;
+  hostAlias: string;
+  size: TerminalSize;
+  phase: TerminalPhase;
+  message: string;
+};
+
+export type TerminalStarted = {
+  terminalId: string;
+  snapshot: TerminalSnapshot;
+};
+
+export type TerminalOutput = {
+  terminalId: string;
+  data: string;
+};
+
+export type TerminalExit = {
+  terminalId: string;
+  code: number | null;
+  message: string;
+};
+
 export type TextEncoding = "utf8" | "utf8Bom" | { other: { label: string } };
 
 export type LineEnding = "lf" | "crlf" | "cr" | "mixed";
@@ -253,4 +285,32 @@ export async function statPath(connectionId: string, path: string): Promise<Remo
 
 export async function saveFile(connectionId: string, request: SaveRequest): Promise<SaveResult> {
   return invoke<SaveResult>("save_file", { connectionId, request });
+}
+
+export async function startTerminal(
+  connectionId: string,
+  cols: number,
+  rows: number,
+): Promise<TerminalStarted> {
+  return invoke<TerminalStarted>("start_terminal", { connectionId, cols, rows });
+}
+
+export async function getTerminal(terminalId: string): Promise<TerminalSnapshot> {
+  return invoke<TerminalSnapshot>("get_terminal", { terminalId });
+}
+
+export async function writeTerminal(terminalId: string, data: string): Promise<boolean> {
+  return invoke<boolean>("write_terminal", { terminalId, data });
+}
+
+export async function resizeTerminal(
+  terminalId: string,
+  cols: number,
+  rows: number,
+): Promise<TerminalSnapshot> {
+  return invoke<TerminalSnapshot>("resize_terminal", { terminalId, cols, rows });
+}
+
+export async function stopTerminal(terminalId: string): Promise<TerminalSnapshot> {
+  return invoke<TerminalSnapshot>("stop_terminal", { terminalId });
 }

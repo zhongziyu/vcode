@@ -5,12 +5,15 @@ use tauri::async_runtime::JoinHandle;
 use tokio::sync::RwLock;
 
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
+use crate::terminal::manager::TerminalState;
+use crate::terminal::types::{TerminalSize, TerminalSnapshot};
 
 #[derive(Default)]
 pub struct AppState {
     pub connections: RwLock<HashMap<String, ConnectionState>>,
     pub connect_attempts: RwLock<HashMap<String, ConnectAttemptState>>,
     pub delete_tasks: RwLock<HashMap<String, DeleteTaskState>>,
+    pub terminals: RwLock<HashMap<String, TerminalState>>,
 }
 
 #[allow(dead_code)]
@@ -57,8 +60,17 @@ impl AppState {
             .map(|connection| Arc::clone(&connection.sftp))
     }
 
+    pub async fn connection_host_alias(&self, id: &str) -> Option<String> {
+        self.connections
+            .read()
+            .await
+            .get(id)
+            .map(|connection| connection.host_alias.clone())
+    }
+
     pub async fn remove_connection(&self, id: &str) -> bool {
         self.cancel_delete_tasks_for_connection(id).await;
+        self.stop_terminals_for_connection(id).await;
         self.connections.write().await.remove(id).is_some()
     }
 
@@ -199,6 +211,59 @@ impl AppState {
         tasks.remove(id).is_some()
     }
 
+    pub async fn create_terminal(
+        &self,
+        id: String,
+        connection_id: String,
+        host_alias: String,
+        size: TerminalSize,
+    ) -> TerminalSnapshot {
+        let terminal = TerminalState::new_starting(id.clone(), connection_id, host_alias, size);
+        let snapshot = terminal.snapshot();
+        self.terminals.write().await.insert(id, terminal);
+        snapshot
+    }
+
+    pub async fn terminal_snapshot(&self, id: &str) -> Option<TerminalSnapshot> {
+        self.terminals
+            .read()
+            .await
+            .get(id)
+            .map(|terminal| terminal.snapshot())
+    }
+
+    pub async fn mark_terminal_running(&self, id: &str) -> Option<TerminalSnapshot> {
+        let mut terminals = self.terminals.write().await;
+        let terminal = terminals.get_mut(id)?;
+        terminal.mark_running();
+        Some(terminal.snapshot())
+    }
+
+    pub async fn resize_terminal(&self, id: &str, size: TerminalSize) -> Option<TerminalSnapshot> {
+        let mut terminals = self.terminals.write().await;
+        let terminal = terminals.get_mut(id)?;
+        terminal.resize(size);
+        Some(terminal.snapshot())
+    }
+
+    pub async fn stop_terminal(&self, id: &str) -> Option<TerminalSnapshot> {
+        let mut terminals = self.terminals.write().await;
+        let mut terminal = terminals.remove(id)?;
+        if terminal.is_active() {
+            terminal.stop("Stopped".to_string());
+        }
+
+        Some(terminal.snapshot())
+    }
+
+    pub async fn terminal_is_active(&self, id: &str) -> Option<bool> {
+        self.terminals
+            .read()
+            .await
+            .get(id)
+            .map(|terminal| terminal.is_active())
+    }
+
     async fn cancel_delete_tasks_for_connection(&self, connection_id: &str) {
         let mut tasks = self.delete_tasks.write().await;
 
@@ -218,6 +283,11 @@ impl AppState {
             task.snapshot = task.snapshot.clone().request_cancel();
         }
     }
+
+    async fn stop_terminals_for_connection(&self, connection_id: &str) {
+        let mut terminals = self.terminals.write().await;
+        terminals.retain(|_, terminal| terminal.connection_id != connection_id);
+    }
 }
 
 #[cfg(test)]
@@ -225,6 +295,7 @@ mod tests {
     use crate::remote_fs::delete_task::{
         DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot,
     };
+    use crate::terminal::types::{TerminalPhase, TerminalSize};
 
     use super::AppState;
 
@@ -333,5 +404,95 @@ mod tests {
 
         assert!(state.dismiss_delete_task("task-1").await);
         assert!(state.delete_task_snapshot("task-1").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn stores_terminal_sessions() {
+        let state = AppState::default();
+
+        let snapshot = state
+            .create_terminal(
+                "term-1".to_string(),
+                "connection-1".to_string(),
+                "dev".to_string(),
+                TerminalSize::clamped(80, 24),
+            )
+            .await;
+
+        assert_eq!(snapshot.terminal_id, "term-1");
+        assert_eq!(snapshot.connection_id, "connection-1");
+        assert_eq!(snapshot.host_alias, "dev");
+        assert_eq!(snapshot.phase, TerminalPhase::Starting);
+        assert_eq!(state.terminal_snapshot("term-1").await, Some(snapshot));
+    }
+
+    #[tokio::test]
+    async fn resizes_terminal_sessions_with_clamped_dimensions() {
+        let state = AppState::default();
+        state
+            .create_terminal(
+                "term-1".to_string(),
+                "connection-1".to_string(),
+                "dev".to_string(),
+                TerminalSize::clamped(80, 24),
+            )
+            .await;
+
+        let resized = state
+            .resize_terminal("term-1", TerminalSize::clamped(999, 1))
+            .await
+            .unwrap();
+
+        assert_eq!(resized.size, TerminalSize { cols: 500, rows: 5 });
+        assert_eq!(
+            state.terminal_snapshot("term-1").await.unwrap().size,
+            TerminalSize { cols: 500, rows: 5 },
+        );
+    }
+
+    #[tokio::test]
+    async fn stops_and_removes_terminal_sessions() {
+        let state = AppState::default();
+        state
+            .create_terminal(
+                "term-1".to_string(),
+                "connection-1".to_string(),
+                "dev".to_string(),
+                TerminalSize::clamped(80, 24),
+            )
+            .await;
+        state.mark_terminal_running("term-1").await;
+
+        let stopped = state.stop_terminal("term-1").await.unwrap();
+
+        assert_eq!(stopped.phase, TerminalPhase::Stopped);
+        assert_eq!(stopped.message, "Stopped");
+        assert!(state.terminal_snapshot("term-1").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn removes_terminals_for_disconnected_connections() {
+        let state = AppState::default();
+        state
+            .create_terminal(
+                "term-1".to_string(),
+                "connection-1".to_string(),
+                "dev".to_string(),
+                TerminalSize::clamped(80, 24),
+            )
+            .await;
+        state
+            .create_terminal(
+                "term-2".to_string(),
+                "connection-2".to_string(),
+                "prod".to_string(),
+                TerminalSize::clamped(120, 30),
+            )
+            .await;
+
+        state.stop_terminals_for_connection("connection-1").await;
+
+        assert!(state.terminal_snapshot("term-1").await.is_none());
+        assert!(state.terminal_snapshot("term-2").await.is_some());
     }
 }

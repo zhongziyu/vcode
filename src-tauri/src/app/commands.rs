@@ -10,6 +10,7 @@ use crate::remote_fs::types::{
 };
 use crate::ssh::config::{read_ssh_hosts, SshHost};
 use crate::ssh::session::connect_sftp;
+use crate::terminal::types::{TerminalSize, TerminalSnapshot, TerminalStarted};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -469,9 +470,109 @@ pub async fn save_file(
     crate::remote_fs::openssh_backend::save_file(&sftp, request).await
 }
 
+#[tauri::command]
+pub async fn start_terminal(
+    connection_id: String,
+    cols: u16,
+    rows: u16,
+    state: State<'_, AppState>,
+) -> Result<TerminalStarted, CommandError> {
+    let host_alias = state
+        .connection_host_alias(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let terminal_id = uuid::Uuid::new_v4().to_string();
+
+    state
+        .create_terminal(
+            terminal_id.clone(),
+            connection_id,
+            host_alias,
+            TerminalSize::clamped(cols, rows),
+        )
+        .await;
+
+    let snapshot = state
+        .mark_terminal_running(&terminal_id)
+        .await
+        .ok_or_else(|| missing_terminal(terminal_id.clone()))?;
+
+    Ok(TerminalStarted {
+        terminal_id,
+        snapshot,
+    })
+}
+
+#[tauri::command]
+pub async fn get_terminal(
+    terminal_id: String,
+    state: State<'_, AppState>,
+) -> Result<TerminalSnapshot, CommandError> {
+    state
+        .terminal_snapshot(&terminal_id)
+        .await
+        .ok_or_else(|| missing_terminal(terminal_id))
+}
+
+#[tauri::command]
+pub async fn write_terminal(
+    terminal_id: String,
+    data: String,
+    state: State<'_, AppState>,
+) -> Result<bool, CommandError> {
+    const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
+
+    let is_active = state
+        .terminal_is_active(&terminal_id)
+        .await
+        .ok_or_else(|| missing_terminal(terminal_id.clone()))?;
+    if !is_active {
+        return Err(CommandError::RemoteFs {
+            message: format!("Terminal {terminal_id} is not running"),
+        });
+    }
+    if data.len() > MAX_TERMINAL_INPUT_BYTES {
+        return Err(CommandError::RemoteFs {
+            message: "Terminal input is too large".to_string(),
+        });
+    }
+
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn resize_terminal(
+    terminal_id: String,
+    cols: u16,
+    rows: u16,
+    state: State<'_, AppState>,
+) -> Result<TerminalSnapshot, CommandError> {
+    state
+        .resize_terminal(&terminal_id, TerminalSize::clamped(cols, rows))
+        .await
+        .ok_or_else(|| missing_terminal(terminal_id))
+}
+
+#[tauri::command]
+pub async fn stop_terminal(
+    terminal_id: String,
+    state: State<'_, AppState>,
+) -> Result<TerminalSnapshot, CommandError> {
+    state
+        .stop_terminal(&terminal_id)
+        .await
+        .ok_or_else(|| missing_terminal(terminal_id))
+}
+
 fn missing_delete_task(task_id: String) -> CommandError {
     CommandError::RemoteFs {
         message: format!("No delete task for id: {task_id}"),
+    }
+}
+
+fn missing_terminal(terminal_id: String) -> CommandError {
+    CommandError::RemoteFs {
+        message: format!("No terminal for id: {terminal_id}"),
     }
 }
 

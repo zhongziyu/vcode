@@ -2,6 +2,7 @@ mod app;
 mod platform;
 mod remote_fs;
 mod ssh;
+mod terminal;
 
 pub fn run() {
     tauri::Builder::default()
@@ -44,6 +45,11 @@ pub fn run() {
             app::commands::read_file_window,
             app::commands::stat_path,
             app::commands::save_file,
+            app::commands::start_terminal,
+            app::commands::get_terminal,
+            app::commands::write_terminal,
+            app::commands::resize_terminal,
+            app::commands::stop_terminal,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run vcode");
