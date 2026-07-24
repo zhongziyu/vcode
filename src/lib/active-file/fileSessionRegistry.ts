@@ -6,6 +6,9 @@ import type {
 } from "../api/api";
 import type { ActiveMode } from "../large-file/largeFileTypes";
 import {
+  isSameOrNestedRemotePath as sharedIsSameOrNestedRemotePath,
+} from "../shared/remotePath";
+import {
   applySaveSuccess,
   createFileSession,
   openEditorFileSession,
@@ -530,10 +533,5 @@ function replacementActiveSessionId(
 }
 
 function isSameOrNestedRemotePath(path: string, possibleParent: string) {
-  return path === possibleParent || isRemotePathInside(path, possibleParent);
-}
-
-function isRemotePathInside(path: string, possibleParent: string) {
-  const parent = possibleParent.endsWith("/") ? possibleParent : `${possibleParent}/`;
-  return path.startsWith(parent);
+  return sharedIsSameOrNestedRemotePath(path, possibleParent);
 }

@@ -3,6 +3,7 @@
   import { ArrowUp, Folder } from "lucide-svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import type { RemoteEntry } from "../api/api";
+  import { parentRemotePath } from "../shared/remotePath";
   import type { ContextMenuItem, CreateEntryKind, DirectoryChange, TreeRow } from "./fileTreeTypes";
   import {
     DEFAULT_MAX_CACHED_TREE_DIRECTORIES,
@@ -734,29 +735,6 @@
       x: Math.min(Math.max(clientX, padding), maxX),
       y: Math.min(Math.max(clientY, padding), maxY),
     };
-  }
-
-  function parentRemotePath(path: string) {
-    if (!path || path === "/") {
-      return "/";
-    }
-
-    if (path === ".") {
-      return ".";
-    }
-
-    const normalized = path.replace(/\/+$/, "");
-    const slashIndex = normalized.lastIndexOf("/");
-
-    if (slashIndex < 0) {
-      return ".";
-    }
-
-    if (slashIndex === 0) {
-      return "/";
-    }
-
-    return normalized.slice(0, slashIndex);
   }
 
   function errorMessage(error: unknown) {

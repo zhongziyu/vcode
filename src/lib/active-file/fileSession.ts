@@ -7,6 +7,7 @@ import type {
   TextEncoding,
 } from "../api/api";
 import type { ActiveMode } from "../large-file/largeFileTypes";
+import { isRemotePathInside as sharedIsRemotePathInside } from "../shared/remotePath";
 
 export type FileSession = {
   path: string;
@@ -236,6 +237,5 @@ export function applySaveSuccess(
 }
 
 function isRemotePathInside(path: string, possibleParent: string) {
-  const parent = possibleParent.endsWith("/") ? possibleParent : `${possibleParent}/`;
-  return path.startsWith(parent);
+  return sharedIsRemotePathInside(path, possibleParent);
 }

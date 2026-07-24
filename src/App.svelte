@@ -132,6 +132,11 @@
   } from "./lib/large-file/largeFileTypes";
   import { formatBytes } from "./lib/shared/format";
   import {
+    basenameRemotePath,
+    isRemotePathInside,
+    parentRemotePath,
+  } from "./lib/shared/remotePath";
+  import {
     createFileSession,
     discardFileSessionChanges,
     markFileSessionDirty,
@@ -164,7 +169,6 @@
     getFileSessionFeedback,
     retainFileSessionFeedback,
     setFileSessionFeedback,
-    setLastSaveFailure,
     setRemoteChangeNotice,
     updateFileSessionFeedback,
     type FileSessionFeedback,
@@ -173,11 +177,15 @@
   import {
     beginSaveWorkflow,
     canRetrySaveFailure,
-    rememberSaveFailure,
     resolveSaveFailureWorkflow,
-    resolveSaveSuccessWorkflow,
+    type SaveFailureWorkflowOutcome,
     type SaveRetryState,
   } from "./lib/save/saveWorkflow";
+  import {
+    resolveSaveFailureApplication,
+    resolveSaveSuccessApplication,
+    type SaveEditorLiveTextEffect,
+  } from "./lib/save/saveApplicationWorkflow";
   import type { RemoteChangeNotice } from "./lib/save/remoteChange";
   import {
     beginRemoteChangeCheck,
@@ -215,13 +223,16 @@
   import {
     applyDirectoryLoadSuccess,
     beginDirectoryLoad,
-    beginDirectoryRefreshAfterChange,
     connectDirectorySession,
     createDirectorySession,
     resetDirectorySession,
     resolveDirectoryLoadFailure,
     type DirectorySession,
   } from "./lib/directory/directorySession";
+  import {
+    beginDirectoryRefreshAfterMutation,
+    type DirectoryMutation,
+  } from "./lib/directory/directoryMutationWorkflow";
   import {
     applyConnectAttemptStarted,
     beginConnectAttempt,
@@ -935,7 +946,7 @@
     try {
       if (kind === "file") {
         const entry = await createFile(connectionId, parent, name);
-        await refreshDirectoryAfterChange(parent);
+        await refreshDirectoryAfterMutation({ kind: "create", parentPath: parent });
         const request = beginRemoteOpenRequest("editorOpen", entry.path);
         if (request) {
           const openResult = await readEditorFileForRequest(request);
@@ -949,7 +960,7 @@
         }
       } else {
         const entry = await createDir(connectionId, parent, name);
-        await refreshDirectoryAfterChange(parent);
+        await refreshDirectoryAfterMutation({ kind: "create", parentPath: parent });
         status = `Created ${entry.name}`;
       }
 
@@ -1018,7 +1029,7 @@
 
     try {
       const renamed = await renameEntry(connectionId, oldPath, newName);
-      await refreshDirectoryAfterChange(parentRemotePath(oldPath));
+      await refreshDirectoryAfterMutation({ kind: "rename", path: oldPath });
       applyRenamedActivePath(oldPath, renamed);
       renameEntryTarget = null;
       status = `Renamed ${target.name} to ${renamed.name}`;
@@ -1115,7 +1126,7 @@
         await syncDeleteTaskSnapshot(started.taskId);
       } else {
         const deleted = await deleteEntry(connectionId, target.path);
-        await refreshDirectoryAfterChange(parentRemotePath(deleted.path));
+        await refreshDirectoryAfterMutation({ kind: "delete", path: deleted.path });
         applyDeletedActivePath(deleted.path);
         deleteEntryTarget = null;
         deleteEntryPrompt = null;
@@ -1267,7 +1278,7 @@
     deleteTaskTerminalHandledTaskId = snapshot.taskId;
 
     try {
-      await refreshDirectoryAfterChange(parentRemotePath(snapshot.rootPath));
+      await refreshDirectoryAfterMutation({ kind: "delete", path: snapshot.rootPath });
     } catch (error) {
       status = errorMessage(error);
     }
@@ -1649,9 +1660,14 @@
     }
   }
 
-  async function refreshDirectoryAfterChange(path: string) {
-    const plan = beginDirectoryRefreshAfterChange(directorySession, path);
+  async function refreshDirectoryAfterMutation(mutation: DirectoryMutation) {
+    const plan = beginDirectoryRefreshAfterMutation(directorySession, mutation);
+    await applyDirectoryRefreshPlan(plan);
+  }
 
+  async function applyDirectoryRefreshPlan(
+    plan: ReturnType<typeof beginDirectoryRefreshAfterMutation>,
+  ) {
     if (plan.kind === "notConnected") {
       throw new Error("Not connected");
     }
@@ -1870,9 +1886,7 @@
     }
 
     status = `Saving ${prepared.snapshot.path}`;
-    let conflictPath = "";
-    let conflictDetails: SaveConflictDetails | null = null;
-    let failureMessage = "";
+    let saveFailure: SaveFailureWorkflowOutcome | null = null;
 
     try {
       const result = await saveFile(connectionId, prepared.request);
@@ -1883,92 +1897,79 @@
         session.editorText,
       );
       const latestSession = fileSessionRegistry.sessionsById[sessionId];
-      if (!latestSession) {
-        status = `Saved ${prepared.snapshot.path}; file tab closed`;
-        return true;
-      }
-
-      const saveOutcome = resolveSaveSuccessWorkflow(
+      const saveApplication = resolveSaveSuccessApplication({
         latestSession,
-        prepared.snapshot,
+        snapshot: prepared.snapshot,
         result,
-      );
-      replaceFileSession(sessionId, saveOutcome.session);
+        liveTextBeforeSaveResult,
+      });
 
-      if (saveOutcome.kind === "saved" || saveOutcome.kind === "overwritten") {
-        editorLiveTextState = clearEditorLiveText(editorLiveTextState, sessionId);
-      } else if (
-        saveOutcome.kind === "localEditsRemain" &&
-        liveTextBeforeSaveResult !== prepared.snapshot.text
-      ) {
-        editorLiveTextState = setEditorLiveText(
-          editorLiveTextState,
-          sessionId,
-          liveTextBeforeSaveResult,
-        );
-      }
-
-      setFileSessionFeedbackForSession(sessionId, createFileSessionFeedback());
-
-      if (saveOutcome.kind === "staleActiveFile") {
-        status = `Saved ${saveOutcome.path}; active file changed`;
+      if (saveApplication.kind === "tabClosed") {
+        status = saveApplication.status;
         return true;
       }
 
-      const savedStatus = saveOutcome.kind === "overwritten"
-        ? `Overwrote remote file (${formatBytes(saveOutcome.metadata.size)})`
-        : `Saved ${formatBytes(saveOutcome.metadata.size)}`;
-
-      if (saveOutcome.kind === "localEditsRemain") {
-        status = `${savedStatus}; local edits remain`;
-      } else {
-        status = savedStatus;
-      }
+      replaceFileSession(sessionId, saveApplication.session);
+      applySaveEditorLiveTextEffect(sessionId, saveApplication.editorLiveTextEffect);
+      setFileSessionFeedbackForSession(sessionId, saveApplication.feedback);
+      status = saveApplication.status;
     } catch (error) {
-      const failure = resolveSaveFailureWorkflow({
+      saveFailure = resolveSaveFailureWorkflow({
         snapshot: prepared.snapshot,
         isConflict: isConflictError(error),
         details: commandErrorDetails(error),
         message: errorMessage(error),
       });
-
-      if (failure.kind === "conflict") {
-        conflictPath = failure.path;
-        conflictDetails = failure.details;
-      } else {
-        failureMessage = failure.message;
-      }
     } finally {
       finishOperation(operation);
     }
 
-    if (conflictPath) {
-      setFileSessionFeedbackForSession(sessionId, {
-        remoteChangeNotice: conflictDetails
-          ? {
-              kind: "changed",
-              path: conflictPath,
-              details: conflictDetails,
-            }
-          : feedback.remoteChangeNotice,
-        lastSaveFailure: null,
-      });
-      status = "Remote file changed";
-      return resolveSaveConflict(conflictPath, conflictDetails, sessionId);
+    const failureApplication = saveFailure
+      ? resolveSaveFailureApplication({
+        failure: saveFailure,
+        session,
+        snapshot: prepared.snapshot,
+        feedback: getFileSessionFeedback(fileSessionFeedbackState, sessionId),
+      })
+      : null;
+
+    if (failureApplication?.kind === "conflict") {
+      setFileSessionFeedbackForSession(sessionId, failureApplication.feedback);
+      status = failureApplication.status;
+      return resolveSaveConflict(
+        failureApplication.path,
+        failureApplication.details,
+        sessionId,
+      );
     }
 
-    if (failureMessage) {
-      updateFileSessionFeedbackForSession(sessionId, (nextFeedback) =>
-        setLastSaveFailure(
-          nextFeedback,
-          rememberSaveFailure(session, prepared.snapshot.path, failureMessage),
-        ),
-      );
-      status = failureMessage;
+    if (failureApplication?.kind === "failed") {
+      setFileSessionFeedbackForSession(sessionId, failureApplication.feedback);
+      status = failureApplication.status;
       return false;
     }
 
     return true;
+  }
+
+  function applySaveEditorLiveTextEffect(
+    sessionId: FileSessionId,
+    effect: SaveEditorLiveTextEffect,
+  ) {
+    switch (effect.kind) {
+      case "clear":
+        editorLiveTextState = clearEditorLiveText(editorLiveTextState, sessionId);
+        return;
+      case "set":
+        editorLiveTextState = setEditorLiveText(
+          editorLiveTextState,
+          sessionId,
+          effect.text,
+        );
+        return;
+      case "unchanged":
+        return;
+    }
   }
 
   async function checkActiveRemoteChange() {
@@ -3357,48 +3358,6 @@
   function resetConnection() {
     applyDirectorySession(resetDirectorySession(directorySession));
     clearActiveFile("");
-  }
-
-  function parentRemotePath(path: string) {
-    if (!path || path === "/") {
-      return "/";
-    }
-
-    if (path === ".") {
-      return "/";
-    }
-
-    const normalized = path.replace(/\/+$/, "");
-    const slashIndex = normalized.lastIndexOf("/");
-
-    if (slashIndex < 0) {
-      return ".";
-    }
-
-    if (slashIndex === 0) {
-      return "/";
-    }
-
-    return normalized.slice(0, slashIndex);
-  }
-
-  function basenameRemotePath(path: string) {
-    const normalized = path.replace(/\/+$/, "");
-    if (!normalized || normalized === "/") {
-      return "/";
-    }
-
-    const slashIndex = normalized.lastIndexOf("/");
-    if (slashIndex < 0) {
-      return normalized;
-    }
-
-    return normalized.slice(slashIndex + 1) || normalized;
-  }
-
-  function isRemotePathInside(path: string, possibleParent: string) {
-    const parent = possibleParent.endsWith("/") ? possibleParent : `${possibleParent}/`;
-    return path.startsWith(parent);
   }
 
   function hasDirtySessions(registry: FileSessionRegistryState) {
