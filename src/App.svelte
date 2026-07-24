@@ -339,6 +339,7 @@
   const DELETE_TASK_POLL_MS = 400;
   const DEFAULT_TERMINAL_COLS = 80;
   const DEFAULT_TERMINAL_ROWS = 24;
+  const TERMINAL_START_TIMEOUT_MS = 5000;
 
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
@@ -1493,6 +1494,22 @@
     const requestConnectionId = terminalPanelState.connectionId;
     terminalPanelState = markTerminalPanelStarting(terminalPanelState);
     status = terminalPanelState.message;
+    let startTimedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      if (
+        requestId !== terminalStartRequest ||
+        terminalPanelState.status !== "starting" ||
+        terminalPanelState.connectionId !== requestConnectionId
+      ) {
+        return;
+      }
+
+      startTimedOut = true;
+      terminalStartRequest += 1;
+      const message = "Terminal start timed out: backend did not return from start_terminal";
+      terminalPanelState = markTerminalPanelFailed(terminalPanelState, message);
+      status = message;
+    }, TERMINAL_START_TIMEOUT_MS);
 
     try {
       const started = await startTerminal(
@@ -1500,7 +1517,9 @@
         Math.max(20, Math.floor(cols)),
         Math.max(5, Math.floor(rows)),
       );
+      window.clearTimeout(timeoutId);
       if (
+        startTimedOut ||
         requestId !== terminalStartRequest ||
         !terminalPanelState.open ||
         terminalPanelState.connectionId !== requestConnectionId
@@ -1512,6 +1531,7 @@
       terminalPanelState = applyTerminalPanelSnapshot(terminalPanelState, started.snapshot);
       status = terminalPanelState.message;
     } catch (error) {
+      window.clearTimeout(timeoutId);
       if (requestId !== terminalStartRequest) {
         return;
       }
