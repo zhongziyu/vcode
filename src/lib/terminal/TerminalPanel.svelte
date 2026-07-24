@@ -30,13 +30,20 @@
   let previousFocusRequest = 0;
   let previousOutputSerial = -1;
   let pendingOutput = "";
+  let hasOutput = false;
+  let observedGeneration = -1;
 
   $: if (state.open && state.focusRequest !== previousFocusRequest) {
     previousFocusRequest = state.focusRequest;
     void tick().then(() => {
-      terminal?.focus();
-      viewportElement?.focus({ preventScroll: true });
+      focusTerminal();
     });
+  }
+
+  $: if (state.generation !== observedGeneration) {
+    observedGeneration = state.generation;
+    pendingOutput = "";
+    hasOutput = false;
   }
 
   $: if (shouldShowTerminalEmulator()) {
@@ -57,6 +64,7 @@
   $: if (output && output.serial !== previousOutputSerial) {
     previousOutputSerial = output.serial;
     if (output.terminalId === state.terminalId) {
+      hasOutput = true;
       if (terminal) {
         terminal.write(output.data);
       } else {
@@ -183,10 +191,89 @@
     fitAddon = null;
     terminalGeneration = -1;
     pendingOutput = "";
+    hasOutput = false;
   }
 
   function focusTerminal() {
-    terminal?.focus();
+    if (terminal && hasOutput) {
+      terminal.focus();
+      return;
+    }
+
+    viewportElement?.focus({ preventScroll: true });
+  }
+
+  function handleFallbackKeydown(event: KeyboardEvent) {
+    if (!shouldShowTerminalEmulator() || document.activeElement !== viewportElement) {
+      return;
+    }
+
+    const data = terminalKeyData(event);
+    if (!data) {
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    void onInput(data);
+  }
+
+  function handleFallbackPaste(event: ClipboardEvent) {
+    if (!shouldShowTerminalEmulator() || document.activeElement !== viewportElement) {
+      return;
+    }
+
+    const data = event.clipboardData?.getData("text") ?? "";
+    if (!data) {
+      return;
+    }
+
+    event.preventDefault();
+    void onInput(data);
+  }
+
+  function terminalKeyData(event: KeyboardEvent) {
+    if (event.ctrlKey && !event.altKey && !event.metaKey) {
+      const key = event.key.toLowerCase();
+      if (key === "c") return "\x03";
+      if (key === "d") return "\x04";
+      if (key === "l") return "\x0c";
+    }
+
+    switch (event.key) {
+      case "Enter":
+        return "\r";
+      case "Backspace":
+        return "\x7f";
+      case "Tab":
+        return "\t";
+      case "ArrowUp":
+        return "\x1b[A";
+      case "ArrowDown":
+        return "\x1b[B";
+      case "ArrowRight":
+        return "\x1b[C";
+      case "ArrowLeft":
+        return "\x1b[D";
+      case "Home":
+        return "\x1b[H";
+      case "End":
+        return "\x1b[F";
+      default:
+        if (!event.ctrlKey && !event.metaKey && event.key.length === 1) {
+          return event.key;
+        }
+
+        return "";
+    }
+  }
+
+  function terminalFallbackLine() {
+    if (state.status === "running" && !hasOutput) {
+      return "Connected |";
+    }
+
+    return terminalPanelBodyLine(state);
   }
 </script>
 
@@ -215,11 +302,13 @@
       aria-readonly="true"
       tabindex="0"
       onpointerdown={focusTerminal}
+      onkeydown={handleFallbackKeydown}
+      onpaste={handleFallbackPaste}
     >
       {#if shouldShowTerminalEmulator()}
         <div class="terminal-xterm" bind:this={terminalElement}></div>
-        {#if !terminal && terminalPanelBodyLine(state)}
-          <pre class="terminal-placeholder">{terminalPanelBodyLine(state)}</pre>
+        {#if (!terminal || !hasOutput) && terminalFallbackLine()}
+          <pre class="terminal-placeholder">{terminalFallbackLine()}</pre>
         {/if}
       {:else if terminalPanelBodyLine(state)}
         <pre>{terminalPanelBodyLine(state)}</pre>
