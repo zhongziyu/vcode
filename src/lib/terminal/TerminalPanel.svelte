@@ -29,6 +29,7 @@
   let terminalGeneration = -1;
   let previousFocusRequest = 0;
   let previousOutputSerial = -1;
+  let pendingOutput = "";
 
   $: if (state.open && state.focusRequest !== previousFocusRequest) {
     previousFocusRequest = state.focusRequest;
@@ -55,8 +56,12 @@
 
   $: if (output && output.serial !== previousOutputSerial) {
     previousOutputSerial = output.serial;
-    if (terminal && output.terminalId === state.terminalId) {
-      terminal.write(output.data);
+    if (output.terminalId === state.terminalId) {
+      if (terminal) {
+        terminal.write(output.data);
+      } else {
+        pendingOutput += output.data;
+      }
     }
   }
 
@@ -145,6 +150,10 @@
       });
       resizeObserver.observe(terminalElement);
       fitTerminal();
+      if (pendingOutput) {
+        terminal.write(pendingOutput);
+        pendingOutput = "";
+      }
       terminal.focus();
       void onReady(terminal.cols, terminal.rows);
     } catch (error) {
@@ -173,6 +182,7 @@
     terminal = null;
     fitAddon = null;
     terminalGeneration = -1;
+    pendingOutput = "";
   }
 
   function focusTerminal() {
@@ -208,6 +218,9 @@
     >
       {#if shouldShowTerminalEmulator()}
         <div class="terminal-xterm" bind:this={terminalElement}></div>
+        {#if !terminal && terminalPanelBodyLine(state)}
+          <pre class="terminal-placeholder">{terminalPanelBodyLine(state)}</pre>
+        {/if}
       {:else if terminalPanelBodyLine(state)}
         <pre>{terminalPanelBodyLine(state)}</pre>
       {/if}

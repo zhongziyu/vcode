@@ -337,6 +337,8 @@
 
   const DELETE_TASK_INITIAL_POLL_MS = 100;
   const DELETE_TASK_POLL_MS = 400;
+  const DEFAULT_TERMINAL_COLS = 80;
+  const DEFAULT_TERMINAL_ROWS = 24;
 
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
@@ -1448,6 +1450,9 @@
       terminalConnectionSnapshot(),
     );
     status = terminalPanelState.open ? terminalPanelState.message : "Terminal closed";
+    if (terminalPanelState.open) {
+      void startTerminalPanelSession(DEFAULT_TERMINAL_COLS, DEFAULT_TERMINAL_ROWS);
+    }
   }
 
   async function closeTerminalPanelView() {
@@ -1542,6 +1547,17 @@
       await resizeTerminal(terminalId, Math.max(20, Math.floor(cols)), Math.max(5, Math.floor(rows)));
     } catch (error) {
       status = errorMessage(error);
+    }
+  }
+
+  async function handleTerminalReady(cols: number, rows: number) {
+    if (terminalPanelState.status === "ready") {
+      await startTerminalPanelSession(cols, rows);
+      return;
+    }
+
+    if (terminalPanelState.status === "running") {
+      await resizeTerminalView(cols, rows);
     }
   }
 
@@ -3811,7 +3827,7 @@
         state={terminalPanelState}
         output={terminalOutput}
         onClose={closeTerminalPanelView}
-        onReady={startTerminalPanelSession}
+        onReady={handleTerminalReady}
         onInput={writeTerminalData}
         onResize={resizeTerminalView}
         onError={handleTerminalPanelError}

@@ -482,6 +482,7 @@ textarea {
 }
 
 .terminal-viewport {
+  position: relative;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -524,6 +525,17 @@ textarea {
 
 .terminal-xterm .xterm-screen {
   width: 100%;
+}
+
+.terminal-placeholder {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: 1;
+  margin: 0;
+  color: #8a8a8a;
+  font: inherit;
+  pointer-events: none;
 }
 
 .tabs {
