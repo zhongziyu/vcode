@@ -14,6 +14,7 @@
   import FileTree from "./lib/tree/FileTree.svelte";
   import LargeFileViewer from "./lib/large-file/LargeFileViewer.svelte";
   import StatusBar from "./lib/status/StatusBar.svelte";
+  import TerminalPanel from "./lib/terminal/TerminalPanel.svelte";
   import CreateEntryDialog from "./lib/dialogs/CreateEntryDialog.svelte";
   import DeleteEntryDialog from "./lib/dialogs/DeleteEntryDialog.svelte";
   import DirtyChangesDialog from "./lib/dialogs/DirtyChangesDialog.svelte";
@@ -303,6 +304,14 @@
     validateCreateEntryName,
     validateRenameEntryName,
   } from "./lib/tree/createEntryModel";
+  import {
+    closeTerminalPanel,
+    createTerminalPanelState,
+    isTerminalToggleShortcut,
+    syncTerminalPanelConnection,
+    toggleTerminalPanel as toggleTerminalPanelState,
+    type TerminalPanelState,
+  } from "./lib/terminal/terminalPanelModel";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
@@ -320,6 +329,7 @@
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
   let selectedHost = "";
+  let connectedHostAlias = "";
   let directorySession: DirectorySession = createDirectorySession();
   let connectionId = directorySession.connectionId;
   let currentPath = directorySession.currentPath;
@@ -332,6 +342,7 @@
   let canStopConnection = false;
   let status = "Idle";
   let openFileWorkflow: OpenFileWorkflowState = createOpenFileWorkflowState();
+  let terminalPanelState: TerminalPanelState = createTerminalPanelState();
   let fileSessionRegistry: FileSessionRegistryState = createFileSessionRegistry();
   let fileSession: FileSession = createFileSession();
   let editorLiveTextState: EditorLiveTextState = createEditorLiveTextState();
@@ -511,6 +522,13 @@
     restoreSidebarWidth();
 
     const handleKeydown = (event: KeyboardEvent) => {
+      if (isTerminalToggleShortcut(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleTerminalPanel();
+        return;
+      }
+
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
         requestActiveSave();
@@ -520,7 +538,7 @@
     let unlistenClose: (() => void) | undefined;
     let unlistenDeleteTaskProgress: (() => void) | undefined;
 
-    window.addEventListener("keydown", handleKeydown);
+    window.addEventListener("keydown", handleKeydown, true);
     if ("__TAURI_INTERNALS__" in window) {
       const appWindow = getCurrentWindow();
       void listen<DeleteTaskSnapshot>("delete_task_progress", (event) => {
@@ -569,7 +587,7 @@
 
     return () => {
       alive = false;
-      window.removeEventListener("keydown", handleKeydown);
+      window.removeEventListener("keydown", handleKeydown, true);
       unlistenClose?.();
       unlistenDeleteTaskProgress?.();
       stopDeleteTaskPoll();
@@ -838,9 +856,11 @@
     connectionOperationToken = null;
 
     if (outcome.kind === "connected") {
+      connectedHostAlias = outcome.hostAlias;
       applyDirectorySession(
         connectDirectorySession(directorySession, outcome.connectionId, outcome.rootPath),
       );
+      syncTerminalConnection();
       clearActiveFile("");
       status = `Connected to ${outcome.hostAlias}`;
       await loadDirectory(outcome.rootPath);
@@ -1348,6 +1368,33 @@
 
   function updateStatus(message: string) {
     status = message;
+  }
+
+  function terminalConnectionSnapshot() {
+    return {
+      connectionId,
+      hostAlias: connectedHostAlias || selectedHost,
+    };
+  }
+
+  function syncTerminalConnection() {
+    terminalPanelState = syncTerminalPanelConnection(
+      terminalPanelState,
+      terminalConnectionSnapshot(),
+    );
+  }
+
+  function toggleTerminalPanel() {
+    terminalPanelState = toggleTerminalPanelState(
+      terminalPanelState,
+      terminalConnectionSnapshot(),
+    );
+    status = terminalPanelState.open ? terminalPanelState.message : "Terminal closed";
+  }
+
+  function closeTerminalPanelView() {
+    terminalPanelState = closeTerminalPanel(terminalPanelState);
+    status = "Terminal closed";
   }
 
   function applyAppOperation(nextOperation: AppOperationState) {
@@ -3357,6 +3404,8 @@
 
   function resetConnection() {
     applyDirectorySession(resetDirectorySession(directorySession));
+    connectedHostAlias = "";
+    syncTerminalConnection();
     clearActiveFile("");
   }
 
@@ -3566,6 +3615,10 @@
           </div>
         {/if}
       </div>
+      <TerminalPanel
+        state={terminalPanelState}
+        onClose={closeTerminalPanelView}
+      />
     </section>
   </section>
 

@@ -386,7 +386,7 @@ textarea {
 
 .editor-pane {
   display: grid;
-  grid-template-rows: 34px minmax(0, 1fr);
+  grid-template-rows: 34px minmax(0, 1fr) auto;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -413,6 +413,95 @@ textarea {
 .hidden-pane {
   visibility: hidden;
   pointer-events: none;
+}
+
+.terminal-panel {
+  display: grid;
+  grid-template-rows: 30px minmax(0, 1fr);
+  height: 220px;
+  min-width: 0;
+  min-height: 0;
+  border-top: 1px solid #3c3c3c;
+  background: #1e1e1e;
+  color: #d4d4d4;
+}
+
+.terminal-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0 8px;
+  border-bottom: 1px solid #2d2d30;
+  background: #252526;
+}
+
+.terminal-title {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: #cccccc;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.terminal-title span,
+.terminal-state {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-state {
+  flex: 0 1 auto;
+  max-width: 45%;
+  color: #969696;
+  font-size: 12px;
+}
+
+.terminal-close-button {
+  display: inline-flex;
+  flex: 0 0 24px;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #969696;
+}
+
+.terminal-close-button:hover,
+.terminal-close-button:focus-visible {
+  background: #3f3f46;
+  color: #ffffff;
+  outline: none;
+}
+
+.terminal-viewport {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.terminal-viewport:focus-visible {
+  outline: 1px solid #007fd4;
+  outline-offset: -1px;
+}
+
+.terminal-viewport pre {
+  margin: 0;
+  font: inherit;
 }
 
 .tabs {
