@@ -316,6 +316,7 @@
     createTerminalPanelState,
     isTerminalToggleShortcut,
     markTerminalPanelFailed,
+    markTerminalPanelRunning,
     markTerminalPanelStarting,
     markTerminalPanelStopped,
     syncTerminalPanelConnection,
@@ -1545,6 +1546,10 @@
   }
 
   function handleTerminalOutput(payload: TerminalOutput) {
+    if (shouldBindStartingTerminalEvent(payload.terminalId)) {
+      terminalPanelState = markTerminalPanelRunning(terminalPanelState, payload.terminalId);
+    }
+
     if (payload.terminalId !== terminalPanelState.terminalId) {
       return;
     }
@@ -1558,12 +1563,25 @@
   }
 
   function handleTerminalExit(payload: TerminalExit) {
+    if (shouldBindStartingTerminalEvent(payload.terminalId)) {
+      terminalPanelState = markTerminalPanelRunning(terminalPanelState, payload.terminalId);
+    }
+
     if (payload.terminalId !== terminalPanelState.terminalId) {
       return;
     }
 
     terminalPanelState = markTerminalPanelStopped(terminalPanelState, payload.message);
     status = payload.message;
+  }
+
+  function shouldBindStartingTerminalEvent(terminalId: string) {
+    return (
+      Boolean(terminalId) &&
+      terminalPanelState.open &&
+      terminalPanelState.status === "starting" &&
+      !terminalPanelState.terminalId
+    );
   }
 
   function handleTerminalPanelError(message: string) {

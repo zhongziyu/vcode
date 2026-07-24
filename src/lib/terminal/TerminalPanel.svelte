@@ -174,6 +174,10 @@
     fitAddon = null;
     terminalGeneration = -1;
   }
+
+  function focusTerminal() {
+    terminal?.focus();
+  }
 </script>
 
 {#if state.open}
@@ -200,6 +204,7 @@
       aria-multiline="true"
       aria-readonly="true"
       tabindex="0"
+      onpointerdown={focusTerminal}
     >
       {#if shouldShowTerminalEmulator()}
         <div class="terminal-xterm" bind:this={terminalElement}></div>
