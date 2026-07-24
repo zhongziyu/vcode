@@ -1,0 +1,221 @@
+use std::{
+    io::{Read, Write},
+    sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
+};
+
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::app::state::AppState;
+use crate::terminal::types::{TerminalExit, TerminalOutput, TerminalSize};
+
+pub type TerminalWriter = Arc<Mutex<Box<dyn Write + Send>>>;
+
+pub struct TerminalProcess {
+    master: Mutex<Box<dyn MasterPty + Send>>,
+    writer: TerminalWriter,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    _reader_thread: JoinHandle<()>,
+    _wait_thread: JoinHandle<()>,
+}
+
+impl std::fmt::Debug for TerminalProcess {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TerminalProcess")
+            .finish_non_exhaustive()
+    }
+}
+
+impl TerminalProcess {
+    pub fn spawn_ssh(
+        terminal_id: String,
+        host_alias: String,
+        size: TerminalSize,
+        app: AppHandle,
+    ) -> Result<Self, String> {
+        validate_terminal_host_alias(&host_alias)?;
+
+        let pty_system = NativePtySystem::default();
+        let pair = pty_system
+            .openpty(pty_size(size))
+            .map_err(|error| format!("Failed to open terminal PTY: {error}"))?;
+        let mut command = CommandBuilder::new("ssh");
+        command.arg("-tt");
+        command.arg(&host_alias);
+        command.env("TERM", "xterm-256color");
+
+        let mut child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(|error| format!("Failed to start ssh terminal: {error}"))?;
+        let killer = child.clone_killer();
+        drop(pair.slave);
+
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|error| format!("Failed to read terminal output: {error}"))?;
+        let writer =
+            Arc::new(Mutex::new(pair.master.take_writer().map_err(|error| {
+                format!("Failed to write terminal input: {error}")
+            })?));
+
+        let output_app = app.clone();
+        let output_terminal_id = terminal_id.clone();
+        let reader_thread = thread::spawn(move || {
+            let mut buffer = [0_u8; 8192];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(byte_count) => {
+                        let data = String::from_utf8_lossy(&buffer[..byte_count]).to_string();
+                        let _ = output_app.emit(
+                            "terminal_output",
+                            TerminalOutput {
+                                terminal_id: output_terminal_id.clone(),
+                                data,
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        let _ = output_app.emit(
+                            "terminal_output",
+                            TerminalOutput {
+                                terminal_id: output_terminal_id.clone(),
+                                data: format!("\r\n[vcode terminal read error: {error}]\r\n"),
+                            },
+                        );
+                        break;
+                    }
+                }
+            }
+        });
+
+        let wait_thread = thread::spawn(move || {
+            let exit = match child.wait() {
+                Ok(status) => {
+                    let code = i32::try_from(status.exit_code()).ok();
+                    let message = if let Some(signal) = status.signal() {
+                        format!("Exited by signal: {signal}")
+                    } else if status.success() {
+                        "Exited".to_string()
+                    } else {
+                        format!("Exited with code {}", status.exit_code())
+                    };
+
+                    TerminalExit {
+                        terminal_id: terminal_id.clone(),
+                        code,
+                        message,
+                    }
+                }
+                Err(error) => TerminalExit {
+                    terminal_id: terminal_id.clone(),
+                    code: None,
+                    message: format!("Terminal wait failed: {error}"),
+                },
+            };
+
+            let state_app = app.clone();
+            let state_exit = exit.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = state_app.state::<AppState>();
+                state
+                    .finish_terminal(&state_exit.terminal_id, state_exit.message.clone())
+                    .await;
+                let _ = state_app.emit("terminal_exit", state_exit);
+            });
+        });
+
+        Ok(Self {
+            master: Mutex::new(pair.master),
+            writer,
+            killer,
+            _reader_thread: reader_thread,
+            _wait_thread: wait_thread,
+        })
+    }
+
+    pub fn writer(&self) -> TerminalWriter {
+        Arc::clone(&self.writer)
+    }
+
+    pub fn resize(&self, size: TerminalSize) -> Result<(), String> {
+        let master = self
+            .master
+            .lock()
+            .map_err(|_| "Terminal PTY is unavailable".to_string())?;
+        master
+            .resize(pty_size(size))
+            .map_err(|error| format!("Failed to resize terminal: {error}"))
+    }
+
+    pub fn stop(&mut self) -> Result<(), String> {
+        self.killer
+            .kill()
+            .map_err(|error| format!("Failed to stop terminal: {error}"))
+    }
+}
+
+impl Drop for TerminalProcess {
+    fn drop(&mut self) {
+        let _ = self.killer.kill();
+    }
+}
+
+pub fn write_terminal_input(writer: &TerminalWriter, data: &str) -> Result<(), String> {
+    let mut writer = writer
+        .lock()
+        .map_err(|_| "Terminal input stream is unavailable".to_string())?;
+    writer
+        .write_all(data.as_bytes())
+        .map_err(|error| format!("Failed to write terminal input: {error}"))?;
+    writer
+        .flush()
+        .map_err(|error| format!("Failed to flush terminal input: {error}"))
+}
+
+fn pty_size(size: TerminalSize) -> PtySize {
+    PtySize {
+        rows: size.rows,
+        cols: size.cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+fn validate_terminal_host_alias(host_alias: &str) -> Result<(), String> {
+    if host_alias.is_empty() {
+        return Err("Terminal host alias is empty".to_string());
+    }
+
+    if host_alias.starts_with('-') {
+        return Err("Terminal host alias cannot start with '-'".to_string());
+    }
+
+    if host_alias
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err("Terminal host alias contains invalid characters".to_string());
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_terminal_host_alias;
+
+    #[test]
+    fn validates_terminal_host_aliases_before_spawning_ssh() {
+        assert!(validate_terminal_host_alias("dev").is_ok());
+        assert!(validate_terminal_host_alias("zzy@dev").is_ok());
+        assert!(validate_terminal_host_alias("").is_err());
+        assert!(validate_terminal_host_alias("-oProxyCommand=bad").is_err());
+        assert!(validate_terminal_host_alias("dev prod").is_err());
+        assert!(validate_terminal_host_alias("dev\nprod").is_err());
+    }
+}

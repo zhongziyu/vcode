@@ -39,11 +39,15 @@
     openFile,
     readFileWindow,
     renameEntry,
+    resizeTerminal,
     runConnectHost,
     saveFile,
     statPath,
     startDeleteEntry,
     startConnectHost,
+    startTerminal,
+    stopTerminal,
+    writeTerminal,
     type AppInfo,
     type ConnectAttemptFinished,
     type DeleteTaskSnapshot,
@@ -54,6 +58,8 @@
     type RemoteMetadata,
     type SaveConflictDetails,
     type SshHost,
+    type TerminalExit,
+    type TerminalOutput,
   } from "./lib/api/api";
   import type { CreateEntryKind, DirectoryChange } from "./lib/tree/fileTreeTypes";
   import {
@@ -305,11 +311,16 @@
     validateRenameEntryName,
   } from "./lib/tree/createEntryModel";
   import {
+    applyTerminalPanelSnapshot,
     closeTerminalPanel,
     createTerminalPanelState,
     isTerminalToggleShortcut,
+    markTerminalPanelFailed,
+    markTerminalPanelStarting,
+    markTerminalPanelStopped,
     syncTerminalPanelConnection,
     toggleTerminalPanel as toggleTerminalPanelState,
+    type TerminalPanelOutput,
     type TerminalPanelState,
   } from "./lib/terminal/terminalPanelModel";
 
@@ -343,6 +354,9 @@
   let status = "Idle";
   let openFileWorkflow: OpenFileWorkflowState = createOpenFileWorkflowState();
   let terminalPanelState: TerminalPanelState = createTerminalPanelState();
+  let terminalOutput: TerminalPanelOutput | null = null;
+  let terminalOutputSerial = 0;
+  let terminalStartRequest = 0;
   let fileSessionRegistry: FileSessionRegistryState = createFileSessionRegistry();
   let fileSession: FileSession = createFileSession();
   let editorLiveTextState: EditorLiveTextState = createEditorLiveTextState();
@@ -537,6 +551,8 @@
     let alive = true;
     let unlistenClose: (() => void) | undefined;
     let unlistenDeleteTaskProgress: (() => void) | undefined;
+    let unlistenTerminalOutput: (() => void) | undefined;
+    let unlistenTerminalExit: (() => void) | undefined;
 
     window.addEventListener("keydown", handleKeydown, true);
     if ("__TAURI_INTERNALS__" in window) {
@@ -551,6 +567,34 @@
           }
 
           unlistenDeleteTaskProgress = unlisten;
+        })
+        .catch((error) => {
+          status = errorMessage(error);
+        });
+      void listen<TerminalOutput>("terminal_output", (event) => {
+        handleTerminalOutput(event.payload);
+      })
+        .then((unlisten) => {
+          if (!alive) {
+            unlisten();
+            return;
+          }
+
+          unlistenTerminalOutput = unlisten;
+        })
+        .catch((error) => {
+          status = errorMessage(error);
+        });
+      void listen<TerminalExit>("terminal_exit", (event) => {
+        handleTerminalExit(event.payload);
+      })
+        .then((unlisten) => {
+          if (!alive) {
+            unlisten();
+            return;
+          }
+
+          unlistenTerminalExit = unlisten;
         })
         .catch((error) => {
           status = errorMessage(error);
@@ -590,6 +634,8 @@
       window.removeEventListener("keydown", handleKeydown, true);
       unlistenClose?.();
       unlistenDeleteTaskProgress?.();
+      unlistenTerminalOutput?.();
+      unlistenTerminalExit?.();
       stopDeleteTaskPoll();
     };
   });
@@ -1378,13 +1424,24 @@
   }
 
   function syncTerminalConnection() {
-    terminalPanelState = syncTerminalPanelConnection(
+    const nextState = syncTerminalPanelConnection(
       terminalPanelState,
       terminalConnectionSnapshot(),
     );
+    if (nextState.generation !== terminalPanelState.generation) {
+      terminalStartRequest += 1;
+      terminalOutput = null;
+    }
+
+    terminalPanelState = nextState;
   }
 
   function toggleTerminalPanel() {
+    if (terminalPanelState.open) {
+      void closeTerminalPanelView();
+      return;
+    }
+
     terminalPanelState = toggleTerminalPanelState(
       terminalPanelState,
       terminalConnectionSnapshot(),
@@ -1392,9 +1449,126 @@
     status = terminalPanelState.open ? terminalPanelState.message : "Terminal closed";
   }
 
-  function closeTerminalPanelView() {
+  async function closeTerminalPanelView() {
+    terminalStartRequest += 1;
+    const terminalId = terminalPanelState.terminalId;
     terminalPanelState = closeTerminalPanel(terminalPanelState);
     status = "Terminal closed";
+
+    if (!terminalId) {
+      return;
+    }
+
+    try {
+      const snapshot = await stopTerminal(terminalId);
+      if (terminalPanelState.terminalId === terminalId) {
+        terminalPanelState = markTerminalPanelStopped(terminalPanelState, snapshot.message);
+      }
+    } catch (error) {
+      if (terminalPanelState.terminalId === terminalId) {
+        terminalPanelState = markTerminalPanelFailed(terminalPanelState, errorMessage(error));
+      }
+      status = errorMessage(error);
+    }
+  }
+
+  async function startTerminalPanelSession(cols: number, rows: number) {
+    if (
+      !terminalPanelState.open ||
+      !terminalPanelState.connectionId ||
+      terminalPanelState.status === "starting" ||
+      terminalPanelState.status === "running"
+    ) {
+      return;
+    }
+
+    const requestId = terminalStartRequest + 1;
+    terminalStartRequest = requestId;
+    const requestConnectionId = terminalPanelState.connectionId;
+    terminalPanelState = markTerminalPanelStarting(terminalPanelState);
+    status = terminalPanelState.message;
+
+    try {
+      const started = await startTerminal(
+        requestConnectionId,
+        Math.max(20, Math.floor(cols)),
+        Math.max(5, Math.floor(rows)),
+      );
+      if (
+        requestId !== terminalStartRequest ||
+        !terminalPanelState.open ||
+        terminalPanelState.connectionId !== requestConnectionId
+      ) {
+        await stopTerminal(started.terminalId).catch(() => {});
+        return;
+      }
+
+      terminalPanelState = applyTerminalPanelSnapshot(terminalPanelState, started.snapshot);
+      status = terminalPanelState.message;
+    } catch (error) {
+      if (requestId !== terminalStartRequest) {
+        return;
+      }
+
+      terminalPanelState = markTerminalPanelFailed(terminalPanelState, errorMessage(error));
+      status = errorMessage(error);
+    }
+  }
+
+  async function writeTerminalData(data: string) {
+    const terminalId = terminalPanelState.terminalId;
+    if (!terminalId || terminalPanelState.status !== "running") {
+      return;
+    }
+
+    try {
+      await writeTerminal(terminalId, data);
+    } catch (error) {
+      if (terminalPanelState.terminalId === terminalId) {
+        terminalPanelState = markTerminalPanelFailed(terminalPanelState, errorMessage(error));
+      }
+      status = errorMessage(error);
+    }
+  }
+
+  async function resizeTerminalView(cols: number, rows: number) {
+    const terminalId = terminalPanelState.terminalId;
+    if (!terminalId || terminalPanelState.status !== "running") {
+      return;
+    }
+
+    try {
+      await resizeTerminal(terminalId, Math.max(20, Math.floor(cols)), Math.max(5, Math.floor(rows)));
+    } catch (error) {
+      status = errorMessage(error);
+    }
+  }
+
+  function handleTerminalOutput(payload: TerminalOutput) {
+    if (payload.terminalId !== terminalPanelState.terminalId) {
+      return;
+    }
+
+    terminalOutput = {
+      terminalId: payload.terminalId,
+      data: payload.data,
+      serial: terminalOutputSerial + 1,
+    };
+    terminalOutputSerial += 1;
+  }
+
+  function handleTerminalExit(payload: TerminalExit) {
+    if (payload.terminalId !== terminalPanelState.terminalId) {
+      return;
+    }
+
+    terminalPanelState = markTerminalPanelStopped(terminalPanelState, payload.message);
+    status = payload.message;
+  }
+
+  function handleTerminalPanelError(message: string) {
+    terminalPanelState = markTerminalPanelFailed(terminalPanelState, message);
+    status = message;
   }
 
   function applyAppOperation(nextOperation: AppOperationState) {
@@ -3617,7 +3791,12 @@
       </div>
       <TerminalPanel
         state={terminalPanelState}
+        output={terminalOutput}
         onClose={closeTerminalPanelView}
+        onReady={startTerminalPanelSession}
+        onInput={writeTerminalData}
+        onResize={resizeTerminalView}
+        onError={handleTerminalPanelError}
       />
     </section>
   </section>

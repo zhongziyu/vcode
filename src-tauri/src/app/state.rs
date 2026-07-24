@@ -6,6 +6,7 @@ use tokio::sync::RwLock;
 
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
 use crate::terminal::manager::TerminalState;
+use crate::terminal::process::{TerminalProcess, TerminalWriter};
 use crate::terminal::types::{TerminalSize, TerminalSnapshot};
 
 #[derive(Default)]
@@ -232,27 +233,53 @@ impl AppState {
             .map(|terminal| terminal.snapshot())
     }
 
-    pub async fn mark_terminal_running(&self, id: &str) -> Option<TerminalSnapshot> {
+    pub async fn attach_terminal_process(
+        &self,
+        id: &str,
+        process: TerminalProcess,
+    ) -> Option<TerminalSnapshot> {
         let mut terminals = self.terminals.write().await;
         let terminal = terminals.get_mut(id)?;
-        terminal.mark_running();
+        terminal.attach_process(process);
         Some(terminal.snapshot())
     }
 
-    pub async fn resize_terminal(&self, id: &str, size: TerminalSize) -> Option<TerminalSnapshot> {
-        let mut terminals = self.terminals.write().await;
-        let terminal = terminals.get_mut(id)?;
-        terminal.resize(size);
-        Some(terminal.snapshot())
+    pub async fn terminal_writer(&self, id: &str) -> Option<TerminalWriter> {
+        self.terminals
+            .read()
+            .await
+            .get(id)
+            .and_then(|terminal| terminal.writer())
     }
 
-    pub async fn stop_terminal(&self, id: &str) -> Option<TerminalSnapshot> {
+    pub async fn resize_terminal(
+        &self,
+        id: &str,
+        size: TerminalSize,
+    ) -> Option<Result<TerminalSnapshot, String>> {
+        let mut terminals = self.terminals.write().await;
+        let terminal = terminals.get_mut(id)?;
+        Some(terminal.resize(size).map(|_| terminal.snapshot()))
+    }
+
+    pub async fn stop_terminal(&self, id: &str) -> Option<Result<TerminalSnapshot, String>> {
         let mut terminals = self.terminals.write().await;
         let mut terminal = terminals.remove(id)?;
         if terminal.is_active() {
-            terminal.stop("Stopped".to_string());
+            if let Err(error) = terminal.stop("Stopped".to_string()) {
+                return Some(Err(error));
+            }
         }
 
+        Some(Ok(terminal.snapshot()))
+    }
+
+    pub async fn finish_terminal(&self, id: &str, message: String) -> Option<TerminalSnapshot> {
+        let mut terminals = self.terminals.write().await;
+        let mut terminal = terminals.remove(id)?;
+        terminal.process = None;
+        terminal.phase = crate::terminal::types::TerminalPhase::Stopped;
+        terminal.message = message;
         Some(terminal.snapshot())
     }
 
@@ -441,6 +468,7 @@ mod tests {
         let resized = state
             .resize_terminal("term-1", TerminalSize::clamped(999, 1))
             .await
+            .unwrap()
             .unwrap();
 
         assert_eq!(resized.size, TerminalSize { cols: 500, rows: 5 });
@@ -461,12 +489,33 @@ mod tests {
                 TerminalSize::clamped(80, 24),
             )
             .await;
-        state.mark_terminal_running("term-1").await;
 
-        let stopped = state.stop_terminal("term-1").await.unwrap();
+        let stopped = state.stop_terminal("term-1").await.unwrap().unwrap();
 
         assert_eq!(stopped.phase, TerminalPhase::Stopped);
         assert_eq!(stopped.message, "Stopped");
+        assert!(state.terminal_snapshot("term-1").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn finishes_and_removes_terminal_sessions() {
+        let state = AppState::default();
+        state
+            .create_terminal(
+                "term-1".to_string(),
+                "connection-1".to_string(),
+                "dev".to_string(),
+                TerminalSize::clamped(80, 24),
+            )
+            .await;
+
+        let finished = state
+            .finish_terminal("term-1", "Exited".to_string())
+            .await
+            .unwrap();
+
+        assert_eq!(finished.phase, TerminalPhase::Stopped);
+        assert_eq!(finished.message, "Exited");
         assert!(state.terminal_snapshot("term-1").await.is_none());
     }
 

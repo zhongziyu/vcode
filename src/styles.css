@@ -504,6 +504,21 @@ textarea {
   font: inherit;
 }
 
+.terminal-xterm {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.terminal-xterm .xterm {
+  height: 100%;
+}
+
+.terminal-xterm .xterm-screen {
+  width: 100%;
+}
+
 .tabs {
   display: flex;
   align-items: center;

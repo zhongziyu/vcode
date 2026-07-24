@@ -1,3 +1,4 @@
+use crate::terminal::process::{TerminalProcess, TerminalWriter};
 use crate::terminal::types::{TerminalPhase, TerminalSize, TerminalSnapshot};
 
 #[derive(Debug)]
@@ -8,6 +9,7 @@ pub struct TerminalState {
     pub size: TerminalSize,
     pub phase: TerminalPhase,
     pub message: String,
+    pub process: Option<TerminalProcess>,
 }
 
 impl TerminalState {
@@ -24,6 +26,7 @@ impl TerminalState {
             host_alias,
             size,
             phase: TerminalPhase::Starting,
+            process: None,
         }
     }
 
@@ -47,17 +50,38 @@ impl TerminalState {
         self.message = format!("Connected: {}", self.host_alias);
     }
 
-    pub fn resize(&mut self, size: TerminalSize) {
-        self.size = size;
+    pub fn attach_process(&mut self, process: TerminalProcess) {
+        self.process = Some(process);
+        self.mark_running();
     }
 
-    pub fn stop(&mut self, message: String) {
+    pub fn writer(&self) -> Option<TerminalWriter> {
+        self.process.as_ref().map(|process| process.writer())
+    }
+
+    pub fn resize(&mut self, size: TerminalSize) -> Result<(), String> {
+        if let Some(process) = &self.process {
+            process.resize(size)?;
+        }
+
+        self.size = size;
+        Ok(())
+    }
+
+    pub fn stop(&mut self, message: String) -> Result<(), String> {
+        if let Some(process) = &mut self.process {
+            process.stop()?;
+        }
+
+        self.process = None;
         self.phase = TerminalPhase::Stopped;
         self.message = message;
+        Ok(())
     }
 
     #[allow(dead_code)]
     pub fn fail(&mut self, message: String) {
+        self.process = None;
         self.phase = TerminalPhase::Failed;
         self.message = message;
     }
@@ -107,7 +131,7 @@ mod tests {
         assert_eq!(terminal.snapshot().phase, TerminalPhase::Running);
         assert_eq!(terminal.snapshot().message, "Connected: dev");
 
-        terminal.resize(TerminalSize::clamped(100, 30));
+        terminal.resize(TerminalSize::clamped(100, 30)).unwrap();
         assert_eq!(
             terminal.snapshot().size,
             TerminalSize {
@@ -116,7 +140,7 @@ mod tests {
             },
         );
 
-        terminal.stop("Stopped".to_string());
+        terminal.stop("Stopped".to_string()).unwrap();
         assert!(!terminal.is_active());
         assert_eq!(terminal.snapshot().phase, TerminalPhase::Stopped);
         assert_eq!(terminal.snapshot().message, "Stopped");

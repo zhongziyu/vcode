@@ -16,6 +16,20 @@ export type TerminalConnectionSnapshot = {
   hostAlias: string;
 };
 
+export type TerminalPanelOutput = {
+  terminalId: string;
+  data: string;
+  serial: number;
+};
+
+export type TerminalBackendSnapshot = {
+  terminalId: string;
+  connectionId: string;
+  hostAlias: string;
+  phase: "starting" | "running" | "stopped" | "failed";
+  message: string;
+};
+
 export type TerminalShortcutEvent = {
   key: string;
   code: string;
@@ -51,11 +65,22 @@ export function openTerminalPanel(
   connection: TerminalConnectionSnapshot,
 ): TerminalPanelState {
   const synced = syncTerminalPanelConnection(state, connection);
+  const ready =
+    synced.connectionId &&
+    !synced.terminalId &&
+    (synced.status === "stopped" || synced.status === "failed")
+      ? {
+          ...synced,
+          status: "ready" as const,
+          message: `Ready: ${synced.hostAlias}`,
+          generation: synced.generation + 1,
+        }
+      : synced;
 
   return {
-    ...synced,
+    ...ready,
     open: true,
-    focusRequest: synced.focusRequest + 1,
+    focusRequest: ready.focusRequest + 1,
   };
 }
 
@@ -122,6 +147,7 @@ export function markTerminalPanelStarting(
 export function markTerminalPanelRunning(
   state: TerminalPanelState,
   terminalId: string,
+  message = `Connected: ${state.hostAlias}`,
 ): TerminalPanelState {
   if (!state.connectionId) {
     return state;
@@ -131,7 +157,7 @@ export function markTerminalPanelRunning(
     ...state,
     terminalId,
     status: "running",
-    message: `Connected: ${state.hostAlias}`,
+    message,
   };
 }
 
@@ -144,6 +170,7 @@ export function markTerminalPanelStopped(
     terminalId: "",
     status: state.connectionId ? "stopped" : "notConnected",
     message: state.connectionId ? message : "Not connected",
+    generation: state.generation + 1,
   };
 }
 
@@ -156,7 +183,33 @@ export function markTerminalPanelFailed(
     terminalId: "",
     status: "failed",
     message,
+    generation: state.generation + 1,
   };
+}
+
+export function applyTerminalPanelSnapshot(
+  state: TerminalPanelState,
+  snapshot: TerminalBackendSnapshot,
+): TerminalPanelState {
+  if (state.connectionId && state.connectionId !== snapshot.connectionId) {
+    return state;
+  }
+
+  switch (snapshot.phase) {
+    case "starting":
+      return {
+        ...state,
+        terminalId: snapshot.terminalId,
+        status: "starting",
+        message: snapshot.message,
+      };
+    case "running":
+      return markTerminalPanelRunning(state, snapshot.terminalId, snapshot.message);
+    case "stopped":
+      return markTerminalPanelStopped(state, snapshot.message);
+    case "failed":
+      return markTerminalPanelFailed(state, snapshot.message);
+  }
 }
 
 export function terminalPanelTitle(state: TerminalPanelState) {

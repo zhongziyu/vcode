@@ -10,6 +10,7 @@ use crate::remote_fs::types::{
 };
 use crate::ssh::config::{read_ssh_hosts, SshHost};
 use crate::ssh::session::connect_sftp;
+use crate::terminal::process::{write_terminal_input, TerminalProcess};
 use crate::terminal::types::{TerminalSize, TerminalSnapshot, TerminalStarted};
 
 #[derive(Debug, Serialize)]
@@ -476,24 +477,28 @@ pub async fn start_terminal(
     cols: u16,
     rows: u16,
     state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<TerminalStarted, CommandError> {
     let host_alias = state
         .connection_host_alias(&connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let terminal_id = uuid::Uuid::new_v4().to_string();
+    let size = TerminalSize::clamped(cols, rows);
 
     state
-        .create_terminal(
-            terminal_id.clone(),
-            connection_id,
-            host_alias,
-            TerminalSize::clamped(cols, rows),
-        )
+        .create_terminal(terminal_id.clone(), connection_id, host_alias.clone(), size)
         .await;
+    let process = match TerminalProcess::spawn_ssh(terminal_id.clone(), host_alias, size, app) {
+        Ok(process) => process,
+        Err(message) => {
+            state.finish_terminal(&terminal_id, message.clone()).await;
+            return Err(CommandError::RemoteFs { message });
+        }
+    };
 
     let snapshot = state
-        .mark_terminal_running(&terminal_id)
+        .attach_terminal_process(&terminal_id, process)
         .await
         .ok_or_else(|| missing_terminal(terminal_id.clone()))?;
 
@@ -536,6 +541,11 @@ pub async fn write_terminal(
             message: "Terminal input is too large".to_string(),
         });
     }
+    let writer = state
+        .terminal_writer(&terminal_id)
+        .await
+        .ok_or_else(|| missing_terminal(terminal_id.clone()))?;
+    write_terminal_input(&writer, &data).map_err(|message| CommandError::RemoteFs { message })?;
 
     Ok(true)
 }
@@ -550,7 +560,8 @@ pub async fn resize_terminal(
     state
         .resize_terminal(&terminal_id, TerminalSize::clamped(cols, rows))
         .await
-        .ok_or_else(|| missing_terminal(terminal_id))
+        .ok_or_else(|| missing_terminal(terminal_id))?
+        .map_err(|message| CommandError::RemoteFs { message })
 }
 
 #[tauri::command]
@@ -561,7 +572,8 @@ pub async fn stop_terminal(
     state
         .stop_terminal(&terminal_id)
         .await
-        .ok_or_else(|| missing_terminal(terminal_id))
+        .ok_or_else(|| missing_terminal(terminal_id))?
+        .map_err(|message| CommandError::RemoteFs { message })
 }
 
 fn missing_delete_task(task_id: String) -> CommandError {

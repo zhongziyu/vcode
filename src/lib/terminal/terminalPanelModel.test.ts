@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyTerminalPanelSnapshot,
   closeTerminalPanel,
   createTerminalPanelState,
   isTerminalToggleShortcut,
@@ -121,6 +122,52 @@ describe("terminalPanelModel", () => {
       status: "failed",
       message: "Could not start terminal",
     });
+  });
+
+  it("applies backend terminal snapshots", () => {
+    const ready = openTerminalPanel(createTerminalPanelState(), connected);
+    const running = applyTerminalPanelSnapshot(ready, {
+      terminalId: "term-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      phase: "running",
+      message: "Connected: dev",
+    });
+    const stopped = applyTerminalPanelSnapshot(running, {
+      terminalId: "term-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      phase: "stopped",
+      message: "Exited",
+    });
+
+    expect(running).toMatchObject({
+      terminalId: "term-1",
+      status: "running",
+      message: "Connected: dev",
+    });
+    expect(stopped).toMatchObject({
+      terminalId: "",
+      status: "stopped",
+      message: "Exited",
+    });
+  });
+
+  it("reopens stopped terminals as ready for a fresh backend session", () => {
+    const running = markTerminalPanelRunning(
+      openTerminalPanel(createTerminalPanelState(), connected),
+      "term-1",
+    );
+    const stopped = closeTerminalPanel(markTerminalPanelStopped(running, "Exited"));
+    const reopened = openTerminalPanel(stopped, connected);
+
+    expect(reopened).toMatchObject({
+      open: true,
+      terminalId: "",
+      status: "ready",
+      message: "Ready: dev",
+    });
+    expect(reopened.generation).toBeGreaterThan(stopped.generation);
   });
 
   it("does not start a terminal when disconnected", () => {
