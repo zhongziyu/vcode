@@ -486,7 +486,7 @@ textarea {
   display: flex;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   padding: 10px 12px;
   background: #1e1e1e;
   color: #d4d4d4;
@@ -525,10 +525,6 @@ textarea {
 
 .terminal-xterm .xterm-screen {
   width: 100%;
-}
-
-.terminal-xterm.waiting-for-output {
-  visibility: hidden;
 }
 
 .terminal-placeholder {

@@ -37,6 +37,8 @@
   let bodyLine = "";
   let fallbackLine = "";
   let localInputPreview = "";
+  let lastReportedCols = 0;
+  let lastReportedRows = 0;
 
   $: showTerminalEmulator =
     state.open &&
@@ -61,6 +63,8 @@
     hasOutput = false;
     terminalInputArmed = false;
     localInputPreview = "";
+    lastReportedCols = 0;
+    lastReportedRows = 0;
   }
 
   $: if (showTerminalEmulator) {
@@ -85,7 +89,7 @@
       hasOutput = true;
       localInputPreview = "";
       if (terminal) {
-        terminal.write(output.data);
+        writeTerminalOutput(output.data);
       } else {
         pendingOutput += output.data;
       }
@@ -174,7 +178,7 @@
           void onInput(data);
         }),
         nextTerminal.onResize(({ cols, rows }) => {
-          void onResize(cols, rows);
+          reportTerminalSize(cols, rows);
         }),
       ];
 
@@ -187,7 +191,7 @@
       resizeObserver.observe(terminalElement);
       fitTerminal();
       if (pendingOutput) {
-        terminal.write(pendingOutput);
+        writeTerminalOutput(pendingOutput);
         pendingOutput = "";
       }
       focusTerminal();
@@ -202,9 +206,34 @@
   function fitTerminal() {
     try {
       fitAddon?.fit();
+      if (terminal) {
+        reportTerminalSize(terminal.cols, terminal.rows);
+      }
     } catch {
       // The container can briefly have no measurable size while Svelte updates layout.
     }
+  }
+
+  function reportTerminalSize(cols: number, rows: number) {
+    if (cols === lastReportedCols && rows === lastReportedRows) {
+      return;
+    }
+
+    lastReportedCols = cols;
+    lastReportedRows = rows;
+    void onResize(cols, rows);
+  }
+
+  function writeTerminalOutput(data: string) {
+    const target = terminal;
+    if (!target) {
+      pendingOutput += data;
+      return;
+    }
+
+    target.write(data, () => {
+      target.scrollToBottom();
+    });
   }
 
   function destroyTerminal() {
@@ -222,6 +251,8 @@
     hasOutput = false;
     terminalInputArmed = false;
     localInputPreview = "";
+    lastReportedCols = 0;
+    lastReportedRows = 0;
   }
 
   function focusTerminal() {
@@ -291,6 +322,7 @@
       showTerminalEmulator &&
       state.status === "running" &&
       Boolean(state.terminalId) &&
+      !terminal &&
       terminalInputArmed &&
       !isEditableOutsideTerminal(target)
     );
@@ -408,10 +440,9 @@
       {#if showTerminalEmulator}
         <div
           class="terminal-xterm"
-          class:waiting-for-output={!hasOutput}
           bind:this={terminalElement}
         ></div>
-        {#if (!terminal || !hasOutput) && fallbackLine}
+        {#if !terminal && fallbackLine}
           <pre class="terminal-placeholder">{fallbackLine}<span class="terminal-fallback-cursor"></span></pre>
         {/if}
       {:else if bodyLine}

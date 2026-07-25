@@ -338,8 +338,6 @@
 
   const DELETE_TASK_INITIAL_POLL_MS = 100;
   const DELETE_TASK_POLL_MS = 400;
-  const DEFAULT_TERMINAL_COLS = 80;
-  const DEFAULT_TERMINAL_ROWS = 24;
   const TERMINAL_START_TIMEOUT_MS = 5000;
   const TERMINAL_OUTPUT_POLL_MS = 80;
 
@@ -365,6 +363,7 @@
   let terminalBackendOutputSerial = 0;
   let terminalStartRequest = 0;
   let terminalOutputPollTimer: ReturnType<typeof window.setTimeout> | null = null;
+  let terminalInputWriteChain: Promise<void> = Promise.resolve();
   let fileSessionRegistry: FileSessionRegistryState = createFileSessionRegistry();
   let fileSession: FileSession = createFileSession();
   let editorLiveTextState: EditorLiveTextState = createEditorLiveTextState();
@@ -1439,6 +1438,7 @@
       terminalStartRequest += 1;
       terminalOutput = null;
       terminalBackendOutputSerial = 0;
+      resetTerminalInputWriteChain();
       stopTerminalOutputPoll();
     }
 
@@ -1456,9 +1456,6 @@
       terminalConnectionSnapshot(),
     );
     status = terminalPanelState.open ? terminalPanelState.message : "Terminal closed";
-    if (terminalPanelState.open) {
-      void startTerminalPanelSession(DEFAULT_TERMINAL_COLS, DEFAULT_TERMINAL_ROWS);
-    }
   }
 
   async function closeTerminalPanelView() {
@@ -1466,6 +1463,7 @@
     const terminalId = terminalPanelState.terminalId;
     terminalPanelState = closeTerminalPanel(terminalPanelState);
     terminalBackendOutputSerial = 0;
+    resetTerminalInputWriteChain();
     stopTerminalOutputPoll();
     status = "Terminal closed";
 
@@ -1539,6 +1537,7 @@
       terminalPanelState = applyTerminalPanelSnapshot(terminalPanelState, started.snapshot);
       if (shouldResetOutputSerial) {
         terminalBackendOutputSerial = 0;
+        resetTerminalInputWriteChain();
       }
       startTerminalOutputPoll(started.terminalId);
       status = terminalPanelState.message;
@@ -1553,20 +1552,31 @@
     }
   }
 
-  async function writeTerminalData(data: string) {
+  function writeTerminalData(data: string) {
     const terminalId = terminalPanelState.terminalId;
     if (!terminalId || terminalPanelState.status !== "running") {
       return;
     }
 
-    try {
-      await writeTerminal(terminalId, data);
-    } catch (error) {
-      if (terminalPanelState.terminalId === terminalId) {
-        terminalPanelState = markTerminalPanelFailed(terminalPanelState, errorMessage(error));
-      }
-      status = errorMessage(error);
-    }
+    terminalInputWriteChain = terminalInputWriteChain
+      .catch(() => {})
+      .then(async () => {
+        if (terminalPanelState.terminalId !== terminalId || terminalPanelState.status !== "running") {
+          return;
+        }
+
+        await writeTerminal(terminalId, data);
+      })
+      .catch((error) => {
+        if (terminalPanelState.terminalId === terminalId) {
+          terminalPanelState = markTerminalPanelFailed(terminalPanelState, errorMessage(error));
+        }
+        status = errorMessage(error);
+      });
+  }
+
+  function resetTerminalInputWriteChain() {
+    terminalInputWriteChain = Promise.resolve();
   }
 
   async function resizeTerminalView(cols: number, rows: number) {
@@ -1606,15 +1616,19 @@
     startTerminalOutputPoll(payload.terminalId);
   }
 
-  function applyTerminalOutput(payload: TerminalOutput) {
-    if (payload.serial <= terminalBackendOutputSerial) {
+  function applyTerminalOutputs(outputs: TerminalOutput[]) {
+    const pendingOutputs = outputs.filter(
+      (output) => output.serial > terminalBackendOutputSerial,
+    );
+    if (pendingOutputs.length === 0) {
       return;
     }
 
-    terminalBackendOutputSerial = payload.serial;
+    const lastOutput = pendingOutputs[pendingOutputs.length - 1];
+    terminalBackendOutputSerial = lastOutput.serial;
     terminalOutput = {
-      terminalId: payload.terminalId,
-      data: payload.data,
+      terminalId: lastOutput.terminalId,
+      data: pendingOutputs.map((output) => output.data).join(""),
       serial: terminalOutputSerial + 1,
     };
     terminalOutputSerial += 1;
@@ -1652,9 +1666,7 @@
 
       try {
         const drain = await drainTerminalOutput(terminalId, terminalBackendOutputSerial);
-        for (const output of drain.outputs) {
-          applyTerminalOutput(output);
-        }
+        applyTerminalOutputs(drain.outputs);
 
         if (
           terminalPanelState.terminalId === terminalId &&
