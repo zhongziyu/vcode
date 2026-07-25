@@ -1,5 +1,6 @@
 use std::{
     io::{Read, Write},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
 };
@@ -42,6 +43,10 @@ impl TerminalProcess {
             .openpty(pty_size(size))
             .map_err(|error| format!("Failed to open terminal PTY: {error}"))?;
         let mut command = CommandBuilder::new("ssh");
+        if let Some(config_path) = user_ssh_config_path() {
+            command.arg("-F");
+            command.arg(config_path);
+        }
         command.arg("-tt");
         command.arg(&host_alias);
         command.env("TERM", "xterm-256color");
@@ -173,6 +178,16 @@ fn pty_size(size: TerminalSize) -> PtySize {
     }
 }
 
+fn user_ssh_config_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let config_path = ssh_config_path_for_home(&home);
+    config_path.is_file().then_some(config_path)
+}
+
+fn ssh_config_path_for_home(home: &Path) -> PathBuf {
+    home.join(".ssh").join("config")
+}
+
 fn emit_terminal_output(app: &AppHandle, terminal_id: &str, data: String) {
     let _ = app.emit(
         "terminal_output",
@@ -216,7 +231,9 @@ fn validate_terminal_host_alias(host_alias: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_terminal_host_alias;
+    use std::path::Path;
+
+    use super::{ssh_config_path_for_home, validate_terminal_host_alias};
 
     #[test]
     fn validates_terminal_host_aliases_before_spawning_ssh() {
@@ -226,5 +243,13 @@ mod tests {
         assert!(validate_terminal_host_alias("-oProxyCommand=bad").is_err());
         assert!(validate_terminal_host_alias("dev prod").is_err());
         assert!(validate_terminal_host_alias("dev\nprod").is_err());
+    }
+
+    #[test]
+    fn resolves_user_ssh_config_path() {
+        assert_eq!(
+            ssh_config_path_for_home(Path::new("/home/zzy")),
+            Path::new("/home/zzy").join(".ssh").join("config"),
+        );
     }
 }
