@@ -1603,7 +1603,7 @@
       return;
     }
 
-    applyTerminalOutput(payload);
+    startTerminalOutputPoll(payload.terminalId);
   }
 
   function applyTerminalOutput(payload: TerminalOutput) {
@@ -1630,12 +1630,14 @@
       return;
     }
 
-    terminalPanelState = markTerminalPanelStopped(terminalPanelState, payload.message);
-    stopTerminalOutputPoll();
-    status = payload.message;
+    startTerminalOutputPoll(payload.terminalId);
   }
 
   function startTerminalOutputPoll(terminalId: string) {
+    if (terminalOutputPollTimer !== null) {
+      return;
+    }
+
     stopTerminalOutputPoll();
 
     const poll = async () => {
