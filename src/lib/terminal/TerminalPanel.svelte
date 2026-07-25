@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import type { IDisposable, Terminal as XtermTerminal } from "@xterm/xterm";
   import type { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
@@ -19,7 +19,6 @@
   export let onResize: (cols: number, rows: number) => void | Promise<void> = () => {};
   export let onError: (message: string) => void | Promise<void> = () => {};
 
-  let viewportElement: HTMLDivElement | null = null;
   let terminalElement: HTMLDivElement | null = null;
   let terminal: XtermTerminal | null = null;
   let fitAddon: FitAddon | null = null;
@@ -32,11 +31,8 @@
   let pendingOutput = "";
   let hasOutput = false;
   let observedGeneration = -1;
-  let terminalInputArmed = false;
   let showTerminalEmulator = false;
   let bodyLine = "";
-  let fallbackLine = "";
-  let localInputPreview = "";
   let lastReportedCols = 0;
   let lastReportedRows = 0;
 
@@ -45,10 +41,6 @@
     Boolean(state.connectionId) &&
     (state.status === "ready" || state.status === "starting" || state.status === "running");
   $: bodyLine = terminalPanelBodyLine(state);
-  $: fallbackLine =
-    state.status === "running" && !hasOutput
-      ? `Connected ${localInputPreview}`
-      : bodyLine;
 
   $: if (state.open && state.focusRequest !== previousFocusRequest) {
     previousFocusRequest = state.focusRequest;
@@ -61,8 +53,6 @@
     observedGeneration = state.generation;
     pendingOutput = "";
     hasOutput = false;
-    terminalInputArmed = false;
-    localInputPreview = "";
     lastReportedCols = 0;
     lastReportedRows = 0;
   }
@@ -87,7 +77,6 @@
     if (output.terminalId === state.terminalId) {
       const wasWaitingForFirstOutput = !hasOutput;
       hasOutput = true;
-      localInputPreview = "";
       if (terminal) {
         writeTerminalOutput(output.data);
       } else {
@@ -100,18 +89,6 @@
       }
     }
   }
-
-  onMount(() => {
-    window.addEventListener("pointerdown", handleWindowPointerdown, true);
-    window.addEventListener("keydown", handleWindowFallbackKeydown, true);
-    window.addEventListener("paste", handleWindowFallbackPaste, true);
-
-    return () => {
-      window.removeEventListener("pointerdown", handleWindowPointerdown, true);
-      window.removeEventListener("keydown", handleWindowFallbackKeydown, true);
-      window.removeEventListener("paste", handleWindowFallbackPaste, true);
-    };
-  });
 
   onDestroy(() => {
     destroyTerminal();
@@ -249,163 +226,12 @@
     terminalGeneration = -1;
     pendingOutput = "";
     hasOutput = false;
-    terminalInputArmed = false;
-    localInputPreview = "";
     lastReportedCols = 0;
     lastReportedRows = 0;
   }
 
   function focusTerminal() {
-    terminalInputArmed = true;
-    if (terminal) {
-      terminal.focus();
-      return;
-    }
-
-    viewportElement?.focus({ preventScroll: true });
-  }
-
-  function handleFallbackKeydown(event: KeyboardEvent) {
-    if (!canUseFallbackInput(event.target)) {
-      return;
-    }
-
-    const data = terminalKeyData(event);
-    if (!data) {
-      return;
-    }
-
-    event.preventDefault();
-    event.stopPropagation();
-    if (!hasOutput) {
-      applyLocalInputPreview(data);
-    }
-    void onInput(data);
-  }
-
-  function handleFallbackPaste(event: ClipboardEvent) {
-    if (!canUseFallbackInput(event.target)) {
-      return;
-    }
-
-    const data = event.clipboardData?.getData("text") ?? "";
-    if (!data) {
-      return;
-    }
-
-    event.preventDefault();
-    if (!hasOutput) {
-      applyLocalInputPreview(data);
-    }
-    void onInput(data);
-  }
-
-  function handleWindowPointerdown(event: PointerEvent) {
-    if (!state.open) {
-      terminalInputArmed = false;
-      return;
-    }
-
-    terminalInputArmed = isEventInsideTerminal(event.target);
-  }
-
-  function handleWindowFallbackKeydown(event: KeyboardEvent) {
-    handleFallbackKeydown(event);
-  }
-
-  function handleWindowFallbackPaste(event: ClipboardEvent) {
-    handleFallbackPaste(event);
-  }
-
-  function canUseFallbackInput(target: EventTarget | null) {
-    return (
-      showTerminalEmulator &&
-      state.status === "running" &&
-      Boolean(state.terminalId) &&
-      !terminal &&
-      terminalInputArmed &&
-      !isEditableOutsideTerminal(target)
-    );
-  }
-
-  function isEventInsideTerminal(target: EventTarget | null) {
-    return target instanceof Node && Boolean(viewportElement?.contains(target));
-  }
-
-  function isEditableOutsideTerminal(target: EventTarget | null) {
-    if (!(target instanceof Element)) {
-      return false;
-    }
-
-    if (isEventInsideTerminal(target)) {
-      return false;
-    }
-
-    return Boolean(
-      target.closest(
-        "input, textarea, select, [contenteditable=''], [contenteditable='true'], [contenteditable='plaintext-only'], .monaco-editor",
-      ),
-    );
-  }
-
-  function applyLocalInputPreview(data: string) {
-    switch (data) {
-      case "\r":
-        localInputPreview += "\n";
-        return;
-      case "\x7f":
-        localInputPreview = localInputPreview.slice(0, -1);
-        return;
-      case "\x03":
-        localInputPreview += "^C\n";
-        return;
-      case "\x04":
-        localInputPreview += "^D";
-        return;
-      case "\x0c":
-        localInputPreview = "";
-        return;
-      default:
-        if (!data.startsWith("\x1b")) {
-          localInputPreview += data;
-        }
-    }
-  }
-
-  function terminalKeyData(event: KeyboardEvent) {
-    if (event.ctrlKey && !event.altKey && !event.metaKey) {
-      const key = event.key.toLowerCase();
-      if (key === "c") return "\x03";
-      if (key === "d") return "\x04";
-      if (key === "l") return "\x0c";
-    }
-
-    switch (event.key) {
-      case "Enter":
-        return "\r";
-      case "Backspace":
-        return "\x7f";
-      case "Tab":
-        return "\t";
-      case "ArrowUp":
-        return "\x1b[A";
-      case "ArrowDown":
-        return "\x1b[B";
-      case "ArrowRight":
-        return "\x1b[C";
-      case "ArrowLeft":
-        return "\x1b[D";
-      case "Home":
-        return "\x1b[H";
-      case "End":
-        return "\x1b[F";
-      default:
-        if (!event.ctrlKey && !event.metaKey && event.key.length === 1) {
-          return event.key;
-        }
-
-        return "";
-    }
+    terminal?.focus();
   }
 </script>
 
@@ -427,23 +253,20 @@
       </button>
     </header>
     <div
-      bind:this={viewportElement}
       class="terminal-viewport"
       role="textbox"
       aria-multiline="true"
       aria-readonly="true"
       tabindex="0"
       onpointerdown={focusTerminal}
-      onkeydown={handleFallbackKeydown}
-      onpaste={handleFallbackPaste}
     >
       {#if showTerminalEmulator}
         <div
           class="terminal-xterm"
           bind:this={terminalElement}
         ></div>
-        {#if !terminal && fallbackLine}
-          <pre class="terminal-placeholder">{fallbackLine}<span class="terminal-fallback-cursor"></span></pre>
+        {#if !terminal && bodyLine}
+          <pre class="terminal-placeholder">{bodyLine}</pre>
         {/if}
       {:else if bodyLine}
         <pre>{bodyLine}</pre>

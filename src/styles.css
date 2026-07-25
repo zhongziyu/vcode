@@ -538,22 +538,6 @@ textarea {
   pointer-events: none;
 }
 
-.terminal-fallback-cursor {
-  display: inline-block;
-  width: 7px;
-  height: 1.15em;
-  margin-left: 1px;
-  vertical-align: -0.18em;
-  background: #d4d4d4;
-  animation: terminal-cursor-blink 1s steps(1) infinite;
-}
-
-@keyframes terminal-cursor-blink {
-  50% {
-    opacity: 0;
-  }
-}
-
 .tabs {
   display: flex;
   align-items: center;
