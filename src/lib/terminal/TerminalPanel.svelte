@@ -20,6 +20,7 @@
   export let onError: (message: string) => void | Promise<void> = () => {};
 
   let viewportElement: HTMLDivElement | null = null;
+  let nativeInputElement: HTMLTextAreaElement | null = null;
   let terminalElement: HTMLDivElement | null = null;
   let terminal: XtermTerminal | null = null;
   let fitAddon: FitAddon | null = null;
@@ -32,16 +33,21 @@
   let pendingOutput = "";
   let hasOutput = false;
   let observedGeneration = -1;
+  let nativeInputFocusGeneration = -1;
   let showTerminalEmulator = false;
   let bodyLine = "";
   let fallbackLine = "";
+  let localInputPreview = "";
 
   $: showTerminalEmulator =
     state.open &&
     Boolean(state.connectionId) &&
     (state.status === "ready" || state.status === "starting" || state.status === "running");
   $: bodyLine = terminalPanelBodyLine(state);
-  $: fallbackLine = state.status === "running" && !hasOutput ? "Connected |" : bodyLine;
+  $: fallbackLine =
+    state.status === "running" && !hasOutput
+      ? `Connected |${localInputPreview}`
+      : bodyLine;
 
   $: if (state.open && state.focusRequest !== previousFocusRequest) {
     previousFocusRequest = state.focusRequest;
@@ -54,10 +60,26 @@
     observedGeneration = state.generation;
     pendingOutput = "";
     hasOutput = false;
+    nativeInputFocusGeneration = -1;
+    localInputPreview = "";
   }
 
   $: if (showTerminalEmulator) {
     void ensureTerminal();
+  }
+
+  $: if (
+    showTerminalEmulator &&
+    !hasOutput &&
+    nativeInputElement &&
+    nativeInputFocusGeneration !== state.generation
+  ) {
+    nativeInputFocusGeneration = state.generation;
+    void tick().then(() => {
+      if (showTerminalEmulator && !hasOutput) {
+        nativeInputElement?.focus({ preventScroll: true });
+      }
+    });
   }
 
   $: if (!showTerminalEmulator && terminal) {
@@ -75,6 +97,7 @@
     previousOutputSerial = output.serial;
     if (output.terminalId === state.terminalId) {
       hasOutput = true;
+      localInputPreview = "";
       if (terminal) {
         terminal.write(output.data);
       } else {
@@ -164,7 +187,7 @@
         terminal.write(pendingOutput);
         pendingOutput = "";
       }
-      terminal.focus();
+      focusTerminal();
       void onReady(terminal.cols, terminal.rows);
     } catch (error) {
       void onError(error instanceof Error ? error.message : String(error));
@@ -194,6 +217,8 @@
     terminalGeneration = -1;
     pendingOutput = "";
     hasOutput = false;
+    nativeInputFocusGeneration = -1;
+    localInputPreview = "";
   }
 
   function focusTerminal() {
@@ -202,11 +227,14 @@
       return;
     }
 
-    viewportElement?.focus({ preventScroll: true });
+    nativeInputElement?.focus({ preventScroll: true });
+    if (!nativeInputElement) {
+      viewportElement?.focus({ preventScroll: true });
+    }
   }
 
-  function handleFallbackKeydown(event: KeyboardEvent) {
-    if (!showTerminalEmulator || document.activeElement !== viewportElement) {
+  function handleNativeKeydown(event: KeyboardEvent) {
+    if (!showTerminalEmulator || hasOutput) {
       return;
     }
 
@@ -217,11 +245,12 @@
 
     event.preventDefault();
     event.stopPropagation();
+    applyLocalInputPreview(data);
     void onInput(data);
   }
 
-  function handleFallbackPaste(event: ClipboardEvent) {
-    if (!showTerminalEmulator || document.activeElement !== viewportElement) {
+  function handleNativePaste(event: ClipboardEvent) {
+    if (!showTerminalEmulator || hasOutput) {
       return;
     }
 
@@ -231,7 +260,36 @@
     }
 
     event.preventDefault();
+    applyLocalInputPreview(data);
     void onInput(data);
+  }
+
+  function clearNativeInputValue(event: Event) {
+    (event.currentTarget as HTMLTextAreaElement).value = "";
+  }
+
+  function applyLocalInputPreview(data: string) {
+    switch (data) {
+      case "\r":
+        localInputPreview += "\n";
+        return;
+      case "\x7f":
+        localInputPreview = localInputPreview.slice(0, -1);
+        return;
+      case "\x03":
+        localInputPreview += "^C\n";
+        return;
+      case "\x04":
+        localInputPreview += "^D";
+        return;
+      case "\x0c":
+        localInputPreview = "";
+        return;
+      default:
+        if (!data.startsWith("\x1b")) {
+          localInputPreview += data;
+        }
+    }
   }
 
   function terminalKeyData(event: KeyboardEvent) {
@@ -296,11 +354,22 @@
       aria-readonly="true"
       tabindex="0"
       onpointerdown={focusTerminal}
-      onkeydown={handleFallbackKeydown}
-      onpaste={handleFallbackPaste}
     >
       {#if showTerminalEmulator}
         <div class="terminal-xterm" bind:this={terminalElement}></div>
+        {#if !hasOutput}
+          <textarea
+            bind:this={nativeInputElement}
+            class="terminal-native-input"
+            aria-label="Terminal input"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck={false}
+            onkeydown={handleNativeKeydown}
+            onpaste={handleNativePaste}
+            oninput={clearNativeInputValue}
+          ></textarea>
+        {/if}
         {#if (!terminal || !hasOutput) && fallbackLine}
           <pre class="terminal-placeholder">{fallbackLine}</pre>
         {/if}
