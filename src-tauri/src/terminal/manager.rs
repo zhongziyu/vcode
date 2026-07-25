@@ -1,5 +1,11 @@
+use std::collections::VecDeque;
+
 use crate::terminal::process::{TerminalProcess, TerminalWriter};
-use crate::terminal::types::{TerminalPhase, TerminalSize, TerminalSnapshot};
+use crate::terminal::types::{
+    TerminalOutput, TerminalOutputDrain, TerminalPhase, TerminalSize, TerminalSnapshot,
+};
+
+const MAX_BUFFERED_OUTPUT_CHUNKS: usize = 2048;
 
 #[derive(Debug)]
 pub struct TerminalState {
@@ -10,6 +16,8 @@ pub struct TerminalState {
     pub phase: TerminalPhase,
     pub message: String,
     pub process: Option<TerminalProcess>,
+    output: VecDeque<TerminalOutput>,
+    next_output_serial: u64,
 }
 
 impl TerminalState {
@@ -27,6 +35,8 @@ impl TerminalState {
             size,
             phase: TerminalPhase::Starting,
             process: None,
+            output: VecDeque::new(),
+            next_output_serial: 1,
         }
     }
 
@@ -55,6 +65,34 @@ impl TerminalState {
         self.mark_running();
     }
 
+    pub fn append_output(&mut self, data: String) -> TerminalOutput {
+        let output = TerminalOutput {
+            terminal_id: self.id.clone(),
+            serial: self.next_output_serial,
+            data,
+        };
+        self.next_output_serial += 1;
+        self.output.push_back(output.clone());
+        while self.output.len() > MAX_BUFFERED_OUTPUT_CHUNKS {
+            self.output.pop_front();
+        }
+
+        output
+    }
+
+    pub fn output_after(&self, after_serial: u64) -> TerminalOutputDrain {
+        TerminalOutputDrain {
+            terminal_id: self.id.clone(),
+            outputs: self
+                .output
+                .iter()
+                .filter(|output| output.serial > after_serial)
+                .cloned()
+                .collect(),
+            snapshot: self.snapshot(),
+        }
+    }
+
     pub fn writer(&self) -> Option<TerminalWriter> {
         self.process.as_ref().map(|process| process.writer())
     }
@@ -77,6 +115,12 @@ impl TerminalState {
         self.phase = TerminalPhase::Stopped;
         self.message = message;
         Ok(())
+    }
+
+    pub fn finish(&mut self, message: String) {
+        self.process = None;
+        self.phase = TerminalPhase::Stopped;
+        self.message = message;
     }
 
     #[allow(dead_code)]
@@ -149,5 +193,30 @@ mod tests {
         assert!(!terminal.is_active());
         assert_eq!(terminal.snapshot().phase, TerminalPhase::Failed);
         assert_eq!(terminal.snapshot().message, "Process failed");
+    }
+
+    #[test]
+    fn buffers_terminal_output_by_serial() {
+        let mut terminal = TerminalState::new_starting(
+            "term-1".to_string(),
+            "conn-1".to_string(),
+            "dev".to_string(),
+            TerminalSize::clamped(80, 24),
+        );
+
+        let first = terminal.append_output("hello".to_string());
+        let second = terminal.append_output(" world".to_string());
+
+        assert_eq!(first.serial, 1);
+        assert_eq!(second.serial, 2);
+        assert_eq!(
+            terminal
+                .output_after(1)
+                .outputs
+                .into_iter()
+                .map(|output| output.data)
+                .collect::<Vec<_>>(),
+            vec![" world"],
+        );
     }
 }

@@ -9,7 +9,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtyS
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::app::state::AppState;
-use crate::terminal::types::{TerminalExit, TerminalOutput, TerminalSize};
+use crate::terminal::types::{TerminalExit, TerminalSize};
 
 pub type TerminalWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
@@ -189,13 +189,14 @@ fn ssh_config_path_for_home(home: &Path) -> PathBuf {
 }
 
 fn emit_terminal_output(app: &AppHandle, terminal_id: &str, data: String) {
-    let _ = app.emit(
-        "terminal_output",
-        TerminalOutput {
-            terminal_id: terminal_id.to_string(),
-            data,
-        },
-    );
+    let output = {
+        let state = app.state::<AppState>();
+        tauri::async_runtime::block_on(state.append_terminal_output(terminal_id, data))
+    };
+
+    if let Some(output) = output {
+        let _ = app.emit("terminal_output", output);
+    }
 }
 
 fn emit_terminal_exit(app: AppHandle, exit: TerminalExit) {

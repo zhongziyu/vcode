@@ -124,7 +124,14 @@ export type TerminalStarted = {
 
 export type TerminalOutput = {
   terminalId: string;
+  serial: number;
   data: string;
+};
+
+export type TerminalOutputDrain = {
+  terminalId: string;
+  outputs: TerminalOutput[];
+  snapshot: TerminalSnapshot;
 };
 
 export type TerminalExit = {
@@ -297,6 +304,13 @@ export async function startTerminal(
 
 export async function getTerminal(terminalId: string): Promise<TerminalSnapshot> {
   return invoke<TerminalSnapshot>("get_terminal", { terminalId });
+}
+
+export async function drainTerminalOutput(
+  terminalId: string,
+  afterSerial: number,
+): Promise<TerminalOutputDrain> {
+  return invoke<TerminalOutputDrain>("drain_terminal_output", { terminalId, afterSerial });
 }
 
 export async function writeTerminal(terminalId: string, data: string): Promise<boolean> {

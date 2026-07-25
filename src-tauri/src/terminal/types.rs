@@ -59,7 +59,16 @@ pub struct TerminalStarted {
 #[allow(dead_code)]
 pub struct TerminalOutput {
     pub terminal_id: String,
+    pub serial: u64,
     pub data: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalOutputDrain {
+    pub terminal_id: String,
+    pub outputs: Vec<TerminalOutput>,
+    pub snapshot: TerminalSnapshot,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

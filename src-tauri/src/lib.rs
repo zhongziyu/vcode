@@ -47,6 +47,7 @@ pub fn run() {
             app::commands::save_file,
             app::commands::start_terminal,
             app::commands::get_terminal,
+            app::commands::drain_terminal_output,
             app::commands::write_terminal,
             app::commands::resize_terminal,
             app::commands::stop_terminal,

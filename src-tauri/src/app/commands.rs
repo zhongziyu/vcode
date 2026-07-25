@@ -11,7 +11,9 @@ use crate::remote_fs::types::{
 use crate::ssh::config::{read_ssh_hosts, SshHost};
 use crate::ssh::session::connect_sftp;
 use crate::terminal::process::{write_terminal_input, TerminalProcess};
-use crate::terminal::types::{TerminalSize, TerminalSnapshot, TerminalStarted};
+use crate::terminal::types::{
+    TerminalOutputDrain, TerminalSize, TerminalSnapshot, TerminalStarted,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -515,6 +517,18 @@ pub async fn get_terminal(
 ) -> Result<TerminalSnapshot, CommandError> {
     state
         .terminal_snapshot(&terminal_id)
+        .await
+        .ok_or_else(|| missing_terminal(terminal_id))
+}
+
+#[tauri::command]
+pub async fn drain_terminal_output(
+    terminal_id: String,
+    after_serial: u64,
+    state: State<'_, AppState>,
+) -> Result<TerminalOutputDrain, CommandError> {
+    state
+        .terminal_output_after(&terminal_id, after_serial)
         .await
         .ok_or_else(|| missing_terminal(terminal_id))
 }

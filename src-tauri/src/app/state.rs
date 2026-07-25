@@ -7,7 +7,7 @@ use tokio::sync::RwLock;
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
 use crate::terminal::manager::TerminalState;
 use crate::terminal::process::{TerminalProcess, TerminalWriter};
-use crate::terminal::types::{TerminalSize, TerminalSnapshot};
+use crate::terminal::types::{TerminalOutput, TerminalOutputDrain, TerminalSize, TerminalSnapshot};
 
 #[derive(Default)]
 pub struct AppState {
@@ -244,6 +244,25 @@ impl AppState {
         Some(terminal.snapshot())
     }
 
+    pub async fn append_terminal_output(&self, id: &str, data: String) -> Option<TerminalOutput> {
+        let mut terminals = self.terminals.write().await;
+        terminals
+            .get_mut(id)
+            .map(|terminal| terminal.append_output(data))
+    }
+
+    pub async fn terminal_output_after(
+        &self,
+        id: &str,
+        after_serial: u64,
+    ) -> Option<TerminalOutputDrain> {
+        self.terminals
+            .read()
+            .await
+            .get(id)
+            .map(|terminal| terminal.output_after(after_serial))
+    }
+
     pub async fn terminal_writer(&self, id: &str) -> Option<TerminalWriter> {
         self.terminals
             .read()
@@ -276,10 +295,8 @@ impl AppState {
 
     pub async fn finish_terminal(&self, id: &str, message: String) -> Option<TerminalSnapshot> {
         let mut terminals = self.terminals.write().await;
-        let mut terminal = terminals.remove(id)?;
-        terminal.process = None;
-        terminal.phase = crate::terminal::types::TerminalPhase::Stopped;
-        terminal.message = message;
+        let terminal = terminals.get_mut(id)?;
+        terminal.finish(message);
         Some(terminal.snapshot())
     }
 
@@ -498,7 +515,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn finishes_and_removes_terminal_sessions() {
+    async fn finishes_and_retains_terminal_sessions_for_output_drain() {
         let state = AppState::default();
         state
             .create_terminal(
@@ -516,7 +533,41 @@ mod tests {
 
         assert_eq!(finished.phase, TerminalPhase::Stopped);
         assert_eq!(finished.message, "Exited");
-        assert!(state.terminal_snapshot("term-1").await.is_none());
+        assert_eq!(
+            state.terminal_snapshot("term-1").await.unwrap().phase,
+            TerminalPhase::Stopped,
+        );
+    }
+
+    #[tokio::test]
+    async fn drains_terminal_output_after_serial() {
+        let state = AppState::default();
+        state
+            .create_terminal(
+                "term-1".to_string(),
+                "connection-1".to_string(),
+                "dev".to_string(),
+                TerminalSize::clamped(80, 24),
+            )
+            .await;
+
+        let first = state
+            .append_terminal_output("term-1", "hello".to_string())
+            .await
+            .unwrap();
+        let second = state
+            .append_terminal_output("term-1", " world".to_string())
+            .await
+            .unwrap();
+        let drain = state
+            .terminal_output_after("term-1", first.serial)
+            .await
+            .unwrap();
+
+        assert_eq!(first.serial, 1);
+        assert_eq!(second.serial, 2);
+        assert_eq!(drain.outputs, vec![second]);
+        assert_eq!(drain.snapshot.terminal_id, "term-1");
     }
 
     #[tokio::test]

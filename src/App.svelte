@@ -32,6 +32,7 @@
     deleteEntry,
     dismissDeleteTask,
     disconnectHost,
+    drainTerminalOutput,
     getAppInfo,
     getDeleteTask,
     listDir,
@@ -340,6 +341,7 @@
   const DEFAULT_TERMINAL_COLS = 80;
   const DEFAULT_TERMINAL_ROWS = 24;
   const TERMINAL_START_TIMEOUT_MS = 5000;
+  const TERMINAL_OUTPUT_POLL_MS = 80;
 
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
@@ -360,7 +362,9 @@
   let terminalPanelState: TerminalPanelState = createTerminalPanelState();
   let terminalOutput: TerminalPanelOutput | null = null;
   let terminalOutputSerial = 0;
+  let terminalBackendOutputSerial = 0;
   let terminalStartRequest = 0;
+  let terminalOutputPollTimer: ReturnType<typeof window.setTimeout> | null = null;
   let fileSessionRegistry: FileSessionRegistryState = createFileSessionRegistry();
   let fileSession: FileSession = createFileSession();
   let editorLiveTextState: EditorLiveTextState = createEditorLiveTextState();
@@ -639,6 +643,7 @@
       unlistenTerminalOutput?.();
       unlistenTerminalExit?.();
       stopDeleteTaskPoll();
+      stopTerminalOutputPoll();
     };
   });
 
@@ -1433,6 +1438,8 @@
     if (nextState.generation !== terminalPanelState.generation) {
       terminalStartRequest += 1;
       terminalOutput = null;
+      terminalBackendOutputSerial = 0;
+      stopTerminalOutputPoll();
     }
 
     terminalPanelState = nextState;
@@ -1458,6 +1465,8 @@
     terminalStartRequest += 1;
     const terminalId = terminalPanelState.terminalId;
     terminalPanelState = closeTerminalPanel(terminalPanelState);
+    terminalBackendOutputSerial = 0;
+    stopTerminalOutputPoll();
     status = "Terminal closed";
 
     if (!terminalId) {
@@ -1526,7 +1535,12 @@
         return;
       }
 
+      const shouldResetOutputSerial = terminalPanelState.terminalId !== started.terminalId;
       terminalPanelState = applyTerminalPanelSnapshot(terminalPanelState, started.snapshot);
+      if (shouldResetOutputSerial) {
+        terminalBackendOutputSerial = 0;
+      }
+      startTerminalOutputPoll(started.terminalId);
       status = terminalPanelState.message;
     } catch (error) {
       window.clearTimeout(timeoutId);
@@ -1582,12 +1596,22 @@
   function handleTerminalOutput(payload: TerminalOutput) {
     if (shouldBindStartingTerminalEvent(payload.terminalId)) {
       terminalPanelState = markTerminalPanelRunning(terminalPanelState, payload.terminalId);
+      startTerminalOutputPoll(payload.terminalId);
     }
 
     if (payload.terminalId !== terminalPanelState.terminalId) {
       return;
     }
 
+    applyTerminalOutput(payload);
+  }
+
+  function applyTerminalOutput(payload: TerminalOutput) {
+    if (payload.serial <= terminalBackendOutputSerial) {
+      return;
+    }
+
+    terminalBackendOutputSerial = payload.serial;
     terminalOutput = {
       terminalId: payload.terminalId,
       data: payload.data,
@@ -1599,6 +1623,7 @@
   function handleTerminalExit(payload: TerminalExit) {
     if (shouldBindStartingTerminalEvent(payload.terminalId)) {
       terminalPanelState = markTerminalPanelRunning(terminalPanelState, payload.terminalId);
+      startTerminalOutputPoll(payload.terminalId);
     }
 
     if (payload.terminalId !== terminalPanelState.terminalId) {
@@ -1606,7 +1631,60 @@
     }
 
     terminalPanelState = markTerminalPanelStopped(terminalPanelState, payload.message);
+    stopTerminalOutputPoll();
     status = payload.message;
+  }
+
+  function startTerminalOutputPoll(terminalId: string) {
+    stopTerminalOutputPoll();
+
+    const poll = async () => {
+      if (
+        terminalPanelState.terminalId !== terminalId ||
+        !terminalPanelState.open ||
+        (terminalPanelState.status !== "running" && terminalPanelState.status !== "starting")
+      ) {
+        stopTerminalOutputPoll();
+        return;
+      }
+
+      try {
+        const drain = await drainTerminalOutput(terminalId, terminalBackendOutputSerial);
+        for (const output of drain.outputs) {
+          applyTerminalOutput(output);
+        }
+
+        if (
+          terminalPanelState.terminalId === terminalId &&
+          drain.snapshot.phase === "stopped"
+        ) {
+          terminalPanelState = markTerminalPanelStopped(
+            terminalPanelState,
+            drain.snapshot.message,
+          );
+          status = drain.snapshot.message;
+          stopTerminalOutputPoll();
+          return;
+        }
+      } catch (error) {
+        if (terminalPanelState.terminalId === terminalId) {
+          status = errorMessage(error);
+        }
+      }
+
+      if (terminalPanelState.terminalId === terminalId && terminalPanelState.open) {
+        terminalOutputPollTimer = window.setTimeout(poll, TERMINAL_OUTPUT_POLL_MS);
+      }
+    };
+
+    terminalOutputPollTimer = window.setTimeout(poll, 0);
+  }
+
+  function stopTerminalOutputPoll() {
+    if (terminalOutputPollTimer !== null) {
+      window.clearTimeout(terminalOutputPollTimer);
+      terminalOutputPollTimer = null;
+    }
   }
 
   function shouldBindStartingTerminalEvent(terminalId: string) {
