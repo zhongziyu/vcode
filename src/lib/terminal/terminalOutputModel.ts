@@ -49,8 +49,20 @@ export function applyTerminalOutputChunks(
     };
   }
 
-  const lastOutput = pendingOutputs[pendingOutputs.length - 1];
-  const gap = findTerminalOutputGap(state.backendSerial, pendingOutputs);
+  const { continuousOutputs, gap } = splitContinuousTerminalOutputs(
+    state.backendSerial,
+    pendingOutputs,
+  );
+
+  if (continuousOutputs.length === 0) {
+    return {
+      state,
+      output: null,
+      gap,
+    };
+  }
+
+  const lastOutput = continuousOutputs[continuousOutputs.length - 1];
   const nextState = {
     backendSerial: lastOutput.serial,
     displaySerial: state.displaySerial + 1,
@@ -60,29 +72,40 @@ export function applyTerminalOutputChunks(
     state: nextState,
     output: {
       terminalId: lastOutput.terminalId,
-      data: pendingOutputs.map((output) => output.data).join(""),
+      data: continuousOutputs.map((output) => output.data).join(""),
       serial: nextState.displaySerial,
     },
     gap,
   };
 }
 
-function findTerminalOutputGap(
+function splitContinuousTerminalOutputs(
   backendSerial: number,
   outputs: TerminalOutputChunk[],
-): TerminalOutputGap | null {
+): {
+  continuousOutputs: TerminalOutputChunk[];
+  gap: TerminalOutputGap | null;
+} {
   let expectedSerial = backendSerial + 1;
+  const continuousOutputs: TerminalOutputChunk[] = [];
 
   for (const output of outputs) {
     if (output.serial > expectedSerial) {
       return {
-        expectedSerial,
-        receivedSerial: output.serial,
+        continuousOutputs,
+        gap: {
+          expectedSerial,
+          receivedSerial: output.serial,
+        },
       };
     }
 
+    continuousOutputs.push(output);
     expectedSerial = output.serial + 1;
   }
 
-  return null;
+  return {
+    continuousOutputs,
+    gap: null,
+  };
 }

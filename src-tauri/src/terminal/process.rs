@@ -6,10 +6,10 @@ use std::{
 };
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
 
 use crate::app::state::AppState;
-use crate::terminal::types::{TerminalExit, TerminalSize};
+use crate::terminal::types::{TerminalExit, TerminalOutput, TerminalSize};
 
 pub type TerminalWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
@@ -35,6 +35,7 @@ impl TerminalProcess {
         host_alias: String,
         size: TerminalSize,
         app: AppHandle,
+        output_channel: Channel<TerminalOutput>,
     ) -> Result<Self, String> {
         validate_terminal_host_alias(&host_alias)?;
 
@@ -69,6 +70,7 @@ impl TerminalProcess {
 
         let output_app = app.clone();
         let output_terminal_id = terminal_id.clone();
+        let output_channel = output_channel.clone();
         let reader_thread = thread::spawn(move || {
             let mut buffer = [0_u8; 8192];
             loop {
@@ -79,6 +81,7 @@ impl TerminalProcess {
                             &output_app,
                             &output_terminal_id,
                             String::from_utf8_lossy(&buffer[..byte_count]).to_string(),
+                            &output_channel,
                         );
                     }
                     Err(error) => {
@@ -86,6 +89,7 @@ impl TerminalProcess {
                             &output_app,
                             &output_terminal_id,
                             format!("\r\n[vcode terminal read error: {error}]\r\n"),
+                            &output_channel,
                         );
                         break;
                     }
@@ -188,13 +192,19 @@ fn ssh_config_path_for_home(home: &Path) -> PathBuf {
     home.join(".ssh").join("config")
 }
 
-fn emit_terminal_output(app: &AppHandle, terminal_id: &str, data: String) {
+fn emit_terminal_output(
+    app: &AppHandle,
+    terminal_id: &str,
+    data: String,
+    output_channel: &Channel<TerminalOutput>,
+) {
     let output = {
         let state = app.state::<AppState>();
         tauri::async_runtime::block_on(state.append_terminal_output(terminal_id, data))
     };
 
     if let Some(output) = output {
+        let _ = output_channel.send(output.clone());
         let _ = app.emit("terminal_output", output);
     }
 }

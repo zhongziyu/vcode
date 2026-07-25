@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 
 use crate::app::errors::CommandError;
 use crate::app::state::AppState;
@@ -12,7 +12,7 @@ use crate::ssh::config::{read_ssh_hosts, SshHost};
 use crate::ssh::session::connect_sftp;
 use crate::terminal::process::{write_terminal_input, TerminalProcess};
 use crate::terminal::types::{
-    TerminalOutputDrain, TerminalSize, TerminalSnapshot, TerminalStarted,
+    TerminalOutput, TerminalOutputDrain, TerminalSize, TerminalSnapshot, TerminalStarted,
 };
 
 #[derive(Debug, Serialize)]
@@ -478,6 +478,7 @@ pub async fn start_terminal(
     connection_id: String,
     cols: u16,
     rows: u16,
+    output_channel: Channel<TerminalOutput>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<TerminalStarted, CommandError> {
@@ -491,13 +492,15 @@ pub async fn start_terminal(
     state
         .create_terminal(terminal_id.clone(), connection_id, host_alias.clone(), size)
         .await;
-    let process = match TerminalProcess::spawn_ssh(terminal_id.clone(), host_alias, size, app) {
-        Ok(process) => process,
-        Err(message) => {
-            state.finish_terminal(&terminal_id, message.clone()).await;
-            return Err(CommandError::RemoteFs { message });
-        }
-    };
+    let process =
+        match TerminalProcess::spawn_ssh(terminal_id.clone(), host_alias, size, app, output_channel)
+        {
+            Ok(process) => process,
+            Err(message) => {
+                state.finish_terminal(&terminal_id, message.clone()).await;
+                return Err(CommandError::RemoteFs { message });
+            }
+        };
 
     let snapshot = state
         .attach_terminal_process(&terminal_id, process)

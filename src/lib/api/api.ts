@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 export const LARGE_FILE_WARN_BYTES = 5 * 1024 * 1024;
 export const LARGE_FILE_INITIAL_WINDOW_BYTES = 32 * 1024;
@@ -298,8 +298,14 @@ export async function startTerminal(
   connectionId: string,
   cols: number,
   rows: number,
+  outputChannel: Channel<TerminalOutput>,
 ): Promise<TerminalStarted> {
-  return invoke<TerminalStarted>("start_terminal", { connectionId, cols, rows });
+  return invoke<TerminalStarted>("start_terminal", {
+    connectionId,
+    cols,
+    rows,
+    outputChannel,
+  });
 }
 
 export async function getTerminal(terminalId: string): Promise<TerminalSnapshot> {

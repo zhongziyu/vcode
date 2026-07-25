@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import { Channel } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
@@ -345,7 +346,6 @@
   const DELETE_TASK_INITIAL_POLL_MS = 100;
   const DELETE_TASK_POLL_MS = 400;
   const TERMINAL_START_TIMEOUT_MS = 5000;
-  const TERMINAL_OUTPUT_POLL_MS = 80;
 
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
@@ -367,7 +367,7 @@
   let terminalOutput: TerminalPanelOutput | null = null;
   let terminalOutputState: TerminalOutputState = createTerminalOutputState();
   let terminalStartRequest = 0;
-  let terminalOutputPollTimer: ReturnType<typeof window.setTimeout> | null = null;
+  let terminalRecoveryDrainTimer: ReturnType<typeof window.setTimeout> | null = null;
   const terminalInputQueue = createTerminalInputQueue({
     getSnapshot: () => ({
       terminalId: terminalPanelState.terminalId,
@@ -661,7 +661,7 @@
       unlistenTerminalOutput?.();
       unlistenTerminalExit?.();
       stopDeleteTaskPoll();
-      stopTerminalOutputPoll();
+      stopTerminalRecoveryDrain();
     };
   });
 
@@ -1458,7 +1458,7 @@
       terminalOutput = null;
       resetTerminalOutputState();
       terminalInputQueue.reset();
-      stopTerminalOutputPoll();
+      stopTerminalRecoveryDrain();
     }
 
     terminalPanelState = nextState;
@@ -1483,7 +1483,7 @@
     terminalPanelState = closeTerminalPanel(terminalPanelState);
     resetTerminalOutputState();
     terminalInputQueue.reset();
-    stopTerminalOutputPoll();
+    stopTerminalRecoveryDrain();
     status = "Terminal closed";
 
     if (!terminalId) {
@@ -1540,6 +1540,7 @@
         requestConnectionId,
         Math.max(20, Math.floor(cols)),
         Math.max(5, Math.floor(rows)),
+        createTerminalOutputChannel(requestId),
       );
       window.clearTimeout(timeoutId);
       if (
@@ -1558,7 +1559,7 @@
         resetTerminalOutputState();
         terminalInputQueue.reset();
       }
-      startTerminalOutputPoll(started.terminalId);
+      scheduleTerminalRecoveryDrain(started.terminalId);
       status = terminalPanelState.message;
     } catch (error) {
       window.clearTimeout(timeoutId);
@@ -1604,21 +1605,38 @@
   }
 
   function handleTerminalOutput(payload: TerminalOutput) {
+    handleTerminalOutputReceived(payload);
+  }
+
+  function createTerminalOutputChannel(requestId: number) {
+    return new Channel<TerminalOutput>((payload) => {
+      if (requestId !== terminalStartRequest) {
+        return;
+      }
+
+      handleTerminalOutputReceived(payload);
+    });
+  }
+
+  function handleTerminalOutputReceived(payload: TerminalOutput) {
     if (shouldBindStartingTerminalEvent(payload.terminalId)) {
       terminalPanelState = markTerminalPanelRunning(terminalPanelState, payload.terminalId);
-      startTerminalOutputPoll(payload.terminalId);
+      scheduleTerminalRecoveryDrain(payload.terminalId);
     }
 
     if (payload.terminalId !== terminalPanelState.terminalId) {
       return;
     }
 
-    startTerminalOutputPoll(payload.terminalId);
+    applyTerminalOutputs([payload]);
   }
 
-  function applyTerminalOutputs(outputs: TerminalOutput[]) {
+  function applyTerminalOutputs(outputs: TerminalOutput[], scheduleRecovery = true) {
     const result = applyTerminalOutputChunks(terminalOutputState, outputs);
     terminalOutputState = result.state;
+    if (result.gap && scheduleRecovery && terminalPanelState.terminalId) {
+      scheduleTerminalRecoveryDrain(terminalPanelState.terminalId);
+    }
     if (!result.output) {
       return;
     }
@@ -1629,36 +1647,34 @@
   function handleTerminalExit(payload: TerminalExit) {
     if (shouldBindStartingTerminalEvent(payload.terminalId)) {
       terminalPanelState = markTerminalPanelRunning(terminalPanelState, payload.terminalId);
-      startTerminalOutputPoll(payload.terminalId);
+      scheduleTerminalRecoveryDrain(payload.terminalId);
     }
 
     if (payload.terminalId !== terminalPanelState.terminalId) {
       return;
     }
 
-    startTerminalOutputPoll(payload.terminalId);
+    scheduleTerminalRecoveryDrain(payload.terminalId);
   }
 
-  function startTerminalOutputPoll(terminalId: string) {
-    if (terminalOutputPollTimer !== null) {
+  function scheduleTerminalRecoveryDrain(terminalId: string) {
+    if (terminalRecoveryDrainTimer !== null) {
       return;
     }
 
-    stopTerminalOutputPoll();
-
-    const poll = async () => {
+    terminalRecoveryDrainTimer = window.setTimeout(async () => {
+      terminalRecoveryDrainTimer = null;
       if (
         terminalPanelState.terminalId !== terminalId ||
         !terminalPanelState.open ||
         (terminalPanelState.status !== "running" && terminalPanelState.status !== "starting")
       ) {
-        stopTerminalOutputPoll();
         return;
       }
 
       try {
         const drain = await drainTerminalOutput(terminalId, terminalOutputState.backendSerial);
-        applyTerminalOutputs(drain.outputs);
+        applyTerminalOutputs(drain.outputs, false);
 
         if (
           terminalPanelState.terminalId === terminalId &&
@@ -1669,7 +1685,6 @@
             drain.snapshot.message,
           );
           status = drain.snapshot.message;
-          stopTerminalOutputPoll();
           return;
         }
       } catch (error) {
@@ -1677,19 +1692,13 @@
           status = errorMessage(error);
         }
       }
-
-      if (terminalPanelState.terminalId === terminalId && terminalPanelState.open) {
-        terminalOutputPollTimer = window.setTimeout(poll, TERMINAL_OUTPUT_POLL_MS);
-      }
-    };
-
-    terminalOutputPollTimer = window.setTimeout(poll, 0);
+    }, 0);
   }
 
-  function stopTerminalOutputPoll() {
-    if (terminalOutputPollTimer !== null) {
-      window.clearTimeout(terminalOutputPollTimer);
-      terminalOutputPollTimer = null;
+  function stopTerminalRecoveryDrain() {
+    if (terminalRecoveryDrainTimer !== null) {
+      window.clearTimeout(terminalRecoveryDrainTimer);
+      terminalRecoveryDrainTimer = null;
     }
   }
 

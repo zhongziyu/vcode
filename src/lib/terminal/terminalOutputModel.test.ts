@@ -56,6 +56,8 @@ describe("terminalOutputModel", () => {
       { terminalId: "term-1", serial: 3, data: "late" },
     ]);
 
+    expect(result.output).toBeNull();
+    expect(result.state).toEqual(createTerminalOutputState());
     expect(result.gap).toEqual({
       expectedSerial: 1,
       receivedSerial: 3,
@@ -68,7 +70,8 @@ describe("terminalOutputModel", () => {
       { terminalId: "term-1", serial: 3, data: "c" },
     ]);
 
-    expect(result.output?.data).toBe("ac");
+    expect(result.output?.data).toBe("a");
+    expect(result.state.backendSerial).toBe(1);
     expect(result.gap).toEqual({
       expectedSerial: 2,
       receivedSerial: 3,
