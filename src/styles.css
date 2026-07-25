@@ -527,22 +527,6 @@ textarea {
   width: 100%;
 }
 
-.terminal-native-input {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  outline: 0;
-  resize: none;
-  background: rgba(30, 30, 30, 0.001);
-  color: transparent;
-  caret-color: transparent;
-  font: inherit;
-  white-space: pre;
-}
-
 .terminal-placeholder {
   position: absolute;
   top: 10px;
@@ -552,6 +536,22 @@ textarea {
   color: #8a8a8a;
   font: inherit;
   pointer-events: none;
+}
+
+.terminal-fallback-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 1.15em;
+  margin-left: 1px;
+  vertical-align: -0.18em;
+  background: #d4d4d4;
+  animation: terminal-cursor-blink 1s steps(1) infinite;
+}
+
+@keyframes terminal-cursor-blink {
+  50% {
+    opacity: 0;
+  }
 }
 
 .tabs {

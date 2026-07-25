@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import type { IDisposable, Terminal as XtermTerminal } from "@xterm/xterm";
   import type { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
@@ -20,7 +20,6 @@
   export let onError: (message: string) => void | Promise<void> = () => {};
 
   let viewportElement: HTMLDivElement | null = null;
-  let nativeInputElement: HTMLTextAreaElement | null = null;
   let terminalElement: HTMLDivElement | null = null;
   let terminal: XtermTerminal | null = null;
   let fitAddon: FitAddon | null = null;
@@ -33,7 +32,7 @@
   let pendingOutput = "";
   let hasOutput = false;
   let observedGeneration = -1;
-  let nativeInputFocusGeneration = -1;
+  let terminalInputArmed = false;
   let showTerminalEmulator = false;
   let bodyLine = "";
   let fallbackLine = "";
@@ -46,7 +45,7 @@
   $: bodyLine = terminalPanelBodyLine(state);
   $: fallbackLine =
     state.status === "running" && !hasOutput
-      ? `Connected |${localInputPreview}`
+      ? `Connected ${localInputPreview}`
       : bodyLine;
 
   $: if (state.open && state.focusRequest !== previousFocusRequest) {
@@ -60,26 +59,12 @@
     observedGeneration = state.generation;
     pendingOutput = "";
     hasOutput = false;
-    nativeInputFocusGeneration = -1;
+    terminalInputArmed = false;
     localInputPreview = "";
   }
 
   $: if (showTerminalEmulator) {
     void ensureTerminal();
-  }
-
-  $: if (
-    showTerminalEmulator &&
-    !hasOutput &&
-    nativeInputElement &&
-    nativeInputFocusGeneration !== state.generation
-  ) {
-    nativeInputFocusGeneration = state.generation;
-    void tick().then(() => {
-      if (showTerminalEmulator && !hasOutput) {
-        nativeInputElement?.focus({ preventScroll: true });
-      }
-    });
   }
 
   $: if (!showTerminalEmulator && terminal) {
@@ -96,6 +81,7 @@
   $: if (output && output.serial !== previousOutputSerial) {
     previousOutputSerial = output.serial;
     if (output.terminalId === state.terminalId) {
+      const wasWaitingForFirstOutput = !hasOutput;
       hasOutput = true;
       localInputPreview = "";
       if (terminal) {
@@ -103,8 +89,25 @@
       } else {
         pendingOutput += output.data;
       }
+      if (wasWaitingForFirstOutput) {
+        void tick().then(() => {
+          focusTerminal();
+        });
+      }
     }
   }
+
+  onMount(() => {
+    window.addEventListener("pointerdown", handleWindowPointerdown, true);
+    window.addEventListener("keydown", handleWindowFallbackKeydown, true);
+    window.addEventListener("paste", handleWindowFallbackPaste, true);
+
+    return () => {
+      window.removeEventListener("pointerdown", handleWindowPointerdown, true);
+      window.removeEventListener("keydown", handleWindowFallbackKeydown, true);
+      window.removeEventListener("paste", handleWindowFallbackPaste, true);
+    };
+  });
 
   onDestroy(() => {
     destroyTerminal();
@@ -217,24 +220,22 @@
     terminalGeneration = -1;
     pendingOutput = "";
     hasOutput = false;
-    nativeInputFocusGeneration = -1;
+    terminalInputArmed = false;
     localInputPreview = "";
   }
 
   function focusTerminal() {
-    if (terminal && hasOutput) {
+    terminalInputArmed = true;
+    if (terminal) {
       terminal.focus();
       return;
     }
 
-    nativeInputElement?.focus({ preventScroll: true });
-    if (!nativeInputElement) {
-      viewportElement?.focus({ preventScroll: true });
-    }
+    viewportElement?.focus({ preventScroll: true });
   }
 
-  function handleNativeKeydown(event: KeyboardEvent) {
-    if (!showTerminalEmulator || hasOutput) {
+  function handleFallbackKeydown(event: KeyboardEvent) {
+    if (!canUseFallbackInput(event.target)) {
       return;
     }
 
@@ -249,8 +250,8 @@
     void onInput(data);
   }
 
-  function handleNativePaste(event: ClipboardEvent) {
-    if (!showTerminalEmulator || hasOutput) {
+  function handleFallbackPaste(event: ClipboardEvent) {
+    if (!canUseFallbackInput(event.target)) {
       return;
     }
 
@@ -264,8 +265,52 @@
     void onInput(data);
   }
 
-  function clearNativeInputValue(event: Event) {
-    (event.currentTarget as HTMLTextAreaElement).value = "";
+  function handleWindowPointerdown(event: PointerEvent) {
+    if (!state.open) {
+      terminalInputArmed = false;
+      return;
+    }
+
+    terminalInputArmed = isEventInsideTerminal(event.target);
+  }
+
+  function handleWindowFallbackKeydown(event: KeyboardEvent) {
+    handleFallbackKeydown(event);
+  }
+
+  function handleWindowFallbackPaste(event: ClipboardEvent) {
+    handleFallbackPaste(event);
+  }
+
+  function canUseFallbackInput(target: EventTarget | null) {
+    return (
+      showTerminalEmulator &&
+      state.status === "running" &&
+      Boolean(state.terminalId) &&
+      !hasOutput &&
+      terminalInputArmed &&
+      !isEditableOutsideTerminal(target)
+    );
+  }
+
+  function isEventInsideTerminal(target: EventTarget | null) {
+    return target instanceof Node && Boolean(viewportElement?.contains(target));
+  }
+
+  function isEditableOutsideTerminal(target: EventTarget | null) {
+    if (!(target instanceof Element)) {
+      return false;
+    }
+
+    if (isEventInsideTerminal(target)) {
+      return false;
+    }
+
+    return Boolean(
+      target.closest(
+        "input, textarea, select, [contenteditable=''], [contenteditable='true'], [contenteditable='plaintext-only'], .monaco-editor",
+      ),
+    );
   }
 
   function applyLocalInputPreview(data: string) {
@@ -354,24 +399,13 @@
       aria-readonly="true"
       tabindex="0"
       onpointerdown={focusTerminal}
+      onkeydown={handleFallbackKeydown}
+      onpaste={handleFallbackPaste}
     >
       {#if showTerminalEmulator}
         <div class="terminal-xterm" bind:this={terminalElement}></div>
-        {#if !hasOutput}
-          <textarea
-            bind:this={nativeInputElement}
-            class="terminal-native-input"
-            aria-label="Terminal input"
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck={false}
-            onkeydown={handleNativeKeydown}
-            onpaste={handleNativePaste}
-            oninput={clearNativeInputValue}
-          ></textarea>
-        {/if}
         {#if (!terminal || !hasOutput) && fallbackLine}
-          <pre class="terminal-placeholder">{fallbackLine}</pre>
+          <pre class="terminal-placeholder">{fallbackLine}<span class="terminal-fallback-cursor"></span></pre>
         {/if}
       {:else if bodyLine}
         <pre>{bodyLine}</pre>
