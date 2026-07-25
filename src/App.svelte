@@ -317,25 +317,10 @@
   } from "./lib/terminal/terminalPanelModel";
   import { createTerminalInputQueue } from "./lib/terminal/terminalInputQueue";
   import {
-    applyTerminalSessionDrain,
-    beginTerminalSessionStart,
-    canDrainTerminalSession,
-    closeTerminalSessionPanel,
-    completeTerminalSessionStart,
-    completeTerminalSessionStop,
     createTerminalSessionState,
-    failCurrentTerminalSession,
-    failTerminalSession,
-    failTerminalSessionStart,
-    isTerminalSessionRequestCurrent,
-    openTerminalSessionPanel,
-    receiveTerminalSessionExit,
-    receiveTerminalSessionOutput,
-    syncTerminalSessionConnection,
-    terminalSessionDrainSerial,
-    timeoutTerminalSessionStart,
     type TerminalSessionState,
   } from "./lib/terminal/terminalSessionModel";
+  import { createTerminalSessionController } from "./lib/terminal/terminalSessionController";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
@@ -349,8 +334,6 @@
 
   const DELETE_TASK_INITIAL_POLL_MS = 100;
   const DELETE_TASK_POLL_MS = 400;
-  const TERMINAL_START_TIMEOUT_MS = 5000;
-
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
   let selectedHost = "";
@@ -368,7 +351,6 @@
   let status = "Idle";
   let openFileWorkflow: OpenFileWorkflowState = createOpenFileWorkflowState();
   let terminalSession: TerminalSessionState = createTerminalSessionState();
-  let terminalRecoveryDrainTimer: ReturnType<typeof window.setTimeout> | null = null;
   const terminalInputQueue = createTerminalInputQueue({
     getSnapshot: () => ({
       terminalId: terminalSession.panel.terminalId,
@@ -378,13 +360,35 @@
       await writeTerminal(terminalId, data);
     },
     onError: ({ terminalId, message }) => {
-      terminalSession = failCurrentTerminalSession(
-        terminalSession,
-        terminalId,
-        message,
-      ).state;
+      terminalController.handleInputError(terminalId, message);
+    },
+  });
+  const terminalController = createTerminalSessionController({
+    getSession: () => terminalSession,
+    setSession: (nextSession) => {
+      terminalSession = nextSession;
+    },
+    getConnection: () => terminalConnectionSnapshot(),
+    setStatus: (message) => {
       status = message;
     },
+    resetInput: () => {
+      terminalInputQueue.reset();
+    },
+    createOutputChannel: (_requestId, onOutput) => (
+      new Channel<TerminalOutput>((payload) => {
+        onOutput(payload);
+      })
+    ),
+    startTerminal,
+    stopTerminal,
+    resizeTerminal,
+    drainTerminalOutput,
+    setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
+    clearTimeout: (timerId) => {
+      window.clearTimeout(timerId as ReturnType<typeof window.setTimeout>);
+    },
+    errorMessage,
   });
   let fileSessionRegistry: FileSessionRegistryState = createFileSessionRegistry();
   let fileSession: FileSession = createFileSession();
@@ -650,7 +654,7 @@
       unlistenDeleteTaskProgress?.();
       unlistenTerminalExit?.();
       stopDeleteTaskPoll();
-      stopTerminalRecoveryDrain();
+      terminalController.stopRecoveryDrain();
     };
   });
 
@@ -1438,128 +1442,19 @@
   }
 
   function syncTerminalConnection() {
-    const result = syncTerminalSessionConnection(
-      terminalSession,
-      terminalConnectionSnapshot(),
-    );
-    terminalSession = result.state;
-    if (result.resetRuntime) {
-      terminalInputQueue.reset();
-      stopTerminalRecoveryDrain();
-    }
+    terminalController.syncConnection();
   }
 
   function toggleTerminalPanel() {
-    if (terminalSession.panel.open) {
-      void closeTerminalPanelView();
-      return;
-    }
-
-    const result = openTerminalSessionPanel(
-      terminalSession,
-      terminalConnectionSnapshot(),
-    );
-    terminalSession = result.state;
-    if (result.resetRuntime) {
-      terminalInputQueue.reset();
-      stopTerminalRecoveryDrain();
-    }
-    status = result.statusMessage;
+    terminalController.togglePanel();
   }
 
   async function closeTerminalPanelView() {
-    const result = closeTerminalSessionPanel(terminalSession);
-    terminalSession = result.state;
-    terminalInputQueue.reset();
-    stopTerminalRecoveryDrain();
-    status = result.statusMessage;
-
-    if (!result.terminalId) {
-      return;
-    }
-
-    try {
-      const snapshot = await stopTerminal(result.terminalId);
-      terminalSession = completeTerminalSessionStop(
-        terminalSession,
-        result.terminalId,
-        snapshot.message,
-      ).state;
-    } catch (error) {
-      const message = errorMessage(error);
-      terminalSession = failCurrentTerminalSession(
-        terminalSession,
-        result.terminalId,
-        message,
-      ).state;
-      status = message;
-    }
+    await terminalController.closePanel();
   }
 
   async function startTerminalPanelSession(cols: number, rows: number) {
-    const start = beginTerminalSessionStart(terminalSession);
-    terminalSession = start.state;
-    if (start.kind === "blocked") {
-      return;
-    }
-
-    status = start.statusMessage;
-    let startTimedOut = false;
-    const timeoutId = window.setTimeout(() => {
-      const timeout = timeoutTerminalSessionStart(
-        terminalSession,
-        start.request,
-        "Terminal start timed out: backend did not return from start_terminal",
-      );
-      terminalSession = timeout.state;
-      if (timeout.kind !== "timedOut") {
-        return;
-      }
-
-      startTimedOut = true;
-      status = timeout.statusMessage;
-    }, TERMINAL_START_TIMEOUT_MS);
-
-    try {
-      const started = await startTerminal(
-        start.request.connectionId,
-        Math.max(20, Math.floor(cols)),
-        Math.max(5, Math.floor(rows)),
-        createTerminalOutputChannel(start.request.requestId),
-      );
-      window.clearTimeout(timeoutId);
-
-      const completed = completeTerminalSessionStart(
-        terminalSession,
-        start.request,
-        started,
-        startTimedOut,
-      );
-      terminalSession = completed.state;
-      if (completed.kind === "stale") {
-        await stopTerminal(completed.staleTerminalId).catch(() => {});
-        return;
-      }
-
-      if (completed.resetInput) {
-        terminalInputQueue.reset();
-      }
-      scheduleTerminalRecoveryDrain(completed.scheduleRecoveryTerminalId);
-      status = completed.statusMessage;
-    } catch (error) {
-      window.clearTimeout(timeoutId);
-      const failed = failTerminalSessionStart(
-        terminalSession,
-        start.request.requestId,
-        errorMessage(error),
-      );
-      terminalSession = failed.state;
-      if (failed.kind === "stale") {
-        return;
-      }
-
-      status = failed.statusMessage;
-    }
+    await terminalController.startPanelSession(cols, rows);
   }
 
   function writeTerminalData(data: string) {
@@ -1567,95 +1462,19 @@
   }
 
   async function resizeTerminalView(cols: number, rows: number) {
-    const terminalId = terminalSession.panel.terminalId;
-    if (!terminalId || terminalSession.panel.status !== "running") {
-      return;
-    }
-
-    try {
-      await resizeTerminal(terminalId, Math.max(20, Math.floor(cols)), Math.max(5, Math.floor(rows)));
-    } catch (error) {
-      status = errorMessage(error);
-    }
+    await terminalController.resizeView(cols, rows);
   }
 
   async function handleTerminalReady(cols: number, rows: number) {
-    if (terminalSession.panel.status === "ready") {
-      await startTerminalPanelSession(cols, rows);
-      return;
-    }
-
-    if (terminalSession.panel.status === "running") {
-      await resizeTerminalView(cols, rows);
-    }
-  }
-
-  function createTerminalOutputChannel(requestId: number) {
-    return new Channel<TerminalOutput>((payload) => {
-      if (!isTerminalSessionRequestCurrent(terminalSession, requestId)) {
-        return;
-      }
-
-      handleTerminalOutputReceived(payload);
-    });
-  }
-
-  function handleTerminalOutputReceived(payload: TerminalOutput) {
-    const result = receiveTerminalSessionOutput(terminalSession, payload);
-    terminalSession = result.state;
-    if (result.scheduleRecoveryTerminalId) {
-      scheduleTerminalRecoveryDrain(result.scheduleRecoveryTerminalId);
-    }
+    await terminalController.handleReady(cols, rows);
   }
 
   function handleTerminalExit(payload: TerminalExit) {
-    const result = receiveTerminalSessionExit(terminalSession, payload);
-    terminalSession = result.state;
-    if (result.scheduleRecoveryTerminalId) {
-      scheduleTerminalRecoveryDrain(result.scheduleRecoveryTerminalId);
-    }
-  }
-
-  function scheduleTerminalRecoveryDrain(terminalId: string) {
-    if (terminalRecoveryDrainTimer !== null) {
-      return;
-    }
-
-    terminalRecoveryDrainTimer = window.setTimeout(async () => {
-      terminalRecoveryDrainTimer = null;
-      if (!canDrainTerminalSession(terminalSession, terminalId)) {
-        return;
-      }
-
-      try {
-        const drain = await drainTerminalOutput(
-          terminalId,
-          terminalSessionDrainSerial(terminalSession),
-        );
-        const result = applyTerminalSessionDrain(terminalSession, terminalId, drain);
-        terminalSession = result.state;
-
-        if (result.statusMessage) {
-          status = result.statusMessage;
-        }
-      } catch (error) {
-        if (terminalSession.panel.terminalId === terminalId) {
-          status = errorMessage(error);
-        }
-      }
-    }, 0);
-  }
-
-  function stopTerminalRecoveryDrain() {
-    if (terminalRecoveryDrainTimer !== null) {
-      window.clearTimeout(terminalRecoveryDrainTimer);
-      terminalRecoveryDrainTimer = null;
-    }
+    terminalController.handleExit(payload);
   }
 
   function handleTerminalPanelError(message: string) {
-    terminalSession = failTerminalSession(terminalSession, message).state;
-    status = message;
+    terminalController.handlePanelError(message);
   }
 
   function applyAppOperation(nextOperation: AppOperationState) {
