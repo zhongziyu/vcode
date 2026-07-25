@@ -246,7 +246,9 @@
 
     event.preventDefault();
     event.stopPropagation();
-    applyLocalInputPreview(data);
+    if (!hasOutput) {
+      applyLocalInputPreview(data);
+    }
     void onInput(data);
   }
 
@@ -261,7 +263,9 @@
     }
 
     event.preventDefault();
-    applyLocalInputPreview(data);
+    if (!hasOutput) {
+      applyLocalInputPreview(data);
+    }
     void onInput(data);
   }
 
@@ -287,7 +291,6 @@
       showTerminalEmulator &&
       state.status === "running" &&
       Boolean(state.terminalId) &&
-      !hasOutput &&
       terminalInputArmed &&
       !isEditableOutsideTerminal(target)
     );
