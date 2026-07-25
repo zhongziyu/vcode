@@ -577,7 +577,6 @@
     let alive = true;
     let unlistenClose: (() => void) | undefined;
     let unlistenDeleteTaskProgress: (() => void) | undefined;
-    let unlistenTerminalOutput: (() => void) | undefined;
     let unlistenTerminalExit: (() => void) | undefined;
 
     window.addEventListener("keydown", handleKeydown, true);
@@ -591,18 +590,6 @@
         }
 
         unlistenDeleteTaskProgress = unlisten;
-      })
-      .catch(() => {});
-    void listen<TerminalOutput>("terminal_output", (event) => {
-      handleTerminalOutput(event.payload);
-    })
-      .then((unlisten) => {
-        if (!alive) {
-          unlisten();
-          return;
-        }
-
-        unlistenTerminalOutput = unlisten;
       })
       .catch(() => {});
     void listen<TerminalExit>("terminal_exit", (event) => {
@@ -658,7 +645,6 @@
       window.removeEventListener("keydown", handleKeydown, true);
       unlistenClose?.();
       unlistenDeleteTaskProgress?.();
-      unlistenTerminalOutput?.();
       unlistenTerminalExit?.();
       stopDeleteTaskPoll();
       stopTerminalRecoveryDrain();
@@ -1602,10 +1588,6 @@
     if (terminalPanelState.status === "running") {
       await resizeTerminalView(cols, rows);
     }
-  }
-
-  function handleTerminalOutput(payload: TerminalOutput) {
-    handleTerminalOutputReceived(payload);
   }
 
   function createTerminalOutputChannel(requestId: number) {

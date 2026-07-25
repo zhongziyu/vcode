@@ -204,8 +204,7 @@ fn emit_terminal_output(
     };
 
     if let Some(output) = output {
-        let _ = output_channel.send(output.clone());
-        let _ = app.emit("terminal_output", output);
+        let _ = output_channel.send(output);
     }
 }
 
