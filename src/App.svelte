@@ -559,50 +559,45 @@
     let unlistenTerminalExit: (() => void) | undefined;
 
     window.addEventListener("keydown", handleKeydown, true);
-    if ("__TAURI_INTERNALS__" in window) {
+    void listen<DeleteTaskSnapshot>("delete_task_progress", (event) => {
+      void handleDeleteTaskProgress(event.payload);
+    })
+      .then((unlisten) => {
+        if (!alive) {
+          unlisten();
+          return;
+        }
+
+        unlistenDeleteTaskProgress = unlisten;
+      })
+      .catch(() => {});
+    void listen<TerminalOutput>("terminal_output", (event) => {
+      handleTerminalOutput(event.payload);
+    })
+      .then((unlisten) => {
+        if (!alive) {
+          unlisten();
+          return;
+        }
+
+        unlistenTerminalOutput = unlisten;
+      })
+      .catch(() => {});
+    void listen<TerminalExit>("terminal_exit", (event) => {
+      handleTerminalExit(event.payload);
+    })
+      .then((unlisten) => {
+        if (!alive) {
+          unlisten();
+          return;
+        }
+
+        unlistenTerminalExit = unlisten;
+      })
+      .catch(() => {});
+
+    try {
       const appWindow = getCurrentWindow();
-      void listen<DeleteTaskSnapshot>("delete_task_progress", (event) => {
-        void handleDeleteTaskProgress(event.payload);
-      })
-        .then((unlisten) => {
-          if (!alive) {
-            unlisten();
-            return;
-          }
-
-          unlistenDeleteTaskProgress = unlisten;
-        })
-        .catch((error) => {
-          status = errorMessage(error);
-        });
-      void listen<TerminalOutput>("terminal_output", (event) => {
-        handleTerminalOutput(event.payload);
-      })
-        .then((unlisten) => {
-          if (!alive) {
-            unlisten();
-            return;
-          }
-
-          unlistenTerminalOutput = unlisten;
-        })
-        .catch((error) => {
-          status = errorMessage(error);
-        });
-      void listen<TerminalExit>("terminal_exit", (event) => {
-        handleTerminalExit(event.payload);
-      })
-        .then((unlisten) => {
-          if (!alive) {
-            unlisten();
-            return;
-          }
-
-          unlistenTerminalExit = unlisten;
-        })
-        .catch((error) => {
-          status = errorMessage(error);
-        });
       void appWindow
         .onCloseRequested(async (event) => {
           syncActiveEditorLiveText();
@@ -630,7 +625,10 @@
         .catch((error) => {
           status = errorMessage(error);
         });
+    } catch {
+      // Browser preview does not expose the Tauri window close event.
     }
+
     void initialize();
 
     return () => {
