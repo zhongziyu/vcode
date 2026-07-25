@@ -1,11 +1,10 @@
 use std::{
     io::{Read, Write},
-    process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
-    time::Duration,
 };
 
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::app::state::AppState;
@@ -14,10 +13,10 @@ use crate::terminal::types::{TerminalExit, TerminalOutput, TerminalSize};
 pub type TerminalWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
 pub struct TerminalProcess {
+    master: Mutex<Box<dyn MasterPty + Send>>,
     writer: TerminalWriter,
-    child: Arc<Mutex<Child>>,
-    _stdout_thread: JoinHandle<()>,
-    _stderr_thread: JoinHandle<()>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    _reader_thread: JoinHandle<()>,
     _wait_thread: JoinHandle<()>,
 }
 
@@ -33,51 +32,95 @@ impl TerminalProcess {
     pub fn spawn_ssh(
         terminal_id: String,
         host_alias: String,
-        _size: TerminalSize,
+        size: TerminalSize,
         app: AppHandle,
     ) -> Result<Self, String> {
         validate_terminal_host_alias(&host_alias)?;
 
-        let mut child = Command::new("ssh")
-            .arg("-tt")
-            .arg(&host_alias)
-            .env("TERM", "xterm-256color")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+        let pty_system = NativePtySystem::default();
+        let pair = pty_system
+            .openpty(pty_size(size))
+            .map_err(|error| format!("Failed to open terminal PTY: {error}"))?;
+        let mut command = CommandBuilder::new("ssh");
+        command.arg("-tt");
+        command.arg(&host_alias);
+        command.env("TERM", "xterm-256color");
+
+        let mut child = pair
+            .slave
+            .spawn_command(command)
             .map_err(|error| format!("Failed to start ssh terminal: {error}"))?;
+        let killer = child.clone_killer();
+        drop(pair.slave);
 
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Failed to open terminal input".to_string())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Failed to open terminal output".to_string())?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| "Failed to open terminal error output".to_string())?;
-        let writer: TerminalWriter = Arc::new(Mutex::new(Box::new(stdin)));
-        let child = Arc::new(Mutex::new(child));
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|error| format!("Failed to read terminal output: {error}"))?;
+        let writer =
+            Arc::new(Mutex::new(pair.master.take_writer().map_err(|error| {
+                format!("Failed to write terminal input: {error}")
+            })?));
 
-        emit_terminal_output(
-            &app,
-            &terminal_id,
-            format!("[vcode] ssh -tt {host_alias}\r\n"),
-        );
+        let output_app = app.clone();
+        let output_terminal_id = terminal_id.clone();
+        let reader_thread = thread::spawn(move || {
+            let mut buffer = [0_u8; 8192];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(byte_count) => {
+                        emit_terminal_output(
+                            &output_app,
+                            &output_terminal_id,
+                            String::from_utf8_lossy(&buffer[..byte_count]).to_string(),
+                        );
+                    }
+                    Err(error) => {
+                        emit_terminal_output(
+                            &output_app,
+                            &output_terminal_id,
+                            format!("\r\n[vcode terminal read error: {error}]\r\n"),
+                        );
+                        break;
+                    }
+                }
+            }
+        });
 
-        let stdout_thread = spawn_output_reader(app.clone(), terminal_id.clone(), stdout);
-        let stderr_thread = spawn_output_reader(app.clone(), terminal_id.clone(), stderr);
-        let wait_thread = spawn_waiter(app, terminal_id, Arc::clone(&child));
+        let wait_thread = thread::spawn(move || {
+            let exit = match child.wait() {
+                Ok(status) => {
+                    let code = i32::try_from(status.exit_code()).ok();
+                    let message = if let Some(signal) = status.signal() {
+                        format!("Exited by signal: {signal}")
+                    } else if status.success() {
+                        "Exited".to_string()
+                    } else {
+                        format!("Exited with code {}", status.exit_code())
+                    };
+
+                    TerminalExit {
+                        terminal_id: terminal_id.clone(),
+                        code,
+                        message,
+                    }
+                }
+                Err(error) => TerminalExit {
+                    terminal_id: terminal_id.clone(),
+                    code: None,
+                    message: format!("Terminal wait failed: {error}"),
+                },
+            };
+
+            emit_terminal_exit(app, exit);
+        });
 
         Ok(Self {
+            master: Mutex::new(pair.master),
             writer,
-            child,
-            _stdout_thread: stdout_thread,
-            _stderr_thread: stderr_thread,
+            killer,
+            _reader_thread: reader_thread,
             _wait_thread: wait_thread,
         })
     }
@@ -86,32 +129,26 @@ impl TerminalProcess {
         Arc::clone(&self.writer)
     }
 
-    pub fn resize(&self, _size: TerminalSize) -> Result<(), String> {
-        Ok(())
+    pub fn resize(&self, size: TerminalSize) -> Result<(), String> {
+        let master = self
+            .master
+            .lock()
+            .map_err(|_| "Terminal PTY is unavailable".to_string())?;
+        master
+            .resize(pty_size(size))
+            .map_err(|error| format!("Failed to resize terminal: {error}"))
     }
 
     pub fn stop(&mut self) -> Result<(), String> {
-        self.kill_child()
-    }
-
-    fn kill_child(&self) -> Result<(), String> {
-        let mut child = self
-            .child
-            .lock()
-            .map_err(|_| "Terminal process is unavailable".to_string())?;
-        match child.try_wait() {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => child
-                .kill()
-                .map_err(|error| format!("Failed to stop terminal: {error}")),
-            Err(error) => Err(format!("Failed to inspect terminal process: {error}")),
-        }
+        self.killer
+            .kill()
+            .map_err(|error| format!("Failed to stop terminal: {error}"))
     }
 }
 
 impl Drop for TerminalProcess {
     fn drop(&mut self) {
-        let _ = self.kill_child();
+        let _ = self.killer.kill();
     }
 }
 
@@ -127,87 +164,13 @@ pub fn write_terminal_input(writer: &TerminalWriter, data: &str) -> Result<(), S
         .map_err(|error| format!("Failed to flush terminal input: {error}"))
 }
 
-fn spawn_output_reader<R>(app: AppHandle, terminal_id: String, mut reader: R) -> JoinHandle<()>
-where
-    R: Read + Send + 'static,
-{
-    thread::spawn(move || {
-        let mut buffer = [0_u8; 8192];
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(byte_count) => {
-                    emit_terminal_output(
-                        &app,
-                        &terminal_id,
-                        String::from_utf8_lossy(&buffer[..byte_count]).to_string(),
-                    );
-                }
-                Err(error) => {
-                    emit_terminal_output(
-                        &app,
-                        &terminal_id,
-                        format!("\r\n[vcode terminal read error: {error}]\r\n"),
-                    );
-                    break;
-                }
-            }
-        }
-    })
-}
-
-fn spawn_waiter(app: AppHandle, terminal_id: String, child: Arc<Mutex<Child>>) -> JoinHandle<()> {
-    thread::spawn(move || loop {
-        let status = {
-            let mut child = match child.lock() {
-                Ok(child) => child,
-                Err(_) => {
-                    emit_terminal_exit(
-                        &app,
-                        TerminalExit {
-                            terminal_id,
-                            code: None,
-                            message: "Terminal process is unavailable".to_string(),
-                        },
-                    );
-                    return;
-                }
-            };
-
-            match child.try_wait() {
-                Ok(status) => status,
-                Err(error) => {
-                    emit_terminal_exit(
-                        &app,
-                        TerminalExit {
-                            terminal_id,
-                            code: None,
-                            message: format!("Terminal wait failed: {error}"),
-                        },
-                    );
-                    return;
-                }
-            }
-        };
-
-        if let Some(status) = status {
-            emit_terminal_exit(
-                &app,
-                TerminalExit {
-                    terminal_id,
-                    code: status.code(),
-                    message: if status.success() {
-                        "Exited".to_string()
-                    } else {
-                        format!("Exited with status {status}")
-                    },
-                },
-            );
-            return;
-        }
-
-        thread::sleep(Duration::from_millis(100));
-    })
+fn pty_size(size: TerminalSize) -> PtySize {
+    PtySize {
+        rows: size.rows,
+        cols: size.cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
 }
 
 fn emit_terminal_output(app: &AppHandle, terminal_id: &str, data: String) {
@@ -220,7 +183,7 @@ fn emit_terminal_output(app: &AppHandle, terminal_id: &str, data: String) {
     );
 }
 
-fn emit_terminal_exit(app: &AppHandle, exit: TerminalExit) {
+fn emit_terminal_exit(app: AppHandle, exit: TerminalExit) {
     let state_app = app.clone();
     let state_exit = exit.clone();
     tauri::async_runtime::spawn(async move {

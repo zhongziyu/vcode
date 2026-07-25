@@ -403,7 +403,11 @@
       onpaste={handleFallbackPaste}
     >
       {#if showTerminalEmulator}
-        <div class="terminal-xterm" bind:this={terminalElement}></div>
+        <div
+          class="terminal-xterm"
+          class:waiting-for-output={!hasOutput}
+          bind:this={terminalElement}
+        ></div>
         {#if (!terminal || !hasOutput) && fallbackLine}
           <pre class="terminal-placeholder">{fallbackLine}<span class="terminal-fallback-cursor"></span></pre>
         {/if}
