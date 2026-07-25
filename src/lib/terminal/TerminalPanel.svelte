@@ -32,6 +32,16 @@
   let pendingOutput = "";
   let hasOutput = false;
   let observedGeneration = -1;
+  let showTerminalEmulator = false;
+  let bodyLine = "";
+  let fallbackLine = "";
+
+  $: showTerminalEmulator =
+    state.open &&
+    Boolean(state.connectionId) &&
+    (state.status === "ready" || state.status === "starting" || state.status === "running");
+  $: bodyLine = terminalPanelBodyLine(state);
+  $: fallbackLine = state.status === "running" && !hasOutput ? "Connected |" : bodyLine;
 
   $: if (state.open && state.focusRequest !== previousFocusRequest) {
     previousFocusRequest = state.focusRequest;
@@ -46,17 +56,17 @@
     hasOutput = false;
   }
 
-  $: if (shouldShowTerminalEmulator()) {
+  $: if (showTerminalEmulator) {
     void ensureTerminal();
   }
 
-  $: if (!shouldShowTerminalEmulator() && terminal) {
+  $: if (!showTerminalEmulator && terminal) {
     destroyTerminal();
   }
 
   $: if (terminal && terminalGeneration !== state.generation) {
     destroyTerminal();
-    if (shouldShowTerminalEmulator()) {
+    if (showTerminalEmulator) {
       void ensureTerminal();
     }
   }
@@ -77,16 +87,8 @@
     destroyTerminal();
   });
 
-  function shouldShowTerminalEmulator() {
-    return (
-      state.open &&
-      Boolean(state.connectionId) &&
-      (state.status === "ready" || state.status === "starting" || state.status === "running")
-    );
-  }
-
   async function ensureTerminal() {
-    if (loadingTerminal || terminal || !shouldShowTerminalEmulator()) {
+    if (loadingTerminal || terminal || !showTerminalEmulator) {
       return;
     }
 
@@ -95,7 +97,7 @@
 
     try {
       await tick();
-      if (!terminalElement || !shouldShowTerminalEmulator() || terminalGeneration !== -1) {
+      if (!terminalElement || !showTerminalEmulator || terminalGeneration !== -1) {
         return;
       }
 
@@ -104,7 +106,7 @@
         import("@xterm/addon-fit"),
       ]);
 
-      if (!terminalElement || !shouldShowTerminalEmulator() || state.generation !== generation) {
+      if (!terminalElement || !showTerminalEmulator || state.generation !== generation) {
         return;
       }
 
@@ -204,7 +206,7 @@
   }
 
   function handleFallbackKeydown(event: KeyboardEvent) {
-    if (!shouldShowTerminalEmulator() || document.activeElement !== viewportElement) {
+    if (!showTerminalEmulator || document.activeElement !== viewportElement) {
       return;
     }
 
@@ -219,7 +221,7 @@
   }
 
   function handleFallbackPaste(event: ClipboardEvent) {
-    if (!shouldShowTerminalEmulator() || document.activeElement !== viewportElement) {
+    if (!showTerminalEmulator || document.activeElement !== viewportElement) {
       return;
     }
 
@@ -267,14 +269,6 @@
         return "";
     }
   }
-
-  function terminalFallbackLine() {
-    if (state.status === "running" && !hasOutput) {
-      return "Connected |";
-    }
-
-    return terminalPanelBodyLine(state);
-  }
 </script>
 
 {#if state.open}
@@ -305,13 +299,13 @@
       onkeydown={handleFallbackKeydown}
       onpaste={handleFallbackPaste}
     >
-      {#if shouldShowTerminalEmulator()}
+      {#if showTerminalEmulator}
         <div class="terminal-xterm" bind:this={terminalElement}></div>
-        {#if (!terminal || !hasOutput) && terminalFallbackLine()}
-          <pre class="terminal-placeholder">{terminalFallbackLine()}</pre>
+        {#if (!terminal || !hasOutput) && fallbackLine}
+          <pre class="terminal-placeholder">{fallbackLine}</pre>
         {/if}
-      {:else if terminalPanelBodyLine(state)}
-        <pre>{terminalPanelBodyLine(state)}</pre>
+      {:else if bodyLine}
+        <pre>{bodyLine}</pre>
       {/if}
     </div>
   </section>
