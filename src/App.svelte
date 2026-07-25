@@ -325,6 +325,12 @@
     type TerminalPanelOutput,
     type TerminalPanelState,
   } from "./lib/terminal/terminalPanelModel";
+  import { createTerminalInputQueue } from "./lib/terminal/terminalInputQueue";
+  import {
+    applyTerminalOutputChunks,
+    createTerminalOutputState,
+    type TerminalOutputState,
+  } from "./lib/terminal/terminalOutputModel";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
@@ -359,11 +365,24 @@
   let openFileWorkflow: OpenFileWorkflowState = createOpenFileWorkflowState();
   let terminalPanelState: TerminalPanelState = createTerminalPanelState();
   let terminalOutput: TerminalPanelOutput | null = null;
-  let terminalOutputSerial = 0;
-  let terminalBackendOutputSerial = 0;
+  let terminalOutputState: TerminalOutputState = createTerminalOutputState();
   let terminalStartRequest = 0;
   let terminalOutputPollTimer: ReturnType<typeof window.setTimeout> | null = null;
-  let terminalInputWriteChain: Promise<void> = Promise.resolve();
+  const terminalInputQueue = createTerminalInputQueue({
+    getSnapshot: () => ({
+      terminalId: terminalPanelState.terminalId,
+      running: terminalPanelState.status === "running",
+    }),
+    write: async (terminalId, data) => {
+      await writeTerminal(terminalId, data);
+    },
+    onError: ({ terminalId, message }) => {
+      if (terminalPanelState.terminalId === terminalId) {
+        terminalPanelState = markTerminalPanelFailed(terminalPanelState, message);
+      }
+      status = message;
+    },
+  });
   let fileSessionRegistry: FileSessionRegistryState = createFileSessionRegistry();
   let fileSession: FileSession = createFileSession();
   let editorLiveTextState: EditorLiveTextState = createEditorLiveTextState();
@@ -1437,8 +1456,8 @@
     if (nextState.generation !== terminalPanelState.generation) {
       terminalStartRequest += 1;
       terminalOutput = null;
-      terminalBackendOutputSerial = 0;
-      resetTerminalInputWriteChain();
+      resetTerminalOutputState();
+      terminalInputQueue.reset();
       stopTerminalOutputPoll();
     }
 
@@ -1462,8 +1481,8 @@
     terminalStartRequest += 1;
     const terminalId = terminalPanelState.terminalId;
     terminalPanelState = closeTerminalPanel(terminalPanelState);
-    terminalBackendOutputSerial = 0;
-    resetTerminalInputWriteChain();
+    resetTerminalOutputState();
+    terminalInputQueue.reset();
     stopTerminalOutputPoll();
     status = "Terminal closed";
 
@@ -1536,8 +1555,8 @@
       const shouldResetOutputSerial = terminalPanelState.terminalId !== started.terminalId;
       terminalPanelState = applyTerminalPanelSnapshot(terminalPanelState, started.snapshot);
       if (shouldResetOutputSerial) {
-        terminalBackendOutputSerial = 0;
-        resetTerminalInputWriteChain();
+        resetTerminalOutputState();
+        terminalInputQueue.reset();
       }
       startTerminalOutputPoll(started.terminalId);
       status = terminalPanelState.message;
@@ -1553,30 +1572,11 @@
   }
 
   function writeTerminalData(data: string) {
-    const terminalId = terminalPanelState.terminalId;
-    if (!terminalId || terminalPanelState.status !== "running") {
-      return;
-    }
-
-    terminalInputWriteChain = terminalInputWriteChain
-      .catch(() => {})
-      .then(async () => {
-        if (terminalPanelState.terminalId !== terminalId || terminalPanelState.status !== "running") {
-          return;
-        }
-
-        await writeTerminal(terminalId, data);
-      })
-      .catch((error) => {
-        if (terminalPanelState.terminalId === terminalId) {
-          terminalPanelState = markTerminalPanelFailed(terminalPanelState, errorMessage(error));
-        }
-        status = errorMessage(error);
-      });
+    terminalInputQueue.write(data);
   }
 
-  function resetTerminalInputWriteChain() {
-    terminalInputWriteChain = Promise.resolve();
+  function resetTerminalOutputState() {
+    terminalOutputState = createTerminalOutputState();
   }
 
   async function resizeTerminalView(cols: number, rows: number) {
@@ -1617,21 +1617,13 @@
   }
 
   function applyTerminalOutputs(outputs: TerminalOutput[]) {
-    const pendingOutputs = outputs.filter(
-      (output) => output.serial > terminalBackendOutputSerial,
-    );
-    if (pendingOutputs.length === 0) {
+    const result = applyTerminalOutputChunks(terminalOutputState, outputs);
+    terminalOutputState = result.state;
+    if (!result.output) {
       return;
     }
 
-    const lastOutput = pendingOutputs[pendingOutputs.length - 1];
-    terminalBackendOutputSerial = lastOutput.serial;
-    terminalOutput = {
-      terminalId: lastOutput.terminalId,
-      data: pendingOutputs.map((output) => output.data).join(""),
-      serial: terminalOutputSerial + 1,
-    };
-    terminalOutputSerial += 1;
+    terminalOutput = result.output;
   }
 
   function handleTerminalExit(payload: TerminalExit) {
@@ -1665,7 +1657,7 @@
       }
 
       try {
-        const drain = await drainTerminalOutput(terminalId, terminalBackendOutputSerial);
+        const drain = await drainTerminalOutput(terminalId, terminalOutputState.backendSerial);
         applyTerminalOutputs(drain.outputs);
 
         if (
