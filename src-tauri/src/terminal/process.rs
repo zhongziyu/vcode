@@ -52,13 +52,14 @@ impl TerminalProcess {
         }
         command.arg("-tt");
         command.arg(&host_alias);
+        command.arg(terminal_bootstrap_command(&cwd));
         command.env("TERM", "xterm-256color");
 
         let mut child = pair
             .slave
             .spawn_command(command)
             .map_err(|error| format!("Failed to start ssh terminal: {error}"))?;
-        let mut killer = child.clone_killer();
+        let killer = child.clone_killer();
         drop(pair.slave);
 
         let mut reader = pair
@@ -69,14 +70,6 @@ impl TerminalProcess {
             Arc::new(Mutex::new(pair.master.take_writer().map_err(|error| {
                 format!("Failed to write terminal input: {error}")
             })?));
-        if let Some(initial_input) = terminal_cwd_bootstrap_input(&cwd) {
-            if let Err(message) = write_terminal_input(&writer, &initial_input) {
-                let _ = killer.kill();
-                return Err(format!(
-                    "Failed to initialize terminal directory: {message}"
-                ));
-            }
-        }
 
         let output_app = app.clone();
         let output_terminal_id = terminal_id.clone();
@@ -270,16 +263,12 @@ fn validate_terminal_cwd(cwd: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn terminal_cwd_bootstrap_input(cwd: &str) -> Option<String> {
+fn terminal_bootstrap_command(cwd: &str) -> String {
     let cd_operand = terminal_cd_operand(cwd);
-    if cd_operand == "." {
-        return None;
-    }
-
     let quoted_cwd = shell_quote(&cd_operand);
-    Some(format!(
-        "cd {quoted_cwd} || printf '\\r\\nvcode: failed to cd to %s\\r\\n' {quoted_cwd}\r"
-    ))
+    format!(
+        "cd {quoted_cwd} || printf '\\r\\nvcode: failed to cd to %s\\r\\n' {quoted_cwd}; exec \"${{SHELL:-/bin/sh}}\" -l"
+    )
 }
 
 fn terminal_cd_operand(cwd: &str) -> String {
@@ -299,7 +288,7 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        shell_quote, ssh_config_path_for_home, terminal_cd_operand, terminal_cwd_bootstrap_input,
+        shell_quote, ssh_config_path_for_home, terminal_bootstrap_command, terminal_cd_operand,
         validate_terminal_cwd, validate_terminal_host_alias,
     };
 
@@ -327,17 +316,9 @@ mod tests {
         assert_eq!(shell_quote("/work/output"), "'/work/output'");
         assert_eq!(shell_quote("/work/it's here"), "'/work/it'\\''s here'");
         assert_eq!(
-            terminal_cwd_bootstrap_input("/work/it's here"),
-            Some(
-                "cd '/work/it'\\''s here' || printf '\\r\\nvcode: failed to cd to %s\\r\\n' '/work/it'\\''s here'\r"
-                    .to_string(),
-            )
+            terminal_bootstrap_command("/work/it's here"),
+            "cd '/work/it'\\''s here' || printf '\\r\\nvcode: failed to cd to %s\\r\\n' '/work/it'\\''s here'; exec \"${SHELL:-/bin/sh}\" -l"
         );
-    }
-
-    #[test]
-    fn skips_terminal_cd_bootstrap_for_default_home_cwd() {
-        assert_eq!(terminal_cwd_bootstrap_input("."), None);
     }
 
     #[test]
