@@ -4,6 +4,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
+    Bot,
     Power,
     RefreshCw,
     Server,
@@ -12,6 +13,7 @@
   } from "lucide-svelte";
   import Editor from "./lib/editor/Editor.svelte";
   import EditorToolbar from "./lib/editor/EditorToolbar.svelte";
+  import AgentPanel from "./lib/agent/AgentPanel.svelte";
   import FileTree from "./lib/tree/FileTree.svelte";
   import LargeFileViewer from "./lib/large-file/LargeFileViewer.svelte";
   import StatusBar from "./lib/status/StatusBar.svelte";
@@ -31,6 +33,7 @@
     createDir,
     createFile,
     deleteEntry,
+    detectRemoteCodex,
     dismissDeleteTask,
     disconnectHost,
     drainTerminalOutput,
@@ -329,6 +332,18 @@
     type TerminalWorkspaceState,
   } from "./lib/terminal/terminalWorkspaceModel";
   import { createTerminalWorkspaceController } from "./lib/terminal/terminalWorkspaceController";
+  import {
+    activateAgentWorkspaceSession,
+    beginAgentDiscovery,
+    createAgentWorkspaceSession,
+    createAgentWorkspaceState,
+    hideAgentWorkspace,
+    resetAgentWorkspace,
+    resolveAgentDiscoveryFailure,
+    resolveAgentDiscoverySuccess,
+    shouldDetectAgentProvider,
+    type AgentWorkspaceState,
+  } from "./lib/agent/agentWorkspaceModel";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
@@ -359,6 +374,7 @@
   let status = "Idle";
   let openFileWorkflow: OpenFileWorkflowState = createOpenFileWorkflowState();
   let terminalWorkspace: TerminalWorkspaceState = createTerminalWorkspaceState();
+  let agentWorkspace: AgentWorkspaceState = createAgentWorkspaceState();
   const terminalController = createTerminalWorkspaceController({
     getWorkspace: () => terminalWorkspace,
     setWorkspace: (nextWorkspace) => {
@@ -1539,6 +1555,92 @@
 
   function openTerminalAt(path: string) {
     terminalController.createTerminal(path);
+  }
+
+  function toggleCodexPanel() {
+    if (agentWorkspace.visible) {
+      hideCodexPanel();
+      return;
+    }
+
+    openCodexAt(currentPath || ".");
+  }
+
+  function hideCodexPanel() {
+    agentWorkspace = hideAgentWorkspace(agentWorkspace);
+    status = "Codex hidden";
+  }
+
+  function createNewCodexSession() {
+    openCodexAt(currentPath || ".");
+  }
+
+  function openCodexAt(path: string) {
+    if (!connectionId) {
+      status = "Not connected";
+      return;
+    }
+
+    const result = createAgentWorkspaceSession(
+      agentWorkspace,
+      agentConnectionSnapshot(),
+      path || ".",
+    );
+    agentWorkspace = result.state;
+    status = `Codex session: ${result.session.cwd}`;
+    void detectCodexIfNeeded();
+  }
+
+  async function detectCodex(force = false) {
+    await detectCodexIfNeeded(force);
+  }
+
+  async function detectCodexIfNeeded(force = false) {
+    const connection = agentConnectionSnapshot();
+    if (!connection.connectionId) {
+      status = "Not connected";
+      return;
+    }
+
+    if (!force && !shouldDetectAgentProvider(agentWorkspace, connection)) {
+      return;
+    }
+
+    const discovery = beginAgentDiscovery(agentWorkspace, connection);
+    agentWorkspace = discovery.state;
+    status = "Detecting remote Codex";
+
+    try {
+      const detection = await detectRemoteCodex(discovery.request.connectionId);
+      agentWorkspace = resolveAgentDiscoverySuccess(
+        agentWorkspace,
+        discovery.request,
+        detection,
+      );
+      status = agentWorkspace.discovery.message;
+    } catch (error) {
+      agentWorkspace = resolveAgentDiscoveryFailure(
+        agentWorkspace,
+        discovery.request,
+        errorMessage(error),
+      );
+      status = agentWorkspace.discovery.message;
+    }
+  }
+
+  function activateCodexSession(sessionId: string) {
+    agentWorkspace = activateAgentWorkspaceSession(agentWorkspace, sessionId);
+  }
+
+  function stopCodexSession(_sessionId: string) {
+    status = "Codex app-server is not running";
+  }
+
+  function agentConnectionSnapshot() {
+    return {
+      connectionId,
+      hostAlias: connectedHostAlias || selectedHost,
+    };
   }
 
   async function killTerminal(sessionId: string) {
@@ -3582,6 +3684,7 @@
     applyDirectorySession(resetDirectorySession(directorySession));
     connectedHostAlias = "";
     syncTerminalConnection();
+    agentWorkspace = resetAgentWorkspace(agentWorkspace);
     clearActiveFile("");
   }
 
@@ -3702,6 +3805,9 @@
     <button class="icon-button" type="button" title="Refresh" disabled={!connectionId || busy} onclick={refreshDirectory}>
       <RefreshCw size={16} />
     </button>
+    <button class="icon-button" type="button" title="Codex" disabled={!connectionId} onclick={toggleCodexPanel}>
+      <Bot size={16} />
+    </button>
     <button class="icon-button" type="button" title="Settings">
       <Settings size={16} />
     </button>
@@ -3711,6 +3817,7 @@
     bind:this={workspaceElement}
     class="workspace"
     class:resizing-sidebar={resizingSidebar}
+    class:agent-visible={agentWorkspace.visible}
     style={`--sidebar-width: ${sidebarWidth}px;`}
   >
     <FileTree
@@ -3730,6 +3837,7 @@
       onDelete={openDeleteEntryPrompt}
       onCreate={openCreateEntryPrompt}
       onOpenTerminal={openTerminalAt}
+      onOpenCodex={openCodexAt}
       onRefresh={refreshDirectory}
       onStatus={updateStatus}
     />
@@ -3815,6 +3923,17 @@
         onError={handleTerminalPanelError}
       />
     </section>
+    {#if agentWorkspace.visible}
+      <AgentPanel
+        workspace={agentWorkspace}
+        connected={Boolean(connectionId)}
+        onHide={hideCodexPanel}
+        onDetect={() => detectCodex(true)}
+        onNewSession={createNewCodexSession}
+        onStop={stopCodexSession}
+        onActivate={activateCodexSession}
+      />
+    {/if}
   </section>
 
   <StatusBar state={statusBarState} />

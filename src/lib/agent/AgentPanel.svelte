@@ -1,0 +1,112 @@
+<script lang="ts">
+  import { Bot, Plus, RefreshCw, Square, X } from "lucide-svelte";
+  import AgentComposer from "./AgentComposer.svelte";
+  import AgentTranscript from "./AgentTranscript.svelte";
+  import {
+    activeAgentWorkspaceSession,
+    agentSessionDisplayName,
+    agentWorkspaceSessions,
+    type AgentWorkspaceSession,
+    type AgentWorkspaceState,
+  } from "./agentWorkspaceModel";
+
+  export let workspace: AgentWorkspaceState;
+  export let connected = false;
+  export let onHide: () => void | Promise<void> = () => {};
+  export let onDetect: () => void | Promise<void> = () => {};
+  export let onNewSession: () => void | Promise<void> = () => {};
+  export let onStop: (sessionId: string) => void | Promise<void> = () => {};
+  export let onActivate: (sessionId: string) => void | Promise<void> = () => {};
+
+  let sessions: AgentWorkspaceSession[] = [];
+  let activeSession: AgentWorkspaceSession | null = null;
+  let composerText = "";
+  let canStop = false;
+
+  $: sessions = agentWorkspaceSessions(workspace);
+  $: activeSession = activeAgentWorkspaceSession(workspace);
+  $: canStop = Boolean(activeSession && activeSession.status === "running");
+</script>
+
+<aside class="agent-panel" aria-label="Codex">
+  <header class="agent-header">
+    <div class="agent-title" title={workspace.discovery.message}>
+      <Bot size={15} />
+      <span>Codex</span>
+    </div>
+    <span class="agent-state">{workspace.discovery.status}</span>
+    <div class="agent-actions">
+      <button
+        class="agent-icon-button"
+        type="button"
+        title="Detect Codex"
+        disabled={!connected || workspace.discovery.status === "detecting"}
+        onclick={onDetect}
+      >
+        <span class:spin={workspace.discovery.status === "detecting"}>
+          <RefreshCw size={14} />
+        </span>
+      </button>
+      <button
+        class="agent-action-button"
+        type="button"
+        title="New Chat"
+        disabled={!connected}
+        onclick={onNewSession}
+      >
+        <Plus size={14} />
+        <span>New Chat</span>
+      </button>
+      <button
+        class="agent-icon-button"
+        type="button"
+        title="Stop"
+        disabled={!canStop}
+        onclick={() => {
+          if (activeSession) {
+            void onStop(activeSession.sessionId);
+          }
+        }}
+      >
+        <Square size={12} />
+      </button>
+      <button
+        class="agent-icon-button"
+        type="button"
+        title="Hide Codex"
+        onclick={onHide}
+      >
+        <X size={15} />
+      </button>
+    </div>
+  </header>
+
+  <div class="agent-body" class:agent-body-with-sidebar={sessions.length > 1}>
+    <div class="agent-main">
+      <AgentTranscript discovery={workspace.discovery} session={activeSession} />
+      <AgentComposer
+        value={composerText}
+        disabled={true}
+        onChange={(value) => {
+          composerText = value;
+        }}
+      />
+    </div>
+    {#if sessions.length > 1}
+      <aside class="agent-sidebar" aria-label="Codex sessions">
+        {#each sessions as session (session.sessionId)}
+          <button
+            class="agent-sidebar-item"
+            class:agent-sidebar-item-active={session.sessionId === workspace.activeSessionId}
+            type="button"
+            title={`${agentSessionDisplayName(session)}: ${session.cwd}`}
+            onclick={() => onActivate(session.sessionId)}
+          >
+            <span>{agentSessionDisplayName(session)}</span>
+            <small>{session.cwd}</small>
+          </button>
+        {/each}
+      </aside>
+    {/if}
+  </div>
+</aside>

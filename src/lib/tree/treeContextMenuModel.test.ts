@@ -33,6 +33,7 @@ describe("treeContextMenuModel", () => {
     expect(createBlankTreeContextMenuItems()).toEqual([
       { id: "newFile", label: "New File" },
       { id: "newDirectory", label: "New Folder" },
+      { id: "openCodex", label: "Open Codex Here", separatorBefore: true },
       { id: "refresh", label: "Refresh", separatorBefore: true },
     ]);
   });
@@ -48,6 +49,7 @@ describe("treeContextMenuModel", () => {
     expect(itemIds(items)).toEqual([
       "open",
       "openTerminal",
+      "openCodex",
       "newFile",
       "newDirectory",
       "rename",
@@ -59,6 +61,10 @@ describe("treeContextMenuModel", () => {
     expect(items.find((item) => item.id === "openTerminal")).toEqual({
       id: "openTerminal",
       label: "Open in Integrated Terminal",
+    });
+    expect(items.find((item) => item.id === "openCodex")).toEqual({
+      id: "openCodex",
+      label: "Open Codex Here",
     });
     expect(items.find((item) => item.id === "newFile")).toEqual({
       id: "newFile",

@@ -56,6 +56,7 @@
   export let onDelete: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onCreate: (kind: CreateEntryKind, parentPath: string) => void | Promise<void> = () => {};
   export let onOpenTerminal: (path: string) => void | Promise<void> = () => {};
+  export let onOpenCodex: (path: string) => void | Promise<void> = () => {};
   export let onRefresh: () => void | Promise<void> = () => {};
   export let onStatus: (message: string) => void = () => {};
 
@@ -665,6 +666,8 @@
         await onCreate("file", currentPath);
       } else if (id === "newDirectory") {
         await onCreate("directory", currentPath);
+      } else if (id === "openCodex") {
+        await onOpenCodex(currentPath);
       } else if (id === "refresh") {
         await onRefresh();
       }
@@ -692,6 +695,8 @@
       await onCreate("directory", entry.path);
     } else if (id === "openTerminal" && entry.metadata.kind === "directory") {
       await onOpenTerminal(entry.path);
+    } else if (id === "openCodex" && entry.metadata.kind === "directory") {
+      await onOpenCodex(entry.path);
     } else if (id === "rename") {
       await onRename(entry);
     } else if (id === "delete") {

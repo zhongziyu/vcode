@@ -13,6 +13,7 @@ export function createBlankTreeContextMenuItems(): ContextMenuItem[] {
   return [
     { id: "newFile", label: "New File" },
     { id: "newDirectory", label: "New Folder" },
+    { id: "openCodex", label: "Open Codex Here", separatorBefore: true },
     { id: "refresh", label: "Refresh", separatorBefore: true },
   ];
 }
@@ -35,6 +36,7 @@ export function createEntryTreeContextMenuItems({
   if (isDirectory) {
     items.push(
       { id: "openTerminal", label: "Open in Integrated Terminal" },
+      { id: "openCodex", label: "Open Codex Here" },
       { id: "newFile", label: "New File", separatorBefore: true },
       { id: "newDirectory", label: "New Folder" },
     );
