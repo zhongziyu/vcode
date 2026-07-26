@@ -919,6 +919,52 @@ textarea {
   font-size: 12px;
 }
 
+.agent-protocol-log {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  margin: 10px 0 0;
+}
+
+.agent-protocol-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  min-height: 24px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #2a2a2a;
+  color: #cccccc;
+  font-size: 12px;
+}
+
+.agent-protocol-row.outbound {
+  color: #9cdcfe;
+}
+
+.agent-protocol-row.invalid {
+  color: #f48771;
+}
+
+.agent-protocol-row span,
+.agent-protocol-row strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-protocol-row span {
+  color: inherit;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-weight: 700;
+}
+
+.agent-protocol-row strong {
+  font-weight: 500;
+}
+
 .agent-raw-output {
   min-width: 0;
   margin: 10px 0 0;

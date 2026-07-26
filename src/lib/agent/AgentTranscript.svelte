@@ -39,7 +39,21 @@
         <span>Status</span>
         <strong>{session.message}</strong>
       </div>
+      <div>
+        <span>Protocol</span>
+        <strong>{session.protocol.message}</strong>
+      </div>
     </section>
+    {#if session.protocol.messages.length > 0}
+      <section class="agent-protocol-log" aria-label="Codex protocol messages">
+        {#each session.protocol.messages as message (message.entryId)}
+          <div class="agent-protocol-row" class:outbound={message.direction === "outbound"} class:invalid={message.kind === "invalid"}>
+            <span>{message.direction === "outbound" ? ">" : "<"}</span>
+            <strong>{message.summary}</strong>
+          </div>
+        {/each}
+      </section>
+    {/if}
     {#if session.outputs.length > 0}
       <pre class="agent-raw-output" aria-label="Codex app-server output">{#each session.outputs as output (output.serial)}
 <span class:error={output.stream === "stderr"}>{output.data}</span>{/each}</pre>

@@ -3,8 +3,10 @@ import {
   activateAgentWorkspaceSession,
   activeAgentWorkspaceSession,
   agentWorkspaceSessions,
+  appendAgentProtocolOutbound,
   appendAgentSessionOutput,
   beginAgentDiscovery,
+  beginAgentProtocolBootstrap,
   beginAgentSessionStart,
   createAgentWorkspaceSession,
   createAgentWorkspaceState,
@@ -12,6 +14,8 @@ import {
   resetAgentWorkspace,
   resolveAgentDiscoveryFailure,
   resolveAgentDiscoverySuccess,
+  markAgentProtocolThreadStarting,
+  reserveAgentProtocolRequestId,
   resolveAgentSessionExit,
   resolveAgentSessionStartFailure,
   resolveAgentSessionStarted,
@@ -99,6 +103,144 @@ describe("agentWorkspaceModel", () => {
         data: "{\"jsonrpc\":\"2.0\"}\n",
       },
     ]);
+    expect(state.sessionsById["agent-1"].protocol.messages[0]).toMatchObject({
+      direction: "inbound",
+      kind: "invalid",
+      summary: "Invalid JSON-RPC message",
+    });
+  });
+
+  it("tracks protocol request ids and outbound JSON-RPC messages", () => {
+    let state = createAgentWorkspaceSession(
+      createAgentWorkspaceState(),
+      connection,
+      "/work/project",
+    ).state;
+    const first = reserveAgentProtocolRequestId(state, "agent-1");
+    state = first.state;
+    const second = reserveAgentProtocolRequestId(state, "agent-1");
+    state = appendAgentProtocolOutbound(second.state, "agent-1", {
+      id: first.requestId,
+      method: "initialize",
+      params: {},
+    });
+
+    expect(first.requestId).toBe(1);
+    expect(second.requestId).toBe(2);
+    expect(state.sessionsById["agent-1"].protocol.nextRequestId).toBe(3);
+    expect(state.sessionsById["agent-1"].protocol.messages).toEqual([
+      {
+        entryId: "outbound-1",
+        serial: 1,
+        direction: "outbound",
+        kind: "request",
+        requestId: "1",
+        method: "initialize",
+        summary: "initialize #1",
+        raw: "{\"id\":1,\"method\":\"initialize\",\"params\":{}}",
+      },
+    ]);
+  });
+
+  it("parses split app-server stdout into protocol state", () => {
+    let state = createAgentWorkspaceSession(
+      createAgentWorkspaceState(),
+      connection,
+      "/work/project",
+    ).state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work/project",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = beginAgentProtocolBootstrap(state, "agent-1", 1);
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":",
+    });
+    expect(state.sessionsById["agent-1"].protocol.stdoutBuffer).toBe(
+      "{\"id\":2,\"result\":{\"thread\":",
+    );
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: "{\"id\":\"thread-1\"}}}\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "threadReady",
+      message: "Codex thread ready",
+      threadId: "thread-1",
+      initializeRequestId: 1,
+      threadStartRequestId: 2,
+      stdoutBuffer: "",
+    });
+    expect(state.sessionsById["agent-1"].protocol.messages[0]).toMatchObject({
+      direction: "inbound",
+      kind: "response",
+      requestId: "2",
+      summary: "response #2",
+    });
+  });
+
+  it("marks the protocol initialized after the initialize response", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = beginAgentProtocolBootstrap(state, "agent-1", 1);
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":1,\"result\":{\"userAgent\":\"codex\"}}\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "initialized",
+      message: "Codex app-server initialized",
+      initializeRequestId: 1,
+    });
+  });
+
+  it("marks protocol failures from JSON-RPC error responses", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = beginAgentProtocolBootstrap(state, "agent-1", 1);
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":1,\"error\":{\"code\":-32602,\"message\":\"bad init\"}}\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "failed",
+      message: "bad init",
+    });
   });
 
   it("records app-server start failures", () => {

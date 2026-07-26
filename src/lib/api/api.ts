@@ -285,6 +285,10 @@ export async function drainAgentOutput(
   return invoke<AgentOutputDrain>("drain_agent_output", { agentId, afterSerial });
 }
 
+export async function writeAgentSession(agentId: string, data: string): Promise<boolean> {
+  return invoke<boolean>("write_agent_session", { agentId, data });
+}
+
 export async function stopAgentSession(agentId: string): Promise<AgentSnapshot> {
   return invoke<AgentSnapshot>("stop_agent_session", { agentId });
 }

@@ -2,7 +2,7 @@ use serde::Serialize;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 
 use crate::agent::discovery::RemoteCodexDetection;
-use crate::agent::process::AgentProcess;
+use crate::agent::process::{write_agent_input, AgentProcess};
 use crate::agent::types::{AgentOutput, AgentOutputDrain, AgentSnapshot, AgentStarted};
 use crate::app::errors::CommandError;
 use crate::app::state::AppState;
@@ -224,6 +224,48 @@ pub async fn drain_agent_output(
         .agent_output_after(&agent_id, after_serial)
         .await
         .ok_or_else(|| missing_agent(agent_id))
+}
+
+#[tauri::command]
+pub async fn write_agent_session(
+    agent_id: String,
+    data: String,
+    state: State<'_, AppState>,
+) -> Result<bool, CommandError> {
+    const MAX_AGENT_INPUT_BYTES: usize = 1024 * 1024;
+
+    let is_active = state
+        .agent_is_active(&agent_id)
+        .await
+        .ok_or_else(|| missing_agent(agent_id.clone()))?;
+    if !is_active {
+        return Err(CommandError::RemoteFs {
+            message: format!("Codex app-server {agent_id} is not running"),
+        });
+    }
+    if data.is_empty() {
+        return Err(CommandError::RemoteFs {
+            message: "Codex app-server input is empty".to_string(),
+        });
+    }
+    if data.len() > MAX_AGENT_INPUT_BYTES {
+        return Err(CommandError::RemoteFs {
+            message: "Codex app-server input is too large".to_string(),
+        });
+    }
+    if data.contains('\0') {
+        return Err(CommandError::RemoteFs {
+            message: "Codex app-server input contains unsupported characters".to_string(),
+        });
+    }
+
+    let writer = state
+        .agent_writer(&agent_id)
+        .await
+        .ok_or_else(|| missing_agent(agent_id.clone()))?;
+    write_agent_input(&writer, &data).map_err(|message| CommandError::RemoteFs { message })?;
+
+    Ok(true)
 }
 
 #[tauri::command]

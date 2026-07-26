@@ -5,7 +5,7 @@ use tauri::async_runtime::JoinHandle;
 use tokio::sync::RwLock;
 
 use crate::agent::manager::AgentState;
-use crate::agent::process::AgentProcess;
+use crate::agent::process::{AgentProcess, AgentWriter};
 use crate::agent::types::{AgentOutput, AgentOutputDrain, AgentOutputStream, AgentSnapshot};
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
 use crate::terminal::manager::TerminalState;
@@ -368,6 +368,22 @@ impl AppState {
             .await
             .get(id)
             .map(|agent| agent.output_after(after_serial))
+    }
+
+    pub async fn agent_writer(&self, id: &str) -> Option<AgentWriter> {
+        self.agents
+            .read()
+            .await
+            .get(id)
+            .and_then(|agent| agent.writer())
+    }
+
+    pub async fn agent_is_active(&self, id: &str) -> Option<bool> {
+        self.agents
+            .read()
+            .await
+            .get(id)
+            .map(|agent| agent.is_active())
     }
 
     pub async fn stop_agent(&self, id: &str) -> Option<Result<AgentSnapshot, String>> {

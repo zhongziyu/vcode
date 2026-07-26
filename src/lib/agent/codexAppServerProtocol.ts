@@ -1,0 +1,256 @@
+export type CodexRpcId = number | string;
+
+export type CodexRpcRequest = {
+  id: CodexRpcId;
+  method: string;
+  params?: unknown;
+};
+
+export type CodexRpcNotification = {
+  method: string;
+  params?: unknown;
+};
+
+export type CodexRpcOutboundMessage = CodexRpcRequest | CodexRpcNotification;
+
+export type CodexRpcParsedMessage = {
+  kind: "request" | "response" | "notification" | "invalid";
+  id: CodexRpcId | null;
+  method: string;
+  summary: string;
+  raw: string;
+  value: unknown;
+};
+
+export type CodexRpcParseResult = {
+  messages: CodexRpcParsedMessage[];
+  pending: string;
+};
+
+export function createCodexInitializeRequest(
+  id: CodexRpcId,
+  version: string,
+): CodexRpcRequest {
+  return {
+    id,
+    method: "initialize",
+    params: {
+      clientInfo: {
+        name: "vcode",
+        title: "vcode",
+        version,
+      },
+      capabilities: {
+        requestAttestation: false,
+      },
+    },
+  };
+}
+
+export function createCodexInitializedNotification(): CodexRpcNotification {
+  return {
+    method: "initialized",
+    params: {},
+  };
+}
+
+export function createCodexThreadStartRequest(
+  id: CodexRpcId,
+  cwd: string,
+): CodexRpcRequest {
+  const params: Record<string, unknown> = {
+    ephemeral: true,
+    approvalPolicy: "never",
+    sandbox: "readOnly",
+    personality: "pragmatic",
+    serviceName: "vcode",
+  };
+
+  if (cwd && cwd !== ".") {
+    params.cwd = cwd;
+  }
+
+  return {
+    id,
+    method: "thread/start",
+    params,
+  };
+}
+
+export function encodeCodexRpcMessage(message: CodexRpcOutboundMessage): string {
+  return `${JSON.stringify(message)}\n`;
+}
+
+export function parseCodexRpcStream(
+  pending: string,
+  chunk: string,
+): CodexRpcParseResult {
+  const combined = `${pending}${chunk}`;
+  const lines = combined.split("\n");
+  const nextPending = combined.endsWith("\n") ? "" : (lines.pop() ?? "");
+  const completeLines = combined.endsWith("\n") ? lines.slice(0, -1) : lines;
+
+  return {
+    messages: completeLines
+      .map((line) => line.endsWith("\r") ? line.slice(0, -1) : line)
+      .filter((line) => line.trim().length > 0)
+      .map(parseCodexRpcLine),
+    pending: nextPending,
+  };
+}
+
+export function summarizeCodexOutboundMessage(
+  message: CodexRpcOutboundMessage,
+): CodexRpcParsedMessage {
+  const id = "id" in message ? message.id : null;
+  const kind = "id" in message ? "request" : "notification";
+  const method = typeof message.method === "string" ? message.method : "";
+
+  return {
+    kind,
+    id,
+    method,
+    summary: summaryFor(kind, id, method, message),
+    raw: JSON.stringify(message),
+    value: message,
+  };
+}
+
+export function codexThreadIdFromMessage(message: CodexRpcParsedMessage): string {
+  if (message.kind !== "response" && message.kind !== "notification") {
+    return "";
+  }
+
+  const value = message.value;
+  const result = isRecord(value) ? value.result : undefined;
+  const params = isRecord(value) ? value.params : undefined;
+  const threadFromResult = threadIdFromContainer(result);
+  if (threadFromResult) {
+    return threadFromResult;
+  }
+
+  return threadIdFromContainer(params);
+}
+
+export function codexErrorMessageFromMessage(message: CodexRpcParsedMessage): string {
+  if (message.kind !== "response" || !isRecord(message.value) || !isRecord(message.value.error)) {
+    return "";
+  }
+
+  const error = message.value.error;
+  return typeof error.message === "string" ? error.message : "Codex app-server request failed";
+}
+
+function parseCodexRpcLine(line: string): CodexRpcParsedMessage {
+  try {
+    const value = JSON.parse(line) as unknown;
+    return parsedMessageFromValue(value, line);
+  } catch (error) {
+    return {
+      kind: "invalid",
+      id: null,
+      method: "",
+      summary: error instanceof Error ? `Invalid JSON: ${error.message}` : "Invalid JSON",
+      raw: line,
+      value: null,
+    };
+  }
+}
+
+function parsedMessageFromValue(value: unknown, raw: string): CodexRpcParsedMessage {
+  if (!isRecord(value)) {
+    return invalidMessage("Invalid JSON-RPC message", raw, value);
+  }
+
+  const id = rpcIdFromValue(value.id);
+  const method = typeof value.method === "string" ? value.method : "";
+  const hasResult = Object.hasOwn(value, "result");
+  const hasError = Object.hasOwn(value, "error");
+  let kind: CodexRpcParsedMessage["kind"];
+
+  if (method && id !== null) {
+    kind = "request";
+  } else if (method) {
+    kind = "notification";
+  } else if (id !== null && (hasResult || hasError)) {
+    kind = "response";
+  } else {
+    return invalidMessage("Invalid JSON-RPC message", raw, value);
+  }
+
+  return {
+    kind,
+    id,
+    method,
+    summary: summaryFor(kind, id, method, value),
+    raw,
+    value,
+  };
+}
+
+function invalidMessage(
+  summary: string,
+  raw: string,
+  value: unknown,
+): CodexRpcParsedMessage {
+  return {
+    kind: "invalid",
+    id: null,
+    method: "",
+    summary,
+    raw,
+    value,
+  };
+}
+
+function summaryFor(
+  kind: CodexRpcParsedMessage["kind"],
+  id: CodexRpcId | null,
+  method: string,
+  value: unknown,
+): string {
+  if (kind === "request") {
+    return `${method} #${id}`;
+  }
+
+  if (kind === "notification") {
+    return method;
+  }
+
+  if (kind === "response") {
+    const error = isRecord(value) ? value.error : undefined;
+    if (isRecord(error)) {
+      const message = typeof error.message === "string" ? error.message : "request failed";
+      return `response #${id}: ${message}`;
+    }
+
+    return `response #${id}`;
+  }
+
+  return "Invalid JSON-RPC message";
+}
+
+function rpcIdFromValue(value: unknown): CodexRpcId | null {
+  if (typeof value === "string" || typeof value === "number") {
+    return value;
+  }
+
+  return null;
+}
+
+function threadIdFromContainer(value: unknown): string {
+  if (!isRecord(value)) {
+    return "";
+  }
+
+  const thread = value.thread;
+  if (isRecord(thread) && typeof thread.id === "string") {
+    return thread.id;
+  }
+
+  return typeof value.threadId === "string" ? value.threadId : "";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object";
+}

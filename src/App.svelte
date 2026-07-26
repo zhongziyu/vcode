@@ -55,6 +55,7 @@
     startTerminal,
     stopAgentSession,
     stopTerminal,
+    writeAgentSession,
     writeTerminal,
     type AgentExit,
     type AgentOutput,
@@ -340,13 +341,18 @@
   import {
     activateAgentWorkspaceSession,
     agentWorkspaceSessionIdForBackend,
+    appendAgentProtocolOutbound,
     appendAgentSessionOutput,
     beginAgentDiscovery,
+    beginAgentProtocolBootstrap,
     beginAgentSessionStart,
     createAgentWorkspaceSession,
     createAgentWorkspaceState,
     hideAgentWorkspace,
+    markAgentProtocolThreadStarting,
     resetAgentWorkspace,
+    reserveAgentProtocolRequestId,
+    resolveAgentProtocolFailure,
     resolveAgentDiscoveryFailure,
     resolveAgentDiscoverySuccess,
     resolveAgentSessionExit,
@@ -356,6 +362,13 @@
     shouldDetectAgentProvider,
     type AgentWorkspaceState,
   } from "./lib/agent/agentWorkspaceModel";
+  import {
+    createCodexInitializedNotification,
+    createCodexInitializeRequest,
+    createCodexThreadStartRequest,
+    encodeCodexRpcMessage,
+    type CodexRpcOutboundMessage,
+  } from "./lib/agent/codexAppServerProtocol";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
@@ -1675,7 +1688,7 @@
     status = "Starting Codex app-server";
 
     const outputChannel = new Channel<AgentOutput>((payload) => {
-      agentWorkspace = appendAgentSessionOutput(agentWorkspace, payload);
+      applyAgentOutput(payload);
     });
 
     try {
@@ -1690,11 +1703,99 @@
         started.snapshot,
       );
       await drainCodexOutput(started.agentId);
-      status = started.snapshot.message;
+      const bootstrapped = await bootstrapCodexProtocol(sessionId, started.agentId);
+      status = agentWorkspace.sessionsById[sessionId]?.protocol.message
+        ?? (bootstrapped ? "Starting Codex thread" : started.snapshot.message);
       return true;
     } catch (error) {
       const message = errorMessage(error);
       agentWorkspace = resolveAgentSessionStartFailure(agentWorkspace, sessionId, message);
+      status = message;
+      return false;
+    }
+  }
+
+  async function bootstrapCodexProtocol(sessionId: string, backendAgentId: string) {
+    if (!backendAgentId) {
+      return false;
+    }
+
+    const initializeId = reserveCodexRequestId(sessionId);
+    if (!initializeId) {
+      return false;
+    }
+
+    agentWorkspace = beginAgentProtocolBootstrap(agentWorkspace, sessionId, initializeId);
+    status = "Initializing Codex app-server";
+
+    const initialize = createCodexInitializeRequest(initializeId, appInfo.version);
+    if (!await sendCodexRpcMessage(sessionId, backendAgentId, initialize)) {
+      return false;
+    }
+
+    status = agentWorkspace.sessionsById[sessionId]?.protocol.message
+      ?? "Initializing Codex app-server";
+    return true;
+  }
+
+  async function continueCodexProtocolAfterInitialize(sessionId: string) {
+    const session = agentWorkspace.sessionsById[sessionId];
+    if (!session || session.protocol.status !== "initialized" || !session.backendAgentId) {
+      return false;
+    }
+
+    const threadStartId = reserveCodexRequestId(sessionId);
+    if (!threadStartId) {
+      return false;
+    }
+
+    agentWorkspace = markAgentProtocolThreadStarting(
+      agentWorkspace,
+      sessionId,
+      threadStartId,
+    );
+    if (!await sendCodexRpcMessage(
+      sessionId,
+      session.backendAgentId,
+      createCodexInitializedNotification(),
+    )) {
+      return false;
+    }
+
+    if (!await sendCodexRpcMessage(
+      sessionId,
+      session.backendAgentId,
+      createCodexThreadStartRequest(
+        threadStartId,
+        agentWorkspace.sessionsById[sessionId]?.cwd ?? ".",
+      ),
+    )) {
+      return false;
+    }
+
+    status = "Starting Codex thread";
+    return true;
+  }
+
+  function reserveCodexRequestId(sessionId: string) {
+    const reserved = reserveAgentProtocolRequestId(agentWorkspace, sessionId);
+    agentWorkspace = reserved.state;
+    return reserved.requestId;
+  }
+
+  async function sendCodexRpcMessage(
+    sessionId: string,
+    backendAgentId: string,
+    message: CodexRpcOutboundMessage,
+  ) {
+    try {
+      const line = encodeCodexRpcMessage(message);
+      await writeAgentSession(backendAgentId, line);
+      agentWorkspace = appendAgentProtocolOutbound(agentWorkspace, sessionId, message);
+      return true;
+    } catch (error) {
+      const message = errorMessage(error);
+      agentWorkspace = resolveAgentProtocolFailure(agentWorkspace, sessionId, message);
       status = message;
       return false;
     }
@@ -1747,10 +1848,28 @@
     try {
       const drain = await drainAgentOutput(agentId, afterSerial);
       for (const output of drain.outputs) {
-        agentWorkspace = appendAgentSessionOutput(agentWorkspace, output);
+        applyAgentOutput(output);
       }
     } catch {
       // Output recovery is best-effort; channel delivery is the main path.
+    }
+  }
+
+  function applyAgentOutput(output: AgentOutput) {
+    const sessionId = agentWorkspaceSessionIdForBackend(agentWorkspace, output.agentId);
+    agentWorkspace = appendAgentSessionOutput(agentWorkspace, output);
+    if (!sessionId || sessionId !== agentWorkspace.activeSessionId) {
+      return;
+    }
+
+    const session = agentWorkspace.sessionsById[sessionId];
+    if (session?.protocol.status === "initialized") {
+      void continueCodexProtocolAfterInitialize(sessionId);
+      status = session.protocol.message;
+      return;
+    }
+    if (session?.protocol.status === "threadReady" || session?.protocol.status === "failed") {
+      status = session.protocol.message;
     }
   }
 

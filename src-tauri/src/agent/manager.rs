@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use crate::agent::process::AgentProcess;
+use crate::agent::process::{AgentProcess, AgentWriter};
 use crate::agent::types::{
     AgentOutput, AgentOutputDrain, AgentOutputStream, AgentPhase, AgentSnapshot,
 };
@@ -88,6 +88,10 @@ impl AgentState {
                 .collect(),
             snapshot: self.snapshot(),
         }
+    }
+
+    pub fn writer(&self) -> Option<AgentWriter> {
+        self.process.as_ref().map(|process| process.writer())
     }
 
     pub fn stop(&mut self, message: String) -> Result<(), String> {

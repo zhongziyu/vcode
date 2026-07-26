@@ -1,7 +1,7 @@
 use std::{
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -11,6 +11,8 @@ use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
 
 use crate::agent::types::{AgentExit, AgentOutput, AgentOutputStream};
 use crate::app::state::AppState;
+
+pub type AgentWriter = Arc<Mutex<ChildStdin>>;
 
 const RUNTIME_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 const RUNTIME_PATH_ENV: &str = "__VCODE_CODEX_PATH_ENV__";
@@ -23,6 +25,7 @@ printf "__VCODE_CODEX_PATH__=%s\n" "$vcode_codex_path"
 
 pub struct AgentProcess {
     child: Arc<Mutex<Child>>,
+    writer: AgentWriter,
     _stdout_thread: JoinHandle<()>,
     _stderr_thread: JoinHandle<()>,
     _wait_thread: JoinHandle<()>,
@@ -81,6 +84,10 @@ impl AgentProcess {
         let mut child = command
             .spawn()
             .map_err(|error| format!("Failed to start remote Codex app-server: {error}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Failed to capture Codex app-server stdin".to_string())?;
         let stdout = child
             .stdout
             .take()
@@ -109,10 +116,15 @@ impl AgentProcess {
 
         Ok(Self {
             child,
+            writer: Arc::new(Mutex::new(stdin)),
             _stdout_thread: stdout_thread,
             _stderr_thread: stderr_thread,
             _wait_thread: wait_thread,
         })
+    }
+
+    pub fn writer(&self) -> AgentWriter {
+        Arc::clone(&self.writer)
     }
 
     pub fn stop(&mut self) -> Result<(), String> {
@@ -124,6 +136,18 @@ impl Drop for AgentProcess {
     fn drop(&mut self) {
         let _ = kill_child(&self.child);
     }
+}
+
+pub fn write_agent_input(writer: &AgentWriter, data: &str) -> Result<(), String> {
+    let mut writer = writer
+        .lock()
+        .map_err(|_| "Codex app-server input stream is unavailable".to_string())?;
+    writer
+        .write_all(data.as_bytes())
+        .map_err(|error| format!("Failed to write Codex app-server input: {error}"))?;
+    writer
+        .flush()
+        .map_err(|error| format!("Failed to flush Codex app-server input: {error}"))
 }
 
 fn spawn_output_reader<R>(

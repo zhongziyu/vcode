@@ -1,3 +1,12 @@
+import {
+  codexErrorMessageFromMessage,
+  codexThreadIdFromMessage,
+  parseCodexRpcStream,
+  summarizeCodexOutboundMessage,
+  type CodexRpcOutboundMessage,
+  type CodexRpcParsedMessage,
+} from "./codexAppServerProtocol";
+
 export type AgentProvider = "codex";
 
 export type AgentCodexDetection = {
@@ -53,6 +62,37 @@ export type AgentTranscriptOutput = {
   data: string;
 };
 
+export type AgentProtocolStatus =
+  | "idle"
+  | "initializing"
+  | "initialized"
+  | "startingThread"
+  | "threadReady"
+  | "failed";
+
+export type AgentProtocolMessage = {
+  entryId: string;
+  serial: number;
+  direction: "inbound" | "outbound";
+  kind: CodexRpcParsedMessage["kind"];
+  requestId: string;
+  method: string;
+  summary: string;
+  raw: string;
+};
+
+export type AgentProtocolState = {
+  status: AgentProtocolStatus;
+  message: string;
+  threadId: string;
+  initializeRequestId: number;
+  threadStartRequestId: number;
+  nextRequestId: number;
+  nextMessageSerial: number;
+  stdoutBuffer: string;
+  messages: AgentProtocolMessage[];
+};
+
 export type AgentDiscoveryState = {
   provider: AgentProvider;
   status: AgentDiscoveryStatus;
@@ -77,6 +117,7 @@ export type AgentWorkspaceSession = {
   cwd: string;
   status: AgentSessionStatus;
   message: string;
+  protocol: AgentProtocolState;
   outputs: AgentTranscriptOutput[];
   lastOutputSerial: number;
 };
@@ -103,6 +144,7 @@ export type AgentWorkspaceCreateResult = {
 };
 
 const MAX_AGENT_TRANSCRIPT_OUTPUTS = 300;
+const MAX_AGENT_PROTOCOL_MESSAGES = 200;
 
 export function createAgentWorkspaceState(): AgentWorkspaceState {
   return {
@@ -127,6 +169,20 @@ export function createAgentDiscoveryState(): AgentDiscoveryState {
     version: null,
     appServerSupported: false,
     message: "Not checked",
+  };
+}
+
+export function createAgentProtocolState(): AgentProtocolState {
+  return {
+    status: "idle",
+    message: "Not initialized",
+    threadId: "",
+    initializeRequestId: 0,
+    threadStartRequestId: 0,
+    nextRequestId: 1,
+    nextMessageSerial: 1,
+    stdoutBuffer: "",
+    messages: [],
   };
 }
 
@@ -189,6 +245,7 @@ export function createAgentWorkspaceSession(
     cwd: normalizeAgentCwd(cwd),
     status: "ready",
     message: "Ready",
+    protocol: createAgentProtocolState(),
     outputs: [],
     lastOutputSerial: 0,
   };
@@ -232,6 +289,7 @@ export function beginAgentSessionStart(
     ...session,
     status: "starting",
     message: "Starting Codex app-server",
+    protocol: createAgentProtocolState(),
     outputs: [],
     lastOutputSerial: 0,
   }));
@@ -263,6 +321,12 @@ export function resolveAgentSessionStartFailure(
     backendAgentId: "",
     status: "failed",
     message,
+    protocol: {
+      ...session.protocol,
+      status: "failed",
+      message,
+      threadId: "",
+    },
   }));
 }
 
@@ -276,6 +340,99 @@ export function resolveAgentSessionStopped(
     backendAgentId: snapshot?.agentId ?? session.backendAgentId,
     status: snapshot ? agentStatusFromBackendPhase(snapshot.phase) : "stopped",
     message: snapshot?.message ?? "Stopped",
+    protocol: {
+      ...session.protocol,
+      status: "idle",
+      message: snapshot?.message ?? "Stopped",
+      threadId: "",
+    },
+  }));
+}
+
+export function beginAgentProtocolBootstrap(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  initializeRequestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    protocol: {
+      ...session.protocol,
+      status: "initializing",
+      message: "Initializing Codex app-server",
+      threadId: "",
+      initializeRequestId,
+      threadStartRequestId: 0,
+    },
+  }));
+}
+
+export function markAgentProtocolThreadStarting(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  threadStartRequestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    protocol: {
+      ...session.protocol,
+      status: "startingThread",
+      message: "Starting read-only Codex thread",
+      threadId: "",
+      threadStartRequestId,
+    },
+  }));
+}
+
+export function resolveAgentProtocolFailure(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  message: string,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    protocol: {
+      ...session.protocol,
+      status: "failed",
+      message,
+    },
+  }));
+}
+
+export function reserveAgentProtocolRequestId(
+  state: AgentWorkspaceState,
+  sessionId: string,
+): { state: AgentWorkspaceState; requestId: number } {
+  const session = state.sessionsById[sessionId];
+  if (!session) {
+    return { state, requestId: 0 };
+  }
+
+  const requestId = session.protocol.nextRequestId;
+  return {
+    requestId,
+    state: updateAgentWorkspaceSession(state, sessionId, (session) => ({
+      ...session,
+      protocol: {
+        ...session.protocol,
+        nextRequestId: requestId + 1,
+      },
+    })),
+  };
+}
+
+export function appendAgentProtocolOutbound(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  message: CodexRpcOutboundMessage,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    protocol: appendProtocolMessage(
+      session.protocol,
+      "outbound",
+      summarizeCodexOutboundMessage(message),
+    ),
   }));
 }
 
@@ -288,18 +445,26 @@ export function appendAgentSessionOutput(
     return state;
   }
 
-  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
-    ...session,
-    outputs: trimAgentOutputs([
+  return updateAgentWorkspaceSession(state, sessionId, (session) => {
+    const outputs = trimAgentOutputs([
       ...session.outputs,
       {
         serial: output.serial,
         stream: output.stream,
         data: output.data,
       },
-    ]),
-    lastOutputSerial: Math.max(session.lastOutputSerial, output.serial),
-  }));
+    ]);
+    const protocol = output.stream === "stdout"
+      ? appendProtocolStdout(session.protocol, output.data)
+      : session.protocol;
+
+    return {
+      ...session,
+      outputs,
+      protocol,
+      lastOutputSerial: Math.max(session.lastOutputSerial, output.serial),
+    };
+  });
 }
 
 export function resolveAgentSessionExit(
@@ -317,6 +482,13 @@ export function resolveAgentSessionExit(
       ? session.status
       : exit.code === 0 || exit.code === null ? "stopped" : "failed",
     message: session.status === "stopped" ? session.message : exit.message,
+    protocol: session.status === "stopped"
+      ? session.protocol
+      : {
+        ...session.protocol,
+        status: exit.code === 0 || exit.code === null ? "idle" : "failed",
+        message: exit.message,
+      },
   }));
 }
 
@@ -471,6 +643,97 @@ function trimAgentOutputs(outputs: AgentTranscriptOutput[]): AgentTranscriptOutp
   }
 
   return outputs.slice(outputs.length - MAX_AGENT_TRANSCRIPT_OUTPUTS);
+}
+
+function appendProtocolStdout(
+  protocol: AgentProtocolState,
+  data: string,
+): AgentProtocolState {
+  const parsed = parseCodexRpcStream(protocol.stdoutBuffer, data);
+  let nextProtocol: AgentProtocolState = {
+    ...protocol,
+    stdoutBuffer: parsed.pending,
+  };
+
+  for (const message of parsed.messages) {
+    nextProtocol = applyParsedProtocolMessage(
+      appendProtocolMessage(nextProtocol, "inbound", message),
+      message,
+    );
+  }
+
+  return nextProtocol;
+}
+
+function appendProtocolMessage(
+  protocol: AgentProtocolState,
+  direction: AgentProtocolMessage["direction"],
+  message: CodexRpcParsedMessage,
+): AgentProtocolState {
+  const serial = protocol.nextMessageSerial;
+  const logMessage: AgentProtocolMessage = {
+    entryId: `${direction}-${serial}`,
+    serial,
+    direction,
+    kind: message.kind,
+    requestId: message.id === null ? "" : String(message.id),
+    method: message.method,
+    summary: message.summary,
+    raw: message.raw,
+  };
+
+  return {
+    ...protocol,
+    nextMessageSerial: serial + 1,
+    messages: trimProtocolMessages([...protocol.messages, logMessage]),
+  };
+}
+
+function applyParsedProtocolMessage(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+): AgentProtocolState {
+  const errorMessage = codexErrorMessageFromMessage(message);
+  if (errorMessage) {
+    return {
+      ...protocol,
+      status: "failed",
+      message: errorMessage,
+    };
+  }
+
+  const threadId = codexThreadIdFromMessage(message);
+  if (threadId) {
+    return {
+      ...protocol,
+      status: "threadReady",
+      message: "Codex thread ready",
+      threadId,
+    };
+  }
+
+  if (
+    message.kind === "response"
+    && protocol.status === "initializing"
+    && protocol.initializeRequestId > 0
+    && String(message.id) === String(protocol.initializeRequestId)
+  ) {
+    return {
+      ...protocol,
+      status: "initialized",
+      message: "Codex app-server initialized",
+    };
+  }
+
+  return protocol;
+}
+
+function trimProtocolMessages(messages: AgentProtocolMessage[]): AgentProtocolMessage[] {
+  if (messages.length <= MAX_AGENT_PROTOCOL_MESSAGES) {
+    return messages;
+  }
+
+  return messages.slice(messages.length - MAX_AGENT_PROTOCOL_MESSAGES);
 }
 
 function agentStatusFromBackendPhase(phase: AgentBackendPhase): AgentSessionStatus {

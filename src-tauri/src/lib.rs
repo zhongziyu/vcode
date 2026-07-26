@@ -35,6 +35,7 @@ pub fn run() {
             app::commands::detect_remote_codex,
             app::commands::start_agent_session,
             app::commands::drain_agent_output,
+            app::commands::write_agent_session,
             app::commands::stop_agent_session,
             app::commands::list_dir,
             app::commands::create_file,
