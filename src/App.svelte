@@ -315,12 +315,11 @@
   import {
     isTerminalToggleShortcut,
   } from "./lib/terminal/terminalPanelModel";
-  import { createTerminalInputQueue } from "./lib/terminal/terminalInputQueue";
   import {
-    createTerminalSessionState,
-    type TerminalSessionState,
-  } from "./lib/terminal/terminalSessionModel";
-  import { createTerminalSessionController } from "./lib/terminal/terminalSessionController";
+    createTerminalWorkspaceState,
+    type TerminalWorkspaceState,
+  } from "./lib/terminal/terminalWorkspaceModel";
+  import { createTerminalWorkspaceController } from "./lib/terminal/terminalWorkspaceController";
 
   type DirtyPrompt = DirtyPromptState & {
     resolve: (choice: DirtyChoice) => void;
@@ -350,32 +349,17 @@
   let canStopConnection = false;
   let status = "Idle";
   let openFileWorkflow: OpenFileWorkflowState = createOpenFileWorkflowState();
-  let terminalSession: TerminalSessionState = createTerminalSessionState();
-  const terminalInputQueue = createTerminalInputQueue({
-    getSnapshot: () => ({
-      terminalId: terminalSession.panel.terminalId,
-      running: terminalSession.panel.status === "running",
-    }),
-    write: async (terminalId, data) => {
-      await writeTerminal(terminalId, data);
-    },
-    onError: ({ terminalId, message }) => {
-      terminalController.handleInputError(terminalId, message);
-    },
-  });
-  const terminalController = createTerminalSessionController({
-    getSession: () => terminalSession,
-    setSession: (nextSession) => {
-      terminalSession = nextSession;
+  let terminalWorkspace: TerminalWorkspaceState = createTerminalWorkspaceState();
+  const terminalController = createTerminalWorkspaceController({
+    getWorkspace: () => terminalWorkspace,
+    setWorkspace: (nextWorkspace) => {
+      terminalWorkspace = nextWorkspace;
     },
     getConnection: () => terminalConnectionSnapshot(),
     setStatus: (message) => {
       status = message;
     },
-    resetInput: () => {
-      terminalInputQueue.reset();
-    },
-    createOutputChannel: (_requestId, onOutput) => (
+    createOutputChannel: (_sessionId, _requestId, onOutput) => (
       new Channel<TerminalOutput>((payload) => {
         onOutput(payload);
       })
@@ -384,6 +368,7 @@
     stopTerminal,
     resizeTerminal,
     drainTerminalOutput,
+    writeTerminal,
     setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
     clearTimeout: (timerId) => {
       window.clearTimeout(timerId as ReturnType<typeof window.setTimeout>);
@@ -654,7 +639,7 @@
       unlistenDeleteTaskProgress?.();
       unlistenTerminalExit?.();
       stopDeleteTaskPoll();
-      terminalController.stopRecoveryDrain();
+      terminalController.stopAllRecovery();
     };
   });
 
@@ -1446,35 +1431,43 @@
   }
 
   function toggleTerminalPanel() {
-    terminalController.togglePanel();
+    terminalController.toggleVisibilityOrCreate();
   }
 
-  async function closeTerminalPanelView() {
-    await terminalController.closePanel();
+  function hideTerminalPanel() {
+    terminalController.hidePanel();
   }
 
-  async function startTerminalPanelSession(cols: number, rows: number) {
-    await terminalController.startPanelSession(cols, rows);
+  function createNewTerminal() {
+    terminalController.createTerminal();
   }
 
-  function writeTerminalData(data: string) {
-    terminalInputQueue.write(data);
+  async function killTerminal(sessionId: string) {
+    await terminalController.killTerminal(sessionId);
   }
 
-  async function resizeTerminalView(cols: number, rows: number) {
-    await terminalController.resizeView(cols, rows);
+  function activateTerminal(sessionId: string) {
+    terminalController.activateTerminal(sessionId);
   }
 
-  async function handleTerminalReady(cols: number, rows: number) {
-    await terminalController.handleReady(cols, rows);
+  async function handleTerminalReady(sessionId: string, cols: number, rows: number) {
+    await terminalController.handleReady(sessionId, cols, rows);
+  }
+
+  function writeTerminalData(sessionId: string, data: string) {
+    terminalController.writeData(sessionId, data);
+  }
+
+  async function resizeTerminalView(sessionId: string, cols: number, rows: number) {
+    await terminalController.resizeView(sessionId, cols, rows);
   }
 
   function handleTerminalExit(payload: TerminalExit) {
     terminalController.handleExit(payload);
   }
 
-  function handleTerminalPanelError(message: string) {
-    terminalController.handlePanelError(message);
+  function handleTerminalPanelError(sessionId: string, message: string) {
+    terminalController.handlePanelError(sessionId, message);
   }
 
   function applyAppOperation(nextOperation: AppOperationState) {
@@ -3696,9 +3689,11 @@
         {/if}
       </div>
       <TerminalPanel
-        state={terminalSession.panel}
-        output={terminalSession.output}
-        onClose={closeTerminalPanelView}
+        workspace={terminalWorkspace}
+        onHide={hideTerminalPanel}
+        onNew={createNewTerminal}
+        onKill={killTerminal}
+        onActivate={activateTerminal}
         onReady={handleTerminalReady}
         onInput={writeTerminalData}
         onResize={resizeTerminalView}

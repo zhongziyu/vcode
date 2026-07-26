@@ -1,275 +1,130 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
-  import type { IDisposable, Terminal as XtermTerminal } from "@xterm/xterm";
-  import type { FitAddon } from "@xterm/addon-fit";
-  import "@xterm/xterm/css/xterm.css";
-  import { Terminal as TerminalIcon, X } from "lucide-svelte";
+  import { Plus, Terminal as TerminalIcon, Trash2, X } from "lucide-svelte";
+  import TerminalView from "./TerminalView.svelte";
   import {
-    terminalPanelBodyLine,
-    terminalPanelTitle,
-    type TerminalPanelOutput,
-    type TerminalPanelState,
-  } from "./terminalPanelModel";
+    activeTerminalWorkspaceSession,
+    terminalWorkspaceSessions,
+    type TerminalWorkspaceSession,
+    type TerminalWorkspaceState,
+  } from "./terminalWorkspaceModel";
 
-  export let state: TerminalPanelState;
-  export let output: TerminalPanelOutput | null = null;
-  export let onClose: () => void | Promise<void> = () => {};
-  export let onReady: (cols: number, rows: number) => void | Promise<void> = () => {};
-  export let onInput: (data: string) => void | Promise<void> = () => {};
-  export let onResize: (cols: number, rows: number) => void | Promise<void> = () => {};
-  export let onError: (message: string) => void | Promise<void> = () => {};
+  export let workspace: TerminalWorkspaceState;
+  export let onHide: () => void | Promise<void> = () => {};
+  export let onNew: () => void | Promise<void> = () => {};
+  export let onKill: (sessionId: string) => void | Promise<void> = () => {};
+  export let onActivate: (sessionId: string) => void | Promise<void> = () => {};
+  export let onReady: (sessionId: string, cols: number, rows: number) => void | Promise<void> = () => {};
+  export let onInput: (sessionId: string, data: string) => void | Promise<void> = () => {};
+  export let onResize: (sessionId: string, cols: number, rows: number) => void | Promise<void> = () => {};
+  export let onError: (sessionId: string, message: string) => void | Promise<void> = () => {};
 
-  let terminalElement: HTMLDivElement | null = null;
-  let terminal: XtermTerminal | null = null;
-  let fitAddon: FitAddon | null = null;
-  let resizeObserver: ResizeObserver | null = null;
-  let disposables: IDisposable[] = [];
-  let loadingTerminal = false;
-  let terminalGeneration = -1;
-  let previousFocusRequest = 0;
-  let previousOutputSerial = -1;
-  let pendingOutput = "";
-  let hasOutput = false;
-  let observedGeneration = -1;
-  let showTerminalEmulator = false;
-  let bodyLine = "";
-  let lastReportedCols = 0;
-  let lastReportedRows = 0;
+  let sessions: TerminalWorkspaceSession[] = [];
+  let activeSession: TerminalWorkspaceSession | null = null;
+  let activeTitle = "Terminal";
+  let activeMessage = "";
 
-  $: showTerminalEmulator =
-    state.open &&
-    Boolean(state.connectionId) &&
-    (state.status === "ready" || state.status === "starting" || state.status === "running");
-  $: bodyLine = terminalPanelBodyLine(state);
-
-  $: if (state.open && state.focusRequest !== previousFocusRequest) {
-    previousFocusRequest = state.focusRequest;
-    void tick().then(() => {
-      focusTerminal();
-    });
-  }
-
-  $: if (state.generation !== observedGeneration) {
-    observedGeneration = state.generation;
-    pendingOutput = "";
-    hasOutput = false;
-    lastReportedCols = 0;
-    lastReportedRows = 0;
-  }
-
-  $: if (showTerminalEmulator) {
-    void ensureTerminal();
-  }
-
-  $: if (!showTerminalEmulator && terminal) {
-    destroyTerminal();
-  }
-
-  $: if (terminal && terminalGeneration !== state.generation) {
-    destroyTerminal();
-    if (showTerminalEmulator) {
-      void ensureTerminal();
-    }
-  }
-
-  $: if (output && output.serial !== previousOutputSerial) {
-    previousOutputSerial = output.serial;
-    if (output.terminalId === state.terminalId) {
-      const wasWaitingForFirstOutput = !hasOutput;
-      hasOutput = true;
-      if (terminal) {
-        writeTerminalOutput(output.data);
-      } else {
-        pendingOutput += output.data;
-      }
-      if (wasWaitingForFirstOutput) {
-        void tick().then(() => {
-          focusTerminal();
-        });
-      }
-    }
-  }
-
-  onDestroy(() => {
-    destroyTerminal();
-  });
-
-  async function ensureTerminal() {
-    if (loadingTerminal || terminal || !showTerminalEmulator) {
-      return;
-    }
-
-    loadingTerminal = true;
-    const generation = state.generation;
-
-    try {
-      await tick();
-      if (!terminalElement || !showTerminalEmulator || terminalGeneration !== -1) {
-        return;
-      }
-
-      const [{ Terminal: Xterm }, { FitAddon: XtermFitAddon }] = await Promise.all([
-        import("@xterm/xterm"),
-        import("@xterm/addon-fit"),
-      ]);
-
-      if (!terminalElement || !showTerminalEmulator || state.generation !== generation) {
-        return;
-      }
-
-      const nextTerminal = new Xterm({
-        cursorBlink: true,
-        fontFamily: '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
-        fontSize: 13,
-        lineHeight: 1.25,
-        scrollback: 2000,
-        theme: {
-          background: "#1e1e1e",
-          foreground: "#d4d4d4",
-          cursor: "#d4d4d4",
-          selectionBackground: "#264f78",
-          black: "#000000",
-          red: "#cd3131",
-          green: "#0dbc79",
-          yellow: "#e5e510",
-          blue: "#2472c8",
-          magenta: "#bc3fbc",
-          cyan: "#11a8cd",
-          white: "#e5e5e5",
-          brightBlack: "#666666",
-          brightRed: "#f14c4c",
-          brightGreen: "#23d18b",
-          brightYellow: "#f5f543",
-          brightBlue: "#3b8eea",
-          brightMagenta: "#d670d6",
-          brightCyan: "#29b8db",
-          brightWhite: "#e5e5e5",
-        },
-      });
-      const nextFitAddon = new XtermFitAddon();
-
-      nextTerminal.loadAddon(nextFitAddon);
-      nextTerminal.open(terminalElement);
-      disposables = [
-        nextTerminal.onData((data) => {
-          void onInput(data);
-        }),
-        nextTerminal.onResize(({ cols, rows }) => {
-          reportTerminalSize(cols, rows);
-        }),
-      ];
-
-      terminal = nextTerminal;
-      fitAddon = nextFitAddon;
-      terminalGeneration = generation;
-      resizeObserver = new ResizeObserver(() => {
-        fitTerminal();
-      });
-      resizeObserver.observe(terminalElement);
-      fitTerminal();
-      if (pendingOutput) {
-        writeTerminalOutput(pendingOutput);
-        pendingOutput = "";
-      }
-      focusTerminal();
-      void onReady(terminal.cols, terminal.rows);
-    } catch (error) {
-      void onError(error instanceof Error ? error.message : String(error));
-    } finally {
-      loadingTerminal = false;
-    }
-  }
-
-  function fitTerminal() {
-    try {
-      fitAddon?.fit();
-      if (terminal) {
-        reportTerminalSize(terminal.cols, terminal.rows);
-      }
-    } catch {
-      // The container can briefly have no measurable size while Svelte updates layout.
-    }
-  }
-
-  function reportTerminalSize(cols: number, rows: number) {
-    if (cols === lastReportedCols && rows === lastReportedRows) {
-      return;
-    }
-
-    lastReportedCols = cols;
-    lastReportedRows = rows;
-    void onResize(cols, rows);
-  }
-
-  function writeTerminalOutput(data: string) {
-    const target = terminal;
-    if (!target) {
-      pendingOutput += data;
-      return;
-    }
-
-    target.write(data, () => {
-      target.scrollToBottom();
-    });
-  }
-
-  function destroyTerminal() {
-    resizeObserver?.disconnect();
-    resizeObserver = null;
-    for (const disposable of disposables) {
-      disposable.dispose();
-    }
-    disposables = [];
-    terminal?.dispose();
-    terminal = null;
-    fitAddon = null;
-    terminalGeneration = -1;
-    pendingOutput = "";
-    hasOutput = false;
-    lastReportedCols = 0;
-    lastReportedRows = 0;
-  }
-
-  function focusTerminal() {
-    terminal?.focus();
-  }
+  $: sessions = terminalWorkspaceSessions(workspace);
+  $: activeSession = activeTerminalWorkspaceSession(workspace);
+  $: activeTitle = activeSession
+    ? `${activeSession.label}${activeSession.state.panel.hostAlias ? ` - ${activeSession.state.panel.hostAlias}` : ""}`
+    : "Terminal";
+  $: activeMessage = activeSession?.state.panel.message ?? "";
 </script>
 
-{#if state.open}
-  <section class="terminal-panel" aria-label="Terminal">
+{#if sessions.length > 0}
+  <section
+    class="terminal-panel"
+    class:terminal-panel-hidden={!workspace.visible}
+    aria-label="Terminal"
+  >
     <header class="terminal-header">
-      <div class="terminal-title" title={terminalPanelTitle(state)}>
+      <div class="terminal-title" title={activeTitle}>
         <TerminalIcon size={15} />
-        <span>{terminalPanelTitle(state)}</span>
+        <span>{activeTitle}</span>
       </div>
-      <span class="terminal-state">{state.message}</span>
-      <button
-        class="terminal-close-button"
-        type="button"
-        title="Close terminal"
-        onclick={onClose}
-      >
-        <X size={15} />
-      </button>
+      <span class="terminal-state">{activeMessage}</span>
+      <div class="terminal-actions">
+        <button
+          class="terminal-action-button"
+          type="button"
+          title="New Terminal"
+          onclick={onNew}
+        >
+          <Plus size={14} />
+          <span>New Terminal</span>
+        </button>
+        {#if sessions.length === 1}
+          <button
+            class="terminal-action-button terminal-action-danger"
+            type="button"
+            title="Kill Terminal"
+            onclick={() => {
+              if (activeSession) {
+                void onKill(activeSession.sessionId);
+              }
+            }}
+          >
+            <Trash2 size={14} />
+            <span>Kill Terminal</span>
+          </button>
+        {/if}
+        <button
+          class="terminal-close-button"
+          type="button"
+          title="Hide terminal"
+          onclick={onHide}
+        >
+          <X size={15} />
+        </button>
+      </div>
     </header>
     <div
-      class="terminal-viewport"
-      role="textbox"
-      aria-multiline="true"
-      aria-readonly="true"
-      tabindex="0"
-      onpointerdown={focusTerminal}
+      class="terminal-body"
+      class:terminal-body-with-sidebar={sessions.length > 1}
     >
-      {#if showTerminalEmulator}
-        <div
-          class="terminal-xterm"
-          bind:this={terminalElement}
-        ></div>
-        {#if !terminal && bodyLine}
-          <pre class="terminal-placeholder">{bodyLine}</pre>
-        {/if}
-      {:else if bodyLine}
-        <pre>{bodyLine}</pre>
+      <div class="terminal-view-stack">
+        {#each sessions as session (session.sessionId)}
+          <TerminalView
+            state={session.state.panel}
+            output={session.state.output}
+            active={workspace.visible && session.sessionId === workspace.activeSessionId}
+            onReady={(cols, rows) => onReady(session.sessionId, cols, rows)}
+            onInput={(data) => onInput(session.sessionId, data)}
+            onResize={(cols, rows) => onResize(session.sessionId, cols, rows)}
+            onError={(message) => onError(session.sessionId, message)}
+          />
+        {/each}
+      </div>
+      {#if sessions.length > 1}
+        <aside class="terminal-sidebar" aria-label="Terminal sessions">
+          {#each sessions as session (session.sessionId)}
+            <div
+              class="terminal-sidebar-item"
+              class:terminal-sidebar-item-active={session.sessionId === workspace.activeSessionId}
+            >
+              <button
+                class="terminal-sidebar-select"
+                type="button"
+                title={`${session.label}: ${session.state.panel.message}`}
+                onclick={() => onActivate(session.sessionId)}
+              >
+                <span class="terminal-sidebar-name">{session.label}</span>
+                <span class="terminal-sidebar-status">{session.state.panel.status}</span>
+              </button>
+              <button
+                class="terminal-sidebar-kill"
+                type="button"
+                title={`Kill ${session.label}`}
+                onclick={(event) => {
+                  event.stopPropagation();
+                  void onKill(session.sessionId);
+                }}
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
+          {/each}
+        </aside>
       {/if}
     </div>
   </section>
