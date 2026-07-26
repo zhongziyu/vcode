@@ -1,6 +1,7 @@
 use serde::Serialize;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 
+use crate::agent::discovery::RemoteCodexDetection;
 use crate::app::errors::CommandError;
 use crate::app::state::AppState;
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
@@ -152,6 +153,19 @@ pub async fn disconnect_host(
     state: State<'_, AppState>,
 ) -> Result<bool, CommandError> {
     Ok(state.remove_connection(&connection_id).await)
+}
+
+#[tauri::command]
+pub async fn detect_remote_codex(
+    connection_id: String,
+    state: State<'_, AppState>,
+) -> Result<RemoteCodexDetection, CommandError> {
+    let host_alias = state
+        .connection_host_alias(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+
+    Ok(crate::agent::discovery::detect_remote_codex(host_alias).await)
 }
 
 #[derive(Debug, Serialize)]

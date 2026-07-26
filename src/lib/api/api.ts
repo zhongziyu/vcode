@@ -38,6 +38,14 @@ export type ConnectAttemptFinished = {
   error: string | null;
 };
 
+export type RemoteCodexDetection = {
+  found: boolean;
+  path: string | null;
+  version: string | null;
+  appServerSupported: boolean;
+  error: string | null;
+};
+
 export type RemoteFileKind = "file" | "directory" | "symlink" | "other";
 
 export type RemoteMetadata = {
@@ -215,6 +223,10 @@ export async function cancelConnectHost(attemptId: string): Promise<boolean> {
 
 export async function disconnectHost(connectionId: string): Promise<boolean> {
   return invoke<boolean>("disconnect_host", { connectionId });
+}
+
+export async function detectRemoteCodex(connectionId: string): Promise<RemoteCodexDetection> {
+  return invoke<RemoteCodexDetection>("detect_remote_codex", { connectionId });
 }
 
 export async function listDir(connectionId: string, path: string): Promise<RemoteEntry[]> {

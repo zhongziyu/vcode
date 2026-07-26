@@ -1,3 +1,4 @@
+mod agent;
 mod app;
 mod platform;
 mod remote_fs;
@@ -31,6 +32,7 @@ pub fn run() {
             app::commands::cancel_connect_host,
             app::commands::connect_host,
             app::commands::disconnect_host,
+            app::commands::detect_remote_codex,
             app::commands::list_dir,
             app::commands::create_file,
             app::commands::create_dir,
