@@ -40,6 +40,7 @@ export type TerminalWorkspaceControllerOptions<TOutputChannel> = {
   ) => TOutputChannel;
   startTerminal: (
     connectionId: string,
+    cwd: string,
     cols: number,
     rows: number,
     outputChannel: TOutputChannel,
@@ -55,6 +56,7 @@ export type TerminalWorkspaceControllerOptions<TOutputChannel> = {
     afterSerial: number,
   ) => Promise<TerminalSessionDrain>;
   writeTerminal: (terminalId: string, data: string) => Promise<void>;
+  getDefaultCwd: () => string;
   setTimeout: (
     callback: () => void,
     delayMs: number,
@@ -66,7 +68,7 @@ export type TerminalWorkspaceControllerOptions<TOutputChannel> = {
 export type TerminalWorkspaceController = {
   syncConnection: () => void;
   toggleVisibilityOrCreate: () => void;
-  createTerminal: () => string;
+  createTerminal: (cwd?: string) => string;
   hidePanel: () => void;
   activateTerminal: (sessionId: string) => void;
   killTerminal: (sessionId: string) => Promise<void>;
@@ -145,7 +147,15 @@ export function createTerminalWorkspaceController<TOutputChannel>(
       createOutputChannel: (requestId, onOutput) => (
         options.createOutputChannel(sessionId, requestId, onOutput)
       ),
-      startTerminal: options.startTerminal,
+      startTerminal: (connectionId, cols, rows, outputChannel) => (
+        options.startTerminal(
+          connectionId,
+          sessionCwd(sessionId),
+          cols,
+          rows,
+          outputChannel,
+        )
+      ),
       stopTerminal: options.stopTerminal,
       resizeTerminal: options.resizeTerminal,
       drainTerminalOutput: options.drainTerminalOutput,
@@ -180,12 +190,24 @@ export function createTerminalWorkspaceController<TOutputChannel>(
     options.setStatus(nextWorkspace.visible ? "Terminal shown" : "Terminal hidden");
   }
 
-  function createTerminal() {
-    const result = createTerminalWorkspaceSession(getWorkspace(), options.getConnection());
+  function createTerminal(cwd = options.getDefaultCwd()) {
+    const result = createTerminalWorkspaceSession(
+      getWorkspace(),
+      options.getConnection(),
+      normalizeTerminalCwd(cwd),
+    );
     setWorkspace(result.state);
     ensureRuntime(result.session.sessionId);
     options.setStatus(result.session.state.panel.message);
     return result.session.sessionId;
+  }
+
+  function sessionCwd(sessionId: string) {
+    return getWorkspace().sessionsById[sessionId]?.cwd || ".";
+  }
+
+  function normalizeTerminalCwd(cwd: string) {
+    return cwd || ".";
   }
 
   function hidePanel() {

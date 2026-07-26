@@ -476,6 +476,7 @@ pub async fn save_file(
 #[tauri::command]
 pub async fn start_terminal(
     connection_id: String,
+    cwd: String,
     cols: u16,
     rows: u16,
     output_channel: Channel<TerminalOutput>,
@@ -492,15 +493,20 @@ pub async fn start_terminal(
     state
         .create_terminal(terminal_id.clone(), connection_id, host_alias.clone(), size)
         .await;
-    let process =
-        match TerminalProcess::spawn_ssh(terminal_id.clone(), host_alias, size, app, output_channel)
-        {
-            Ok(process) => process,
-            Err(message) => {
-                state.finish_terminal(&terminal_id, message.clone()).await;
-                return Err(CommandError::RemoteFs { message });
-            }
-        };
+    let process = match TerminalProcess::spawn_ssh(
+        terminal_id.clone(),
+        host_alias,
+        cwd,
+        size,
+        app,
+        output_channel,
+    ) {
+        Ok(process) => process,
+        Err(message) => {
+            state.finish_terminal(&terminal_id, message.clone()).await;
+            return Err(CommandError::RemoteFs { message });
+        }
+    };
 
     let snapshot = state
         .attach_terminal_process(&terminal_id, process)

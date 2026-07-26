@@ -51,11 +51,13 @@ describe("terminalWorkspaceModel", () => {
       sessionId: "terminal-1",
       ordinal: 1,
       label: "Terminal 1",
+      cwd: ".",
     });
     expect(second.session).toMatchObject({
       sessionId: "terminal-2",
       ordinal: 2,
       label: "Terminal 2",
+      cwd: ".",
     });
     expect(second.state).toMatchObject({
       visible: true,
@@ -68,6 +70,17 @@ describe("terminalWorkspaceModel", () => {
       connectionId: "conn-1",
       status: "ready",
     });
+  });
+
+  it("stores the cwd selected at terminal creation time", () => {
+    const result = createTerminalWorkspaceSession(
+      createTerminalWorkspaceState(),
+      connected,
+      "/work/project",
+    );
+
+    expect(result.session.cwd).toBe("/work/project");
+    expect(result.state.sessionsById["terminal-1"].cwd).toBe("/work/project");
   });
 
   it("toggles visibility without removing existing sessions", () => {

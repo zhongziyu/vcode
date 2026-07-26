@@ -369,6 +369,7 @@
     resizeTerminal,
     drainTerminalOutput,
     writeTerminal,
+    getDefaultCwd: () => currentPath || ".",
     setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
     clearTimeout: (timerId) => {
       window.clearTimeout(timerId as ReturnType<typeof window.setTimeout>);
@@ -1440,6 +1441,10 @@
 
   function createNewTerminal() {
     terminalController.createTerminal();
+  }
+
+  function openTerminalAt(path: string) {
+    terminalController.createTerminal(path);
   }
 
   async function killTerminal(sessionId: string) {
@@ -3630,6 +3635,7 @@
       onRename={openRenameEntryPrompt}
       onDelete={openDeleteEntryPrompt}
       onCreate={openCreateEntryPrompt}
+      onOpenTerminal={openTerminalAt}
       onRefresh={refreshDirectory}
       onStatus={updateStatus}
     />

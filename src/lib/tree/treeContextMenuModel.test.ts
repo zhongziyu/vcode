@@ -47,6 +47,7 @@ describe("treeContextMenuModel", () => {
 
     expect(itemIds(items)).toEqual([
       "open",
+      "openTerminal",
       "newFile",
       "newDirectory",
       "rename",
@@ -55,6 +56,10 @@ describe("treeContextMenuModel", () => {
       "refresh",
     ]);
     expect(items[0]).toEqual({ id: "open", label: "Expand" });
+    expect(items.find((item) => item.id === "openTerminal")).toEqual({
+      id: "openTerminal",
+      label: "Open in Integrated Terminal",
+    });
     expect(items.find((item) => item.id === "newFile")).toEqual({
       id: "newFile",
       label: "New File",

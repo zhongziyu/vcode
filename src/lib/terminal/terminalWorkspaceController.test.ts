@@ -42,6 +42,7 @@ function createHarness() {
   const startTerminal = vi.fn<
     (
       connectionId: string,
+      cwd: string,
       cols: number,
       rows: number,
       outputChannel: TestOutputChannel,
@@ -93,6 +94,7 @@ function createHarness() {
       resizeTerminal,
       drainTerminalOutput,
       writeTerminal,
+      getDefaultCwd: () => "/work/project",
       setTimeout: (callback, delayMs) => {
         const id = nextTimerId;
         nextTimerId += 1;
@@ -183,6 +185,7 @@ describe("terminalWorkspaceController", () => {
     expect(harness.startTerminal).toHaveBeenNthCalledWith(
       1,
       "conn-1",
+      "/work/project",
       80,
       24,
       harness.channels[0],
@@ -190,12 +193,29 @@ describe("terminalWorkspaceController", () => {
     expect(harness.startTerminal).toHaveBeenNthCalledWith(
       2,
       "conn-1",
+      "/work/project",
       100,
       30,
       harness.channels[1],
     );
     expect(harness.workspace.sessionsById[firstSessionId].state.panel.terminalId).toBe("backend-1");
     expect(harness.workspace.sessionsById[secondSessionId].state.panel.terminalId).toBe("backend-2");
+  });
+
+  it("starts terminals with an explicit cwd when requested", async () => {
+    const harness = createHarness();
+    const sessionId = harness.controller.createTerminal("/work/output");
+
+    await harness.controller.handleReady(sessionId, 80, 24);
+
+    expect(harness.workspace.sessionsById[sessionId].cwd).toBe("/work/output");
+    expect(harness.startTerminal).toHaveBeenCalledWith(
+      "conn-1",
+      "/work/output",
+      80,
+      24,
+      harness.channels[0],
+    );
   });
 
   it("routes channel output to the matching workspace session", async () => {

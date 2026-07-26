@@ -9,6 +9,7 @@ export type TerminalWorkspaceSession = {
   sessionId: string;
   ordinal: number;
   label: string;
+  cwd: string;
   state: TerminalSessionState;
 };
 
@@ -75,6 +76,7 @@ export function hasTerminalWorkspaceSessions(state: TerminalWorkspaceState): boo
 export function createTerminalWorkspaceSession(
   state: TerminalWorkspaceState,
   connection: TerminalConnectionSnapshot,
+  cwd = ".",
 ): TerminalWorkspaceCreateResult {
   const ordinal = state.nextOrdinal;
   const sessionId = `terminal-${ordinal}`;
@@ -83,6 +85,7 @@ export function createTerminalWorkspaceSession(
     sessionId,
     ordinal,
     label: `Terminal ${ordinal}`,
+    cwd,
     state: opened.state,
   };
 

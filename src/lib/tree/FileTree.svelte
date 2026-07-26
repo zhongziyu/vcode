@@ -55,6 +55,7 @@
   export let onRename: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onDelete: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onCreate: (kind: CreateEntryKind, parentPath: string) => void | Promise<void> = () => {};
+  export let onOpenTerminal: (path: string) => void | Promise<void> = () => {};
   export let onRefresh: () => void | Promise<void> = () => {};
   export let onStatus: (message: string) => void = () => {};
 
@@ -689,6 +690,8 @@
       await onCreate("file", entry.path);
     } else if (id === "newDirectory" && entry.metadata.kind === "directory") {
       await onCreate("directory", entry.path);
+    } else if (id === "openTerminal" && entry.metadata.kind === "directory") {
+      await onOpenTerminal(entry.path);
     } else if (id === "rename") {
       await onRename(entry);
     } else if (id === "delete") {

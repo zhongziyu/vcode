@@ -34,6 +34,7 @@ export function createEntryTreeContextMenuItems({
 
   if (isDirectory) {
     items.push(
+      { id: "openTerminal", label: "Open in Integrated Terminal" },
       { id: "newFile", label: "New File", separatorBefore: true },
       { id: "newDirectory", label: "New Folder" },
     );

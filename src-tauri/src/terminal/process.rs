@@ -33,11 +33,13 @@ impl TerminalProcess {
     pub fn spawn_ssh(
         terminal_id: String,
         host_alias: String,
+        cwd: String,
         size: TerminalSize,
         app: AppHandle,
         output_channel: Channel<TerminalOutput>,
     ) -> Result<Self, String> {
         validate_terminal_host_alias(&host_alias)?;
+        validate_terminal_cwd(&cwd)?;
 
         let pty_system = NativePtySystem::default();
         let pair = pty_system
@@ -50,6 +52,7 @@ impl TerminalProcess {
         }
         command.arg("-tt");
         command.arg(&host_alias);
+        command.arg(terminal_bootstrap_command(&cwd));
         command.env("TERM", "xterm-256color");
 
         let mut child = pair
@@ -239,11 +242,55 @@ fn validate_terminal_host_alias(host_alias: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_terminal_cwd(cwd: &str) -> Result<(), String> {
+    const MAX_TERMINAL_CWD_BYTES: usize = 4096;
+
+    if cwd.is_empty() {
+        return Err("Terminal working directory is empty".to_string());
+    }
+
+    if cwd.len() > MAX_TERMINAL_CWD_BYTES {
+        return Err("Terminal working directory is too long".to_string());
+    }
+
+    if cwd
+        .chars()
+        .any(|character| character == '\0' || character.is_control())
+    {
+        return Err("Terminal working directory contains unsupported characters".to_string());
+    }
+
+    Ok(())
+}
+
+fn terminal_bootstrap_command(cwd: &str) -> String {
+    let cd_operand = terminal_cd_operand(cwd);
+    let quoted_cwd = shell_quote(&cd_operand);
+    format!(
+        "cd {quoted_cwd} || printf '\\r\\nvcode: failed to cd to %s\\r\\n' {quoted_cwd}; exec \"${{SHELL:-/bin/sh}}\" -l"
+    )
+}
+
+fn terminal_cd_operand(cwd: &str) -> String {
+    if cwd.starts_with('-') {
+        format!("./{cwd}")
+    } else {
+        cwd.to_string()
+    }
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::{ssh_config_path_for_home, validate_terminal_host_alias};
+    use super::{
+        shell_quote, ssh_config_path_for_home, terminal_bootstrap_command, terminal_cd_operand,
+        validate_terminal_cwd, validate_terminal_host_alias,
+    };
 
     #[test]
     fn validates_terminal_host_aliases_before_spawning_ssh() {
@@ -253,6 +300,31 @@ mod tests {
         assert!(validate_terminal_host_alias("-oProxyCommand=bad").is_err());
         assert!(validate_terminal_host_alias("dev prod").is_err());
         assert!(validate_terminal_host_alias("dev\nprod").is_err());
+    }
+
+    #[test]
+    fn validates_terminal_working_directories_before_spawning_ssh() {
+        assert!(validate_terminal_cwd(".").is_ok());
+        assert!(validate_terminal_cwd("/ssd/shuhe/main/test/output").is_ok());
+        assert!(validate_terminal_cwd("").is_err());
+        assert!(validate_terminal_cwd("/tmp/project\nbad").is_err());
+        assert!(validate_terminal_cwd(&"a".repeat(4097)).is_err());
+    }
+
+    #[test]
+    fn quotes_terminal_working_directories_for_remote_shells() {
+        assert_eq!(shell_quote("/work/output"), "'/work/output'");
+        assert_eq!(shell_quote("/work/it's here"), "'/work/it'\\''s here'");
+        assert_eq!(
+            terminal_bootstrap_command("/work/it's here"),
+            "cd '/work/it'\\''s here' || printf '\\r\\nvcode: failed to cd to %s\\r\\n' '/work/it'\\''s here'; exec \"${SHELL:-/bin/sh}\" -l"
+        );
+    }
+
+    #[test]
+    fn prefixes_dash_started_relative_cd_operands() {
+        assert_eq!(terminal_cd_operand("-logs"), "./-logs");
+        assert_eq!(terminal_cd_operand("/work/-logs"), "/work/-logs");
     }
 
     #[test]

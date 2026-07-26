@@ -296,12 +296,14 @@ export async function saveFile(connectionId: string, request: SaveRequest): Prom
 
 export async function startTerminal(
   connectionId: string,
+  cwd: string,
   cols: number,
   rows: number,
   outputChannel: Channel<TerminalOutput>,
 ): Promise<TerminalStarted> {
   return invoke<TerminalStarted>("start_terminal", {
     connectionId,
+    cwd,
     cols,
     rows,
     outputChannel,
