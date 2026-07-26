@@ -3,6 +3,7 @@ import {
   applyTerminalPanelSnapshot,
   closeTerminalPanel,
   createTerminalPanelState,
+  isTerminalCopyShortcut,
   isTerminalToggleShortcut,
   markTerminalPanelFailed,
   markTerminalPanelRunning,
@@ -11,7 +12,6 @@ import {
   openTerminalPanel,
   syncTerminalPanelConnection,
   terminalPanelBodyLine,
-  terminalPanelTitle,
   toggleTerminalPanel,
   updateTerminalPanelProcessTitle,
 } from "./terminalPanelModel";
@@ -36,7 +36,6 @@ describe("terminalPanelModel", () => {
       focusRequest: 0,
       generation: 0,
     });
-    expect(terminalPanelTitle(state)).toBe("Terminal");
     expect(terminalPanelBodyLine(state)).toBe("Not connected");
   });
 
@@ -52,7 +51,6 @@ describe("terminalPanelModel", () => {
       focusRequest: 1,
       generation: 1,
     });
-    expect(terminalPanelTitle(opened)).toBe("Terminal - dev");
     expect(terminalPanelBodyLine(opened)).toBe("remote:dev$");
   });
 
@@ -146,10 +144,8 @@ describe("terminalPanelModel", () => {
     const ignored = updateTerminalPanelProcessTitle(tmux, "zzy@dev: ~/project");
 
     expect(zsh.processTitle).toBe("zsh");
-    expect(terminalPanelTitle(zsh)).toBe("zsh - dev");
     expect(tmux.processTitle).toBe("tmux");
     expect(ignored.processTitle).toBe("tmux");
-    expect(terminalPanelTitle(ignored)).toBe("tmux - dev");
   });
 
   it("keeps the default terminal title when title changes do not identify a process", () => {
@@ -161,7 +157,6 @@ describe("terminalPanelModel", () => {
 
     expect(titled).toBe(running);
     expect(titled.processTitle).toBe("");
-    expect(terminalPanelTitle(titled)).toBe("Terminal - dev");
   });
 
   it("applies backend terminal snapshots", () => {
@@ -254,6 +249,49 @@ describe("terminalPanelModel", () => {
         ctrlKey: true,
         metaKey: false,
         altKey: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("detects copy shortcuts for selected terminal text", () => {
+    expect(
+      isTerminalCopyShortcut({
+        key: "C",
+        code: "KeyC",
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+      }),
+    ).toBe(true);
+    expect(
+      isTerminalCopyShortcut({
+        key: "c",
+        code: "KeyC",
+        ctrlKey: false,
+        metaKey: true,
+        altKey: false,
+        shiftKey: true,
+      }),
+    ).toBe(true);
+    expect(
+      isTerminalCopyShortcut({
+        key: "c",
+        code: "KeyC",
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+      }),
+    ).toBe(false);
+    expect(
+      isTerminalCopyShortcut({
+        key: "c",
+        code: "KeyC",
+        ctrlKey: true,
+        metaKey: false,
+        altKey: true,
+        shiftKey: true,
       }),
     ).toBe(false);
   });

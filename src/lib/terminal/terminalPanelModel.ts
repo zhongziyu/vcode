@@ -37,6 +37,7 @@ export type TerminalShortcutEvent = {
   ctrlKey: boolean;
   metaKey: boolean;
   altKey: boolean;
+  shiftKey?: boolean;
 };
 
 export function createTerminalPanelState(): TerminalPanelState {
@@ -233,11 +234,6 @@ export function applyTerminalPanelSnapshot(
   }
 }
 
-export function terminalPanelTitle(state: TerminalPanelState) {
-  const label = state.processTitle || "Terminal";
-  return state.hostAlias ? `${label} - ${state.hostAlias}` : label;
-}
-
 export function terminalPanelBodyLine(state: TerminalPanelState) {
   switch (state.status) {
     case "notConnected":
@@ -260,6 +256,15 @@ export function isTerminalToggleShortcut(event: TerminalShortcutEvent) {
   }
 
   return event.code === "Backquote" || event.key === "`";
+}
+
+export function isTerminalCopyShortcut(event: TerminalShortcutEvent) {
+  return (
+    Boolean(event.shiftKey) &&
+    !event.altKey &&
+    (event.ctrlKey || event.metaKey) &&
+    (event.code === "KeyC" || event.key.toLowerCase() === "c")
+  );
 }
 
 const KNOWN_TERMINAL_PROCESS_TITLES = [

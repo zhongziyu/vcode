@@ -4,6 +4,7 @@
   import type { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
   import {
+    isTerminalCopyShortcut,
     terminalPanelBodyLine,
     type TerminalPanelOutput,
     type TerminalPanelState,
@@ -250,7 +251,7 @@
   }
 
   function handleTerminalKey(target: XtermTerminal, event: KeyboardEvent) {
-    if (!isCopySelectionShortcut(event)) {
+    if (!isTerminalCopyShortcut(event)) {
       return true;
     }
 
@@ -275,15 +276,6 @@
     } catch (error) {
       void onError(`Copy failed: ${errorMessage(error)}`);
     }
-  }
-
-  function isCopySelectionShortcut(event: KeyboardEvent) {
-    return (
-      event.shiftKey &&
-      !event.altKey &&
-      (event.ctrlKey || event.metaKey) &&
-      (event.code === "KeyC" || event.key.toLowerCase() === "c")
-    );
   }
 
   function destroyTerminal() {

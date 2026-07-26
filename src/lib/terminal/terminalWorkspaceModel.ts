@@ -60,6 +60,14 @@ export function terminalWorkspaceSessionDisplayName(
   return session.state.panel.processTitle || session.label;
 }
 
+export function terminalWorkspaceSessionTitle(
+  session: TerminalWorkspaceSession,
+): string {
+  const name = terminalWorkspaceSessionDisplayName(session);
+  const hostAlias = session.state.panel.hostAlias;
+  return hostAlias ? `${name} - ${hostAlias}` : name;
+}
+
 export function hasTerminalWorkspaceSessions(state: TerminalWorkspaceState): boolean {
   return state.sessionOrder.length > 0;
 }

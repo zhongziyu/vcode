@@ -4,6 +4,7 @@
   import {
     activeTerminalWorkspaceSession,
     terminalWorkspaceSessionDisplayName,
+    terminalWorkspaceSessionTitle,
     terminalWorkspaceSessions,
     type TerminalWorkspaceSession,
     type TerminalWorkspaceState,
@@ -27,9 +28,7 @@
 
   $: sessions = terminalWorkspaceSessions(workspace);
   $: activeSession = activeTerminalWorkspaceSession(workspace);
-  $: activeTitle = activeSession
-    ? `${terminalWorkspaceSessionDisplayName(activeSession)}${activeSession.state.panel.hostAlias ? ` - ${activeSession.state.panel.hostAlias}` : ""}`
-    : "Terminal";
+  $: activeTitle = activeSession ? terminalWorkspaceSessionTitle(activeSession) : "Terminal";
   $: activeMessage = activeSession?.state.panel.message ?? "";
 </script>
 

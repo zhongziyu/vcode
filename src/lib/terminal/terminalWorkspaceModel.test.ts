@@ -8,6 +8,7 @@ import {
   removeTerminalWorkspaceSession,
   terminalWorkspaceSessionDisplayName,
   terminalWorkspaceSessionIdForTerminal,
+  terminalWorkspaceSessionTitle,
   terminalWorkspaceSessions,
   toggleTerminalWorkspaceVisibility,
   updateTerminalWorkspaceSession,
@@ -126,6 +127,7 @@ describe("terminalWorkspaceModel", () => {
     }));
 
     expect(terminalWorkspaceSessionDisplayName(state.sessionsById["terminal-1"])).toBe("zsh");
+    expect(terminalWorkspaceSessionTitle(state.sessionsById["terminal-1"])).toBe("zsh - dev");
   });
 
   it("removes inactive sessions without changing active session", () => {
