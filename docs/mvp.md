@@ -68,13 +68,13 @@ Add workflow features after v0.1 is stable:
 - copy remote path
 - refresh directory
 - simple app settings
-- optional terminal panel
 
 Already implemented from this group:
 
 - create file
 - create directory
 - rename
+- optional multi-terminal panel
 
 ## v0.3: Efficient Navigation
 

@@ -62,6 +62,7 @@
     observedGeneration = state.generation;
     pendingOutput = "";
     hasOutput = false;
+    previousOutputSerial = -1;
     lastReportedCols = 0;
     lastReportedRows = 0;
   }

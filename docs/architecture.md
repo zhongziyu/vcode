@@ -161,6 +161,15 @@ src/
     status/
       StatusBar.svelte
       statusBarModel.ts
+    terminal/
+      TerminalPanel.svelte
+      TerminalView.svelte
+      terminalWorkspaceModel.ts
+      terminalWorkspaceController.ts
+      terminalSessionModel.ts
+      terminalSessionController.ts
+      terminalOutputModel.ts
+      terminalInputQueue.ts
     tree/
       FileTree.svelte
       ContextMenu.svelte
@@ -172,6 +181,29 @@ src/
 Frontend tests are colocated next to the module they cover. `src/App.svelte`
 keeps browser/Tauri side effects and wires domain models together; pure state
 and workflow rules should live in the relevant domain folder under `src/lib/`.
+
+## Terminal Architecture
+
+The terminal panel is modeled as a small workspace rather than a single global
+terminal. `terminalWorkspaceModel.ts` owns session ordering, active selection,
+and panel visibility. Each workspace session contains a single
+`terminalSessionModel.ts` state machine for start/stop/output lifecycle.
+
+`TerminalPanel.svelte` renders the VS Code-like shell: header actions, hidden
+panel state, and the right-side session list when more than one terminal exists.
+`TerminalView.svelte` owns one xterm instance and stays mounted while inactive
+so scrollback and emulator state are preserved across terminal switching.
+
+The Rust backend already treats terminals as per-terminal resources. Every
+terminal is started with a backend `terminal_id`, has its own PTY writer, output
+ring buffer, and output channel. Frontend sessions keep local ids such as
+`terminal-1` until the backend id is known, then route output and exit events by
+backend id.
+
+Terminal output uses push delivery through Tauri channels as the main path.
+`drain_terminal_output` remains a recovery path for startup races, missed
+chunks, and reconnect-style catch-up. Fixed frontend polling should not be the
+default output strategy.
 
 ## Core Types
 

@@ -118,13 +118,20 @@ editor model.
 See [Language Agent Strategy](language-agent-strategy.md) for the remote agent
 and editor decision record.
 
+## Terminal Stack
+
+The app now includes an optional multi-terminal panel built on xterm.js,
+`@xterm/addon-fit`, and Rust `portable-pty`. Backend terminal output is pushed
+to the frontend through Tauri v2 channels, with a bounded Rust ring buffer kept
+as a recovery path for missed chunks. Terminal start/stop/write/resize commands
+are scoped by backend terminal id, which lets the frontend manage multiple
+independent terminal sessions without a remote agent.
+
 ## Future Optional Pieces
 
 Not in MVP:
 
 - `russh` native SSH backend
-- xterm.js terminal panel
-- `portable-pty`
 - optional `vcode-agent`
 - Jupyter server integration
 - LSP support
