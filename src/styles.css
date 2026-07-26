@@ -538,13 +538,17 @@ textarea {
 .terminal-view {
   position: absolute;
   inset: 0;
-  display: none;
   min-width: 0;
   min-height: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 0;
 }
 
 .terminal-view-active {
-  display: block;
+  visibility: visible;
+  pointer-events: auto;
+  z-index: 1;
 }
 
 .terminal-sidebar {

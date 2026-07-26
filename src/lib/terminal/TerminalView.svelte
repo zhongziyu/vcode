@@ -53,8 +53,11 @@
     if (active) {
       void tick().then(() => {
         fitTerminal();
+        refreshTerminal();
         focusTerminal();
       });
+    } else {
+      terminal?.blur();
     }
   }
 
@@ -193,13 +196,27 @@
   }
 
   function fitTerminal() {
+    if (!active || !terminalElement || !hasVisibleSize(terminalElement)) {
+      return;
+    }
+
     try {
       fitAddon?.fit();
-      if (terminal && active) {
+      if (terminal) {
         reportTerminalSize(terminal.cols, terminal.rows);
       }
     } catch {
       // The container can briefly have no measurable size while Svelte updates layout.
+    }
+  }
+
+  function refreshTerminal() {
+    try {
+      if (terminal && active) {
+        terminal.refresh(0, Math.max(0, terminal.rows - 1));
+      }
+    } catch {
+      // Refresh is best-effort after switching between stacked terminal views.
     }
   }
 
@@ -246,6 +263,10 @@
     if (active) {
       terminal?.focus();
     }
+  }
+
+  function hasVisibleSize(element: HTMLElement) {
+    return element.clientWidth > 0 && element.clientHeight > 0;
   }
 </script>
 
