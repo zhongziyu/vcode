@@ -22,7 +22,8 @@ fi
 
 printf "__VCODE_CODEX_FOUND__=1\n"
 printf "__VCODE_CODEX_PATH__=%s\n" "$vcode_codex_path"
-vcode_codex_version=$(codex --version 2>&1 | head -n 1)
+vcode_codex_version_output=$(codex --version 2>&1)
+vcode_codex_version=$(printf "%s\n" "$vcode_codex_version_output" | sed -n '1p')
 printf "__VCODE_CODEX_VERSION__=%s\n" "$vcode_codex_version"
 
 if codex app-server --help >/dev/null 2>&1; then
@@ -30,7 +31,13 @@ if codex app-server --help >/dev/null 2>&1; then
 else
   vcode_codex_status=$?
   printf "__VCODE_CODEX_APP_SERVER__=0\n"
-  printf "__VCODE_CODEX_ERROR__=codex app-server --help exited with %s\n" "$vcode_codex_status"
+  vcode_codex_app_server_output=$(codex app-server --help 2>&1)
+  vcode_codex_app_server_message=$(printf "%s\n" "$vcode_codex_app_server_output" | sed -n '1p')
+  if [ -n "$vcode_codex_app_server_message" ]; then
+    printf "__VCODE_CODEX_ERROR__=%s\n" "$vcode_codex_app_server_message"
+  else
+    printf "__VCODE_CODEX_ERROR__=codex app-server --help exited with %s\n" "$vcode_codex_status"
+  fi
 fi
 "#;
 
@@ -52,18 +59,60 @@ struct SshCommandOutput {
     timed_out: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum RemoteShellMode {
+    Login,
+    InteractiveLogin,
+}
+
 pub async fn detect_remote_codex(host_alias: String) -> RemoteCodexDetection {
     if let Err(message) = validate_ssh_host_alias(&host_alias) {
         return RemoteCodexDetection::unavailable(message);
     }
 
-    match run_ssh_capture(host_alias, REMOTE_CODEX_PROBE).await {
-        Ok(output) if output.succeeded() => parse_detection_output(&output.stdout),
+    match run_ssh_capture(
+        host_alias.clone(),
+        REMOTE_CODEX_PROBE,
+        RemoteShellMode::Login,
+    )
+    .await
+    {
+        Ok(output) if output.succeeded() => {
+            let detection = parse_detection_output(&output.stdout);
+            if detection.app_server_supported {
+                return detection;
+            }
+
+            detect_remote_codex_with_interactive_shell(host_alias, detection).await
+        }
         Ok(output) => RemoteCodexDetection::unavailable(command_failure_message(
             "Remote Codex detection failed",
             &output,
         )),
         Err(message) => RemoteCodexDetection::unavailable(message),
+    }
+}
+
+async fn detect_remote_codex_with_interactive_shell(
+    host_alias: String,
+    login_detection: RemoteCodexDetection,
+) -> RemoteCodexDetection {
+    match run_ssh_capture(
+        host_alias,
+        REMOTE_CODEX_PROBE,
+        RemoteShellMode::InteractiveLogin,
+    )
+    .await
+    {
+        Ok(output) if output.succeeded() => {
+            let detection = parse_detection_output(&output.stdout);
+            if detection.app_server_supported {
+                detection
+            } else {
+                login_detection
+            }
+        }
+        _ => login_detection,
     }
 }
 
@@ -137,9 +186,15 @@ fn parse_probe_values(stdout: &str) -> HashMap<&'static str, String> {
 async fn run_ssh_capture(
     host_alias: String,
     remote_command: &'static str,
+    shell_mode: RemoteShellMode,
 ) -> Result<SshCommandOutput, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        run_ssh_capture_blocking(&host_alias, remote_command, DISCOVERY_COMMAND_TIMEOUT)
+        run_ssh_capture_blocking(
+            &host_alias,
+            remote_command,
+            shell_mode,
+            DISCOVERY_COMMAND_TIMEOUT,
+        )
     })
     .await
     .map_err(|error| format!("Remote Codex detection task failed: {error}"))?
@@ -148,6 +203,7 @@ async fn run_ssh_capture(
 fn run_ssh_capture_blocking(
     host_alias: &str,
     remote_command: &str,
+    shell_mode: RemoteShellMode,
     timeout: Duration,
 ) -> Result<SshCommandOutput, String> {
     let mut command = Command::new("ssh");
@@ -161,7 +217,7 @@ fn run_ssh_capture_blocking(
         .arg("-o")
         .arg("ConnectTimeout=8")
         .arg(host_alias)
-        .arg(login_shell_remote_command(remote_command))
+        .arg(shell_remote_command(remote_command, shell_mode))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -237,8 +293,15 @@ fn first_non_empty_line(value: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn login_shell_remote_command(command: &str) -> String {
-    format!("exec \"${{SHELL:-/bin/sh}}\" -lc {}", shell_quote(command))
+fn shell_remote_command(command: &str, mode: RemoteShellMode) -> String {
+    let flags = match mode {
+        RemoteShellMode::Login => "-lc",
+        RemoteShellMode::InteractiveLogin => "-ilc",
+    };
+    format!(
+        "exec \"${{SHELL:-/bin/sh}}\" {flags} {}",
+        shell_quote(command)
+    )
 }
 
 fn shell_quote(value: &str) -> String {
@@ -297,9 +360,9 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        command_failure_message, first_non_empty_line, login_shell_remote_command,
-        parse_detection_output, ssh_config_path_for_home, validate_ssh_host_alias,
-        RemoteCodexDetection, SshCommandOutput,
+        command_failure_message, first_non_empty_line, parse_detection_output,
+        shell_remote_command, ssh_config_path_for_home, validate_ssh_host_alias,
+        RemoteCodexDetection, RemoteShellMode, SshCommandOutput,
     };
 
     #[test]
@@ -342,22 +405,26 @@ mod tests {
     #[test]
     fn parses_missing_app_server_probe_output() {
         let detection = parse_detection_output(
-            "__VCODE_CODEX_FOUND__=1\n__VCODE_CODEX_PATH__=/usr/bin/codex\n__VCODE_CODEX_APP_SERVER__=0\n__VCODE_CODEX_ERROR__=codex app-server --help exited with 2\n",
+            "__VCODE_CODEX_FOUND__=1\n__VCODE_CODEX_PATH__=/usr/bin/codex\n__VCODE_CODEX_APP_SERVER__=0\n__VCODE_CODEX_ERROR__=/usr/bin/env: node: No such file or directory\n",
         );
 
         assert_eq!(detection.found, true);
         assert_eq!(detection.app_server_supported, false);
         assert_eq!(
             detection.error,
-            Some("codex app-server --help exited with 2".to_string())
+            Some("/usr/bin/env: node: No such file or directory".to_string())
         );
     }
 
     #[test]
-    fn builds_login_shell_remote_commands() {
+    fn builds_shell_remote_commands() {
         assert_eq!(
-            login_shell_remote_command("printf 'hello'\n"),
+            shell_remote_command("printf 'hello'\n", RemoteShellMode::Login),
             "exec \"${SHELL:-/bin/sh}\" -lc 'printf '\\''hello'\\''\n'"
+        );
+        assert_eq!(
+            shell_remote_command("printf 'hello'\n", RemoteShellMode::InteractiveLogin),
+            "exec \"${SHELL:-/bin/sh}\" -ilc 'printf '\\''hello'\\''\n'"
         );
     }
 
