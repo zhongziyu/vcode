@@ -998,7 +998,7 @@ textarea {
 .context-menu {
   position: fixed;
   z-index: 110;
-  width: 184px;
+  width: 248px;
   padding: 4px;
   border: 1px solid #454545;
   border-radius: 6px;
@@ -1017,7 +1017,10 @@ textarea {
   border-radius: 4px;
   background: transparent;
   color: #cccccc;
+  overflow: hidden;
   text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .context-menu-item:hover:not(:disabled),

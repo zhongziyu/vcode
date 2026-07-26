@@ -728,8 +728,8 @@
   }
 
   function clampContextMenuPosition(clientX: number, clientY: number) {
-    const menuWidth = 184;
-    const menuHeight = 236;
+    const menuWidth = 248;
+    const menuHeight = 280;
     const padding = 6;
     const maxX = Math.max(padding, window.innerWidth - menuWidth - padding);
     const maxY = Math.max(padding, window.innerHeight - menuHeight - padding);
