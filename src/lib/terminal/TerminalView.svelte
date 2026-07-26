@@ -164,6 +164,9 @@
 
       nextTerminal.loadAddon(nextFitAddon);
       nextTerminal.open(terminalElement);
+      nextTerminal.attachCustomKeyEventHandler((event) => (
+        handleTerminalKey(nextTerminal, event)
+      ));
       disposables = [
         nextTerminal.onData((data) => {
           void onInput(data);
@@ -246,6 +249,43 @@
     });
   }
 
+  function handleTerminalKey(target: XtermTerminal, event: KeyboardEvent) {
+    if (!isCopySelectionShortcut(event)) {
+      return true;
+    }
+
+    if (!target.hasSelection()) {
+      return true;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    void copyTerminalSelection(target);
+    return false;
+  }
+
+  async function copyTerminalSelection(target: XtermTerminal) {
+    const selection = target.getSelection();
+    if (!selection) {
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(selection);
+    } catch (error) {
+      void onError(`Copy failed: ${errorMessage(error)}`);
+    }
+  }
+
+  function isCopySelectionShortcut(event: KeyboardEvent) {
+    return (
+      event.shiftKey &&
+      !event.altKey &&
+      (event.ctrlKey || event.metaKey) &&
+      (event.code === "KeyC" || event.key.toLowerCase() === "c")
+    );
+  }
+
   function destroyTerminal() {
     resizeObserver?.disconnect();
     resizeObserver = null;
@@ -271,6 +311,10 @@
 
   function hasVisibleSize(element: HTMLElement) {
     return element.clientWidth > 0 && element.clientHeight > 0;
+  }
+
+  function errorMessage(error: unknown) {
+    return error instanceof Error ? error.message : String(error);
   }
 </script>
 

@@ -152,6 +152,18 @@ describe("terminalPanelModel", () => {
     expect(terminalPanelTitle(ignored)).toBe("tmux - dev");
   });
 
+  it("keeps the default terminal title when title changes do not identify a process", () => {
+    const running = markTerminalPanelRunning(
+      openTerminalPanel(createTerminalPanelState(), connected),
+      "term-1",
+    );
+    const titled = updateTerminalPanelProcessTitle(running, "zzy@dev: ~/project");
+
+    expect(titled).toBe(running);
+    expect(titled.processTitle).toBe("");
+    expect(terminalPanelTitle(titled)).toBe("Terminal - dev");
+  });
+
   it("applies backend terminal snapshots", () => {
     const ready = openTerminalPanel(createTerminalPanelState(), connected);
     const running = applyTerminalPanelSnapshot(ready, {
