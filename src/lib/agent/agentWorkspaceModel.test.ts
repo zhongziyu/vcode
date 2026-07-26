@@ -3,13 +3,19 @@ import {
   activateAgentWorkspaceSession,
   activeAgentWorkspaceSession,
   agentWorkspaceSessions,
+  appendAgentSessionOutput,
   beginAgentDiscovery,
+  beginAgentSessionStart,
   createAgentWorkspaceSession,
   createAgentWorkspaceState,
   hideAgentWorkspace,
   resetAgentWorkspace,
   resolveAgentDiscoveryFailure,
   resolveAgentDiscoverySuccess,
+  resolveAgentSessionExit,
+  resolveAgentSessionStartFailure,
+  resolveAgentSessionStarted,
+  resolveAgentSessionStopped,
   shouldDetectAgentProvider,
 } from "./agentWorkspaceModel";
 
@@ -42,12 +48,109 @@ describe("agentWorkspaceModel", () => {
     expect(created.state.activeSessionId).toBe(created.session.sessionId);
     expect(created.session).toMatchObject({
       label: "Codex 1",
+      backendAgentId: "",
       cwd: "/work/project",
       hostAlias: "dev",
       status: "ready",
     });
     expect(agentWorkspaceSessions(created.state)).toEqual([created.session]);
     expect(activeAgentWorkspaceSession(created.state)).toEqual(created.session);
+  });
+
+  it("tracks app-server start success and output by backend id", () => {
+    let state = createAgentWorkspaceSession(
+      createAgentWorkspaceState(),
+      connection,
+      "/work/project",
+    ).state;
+
+    state = beginAgentSessionStart(state, "agent-1");
+    expect(state.sessionsById["agent-1"]).toMatchObject({
+      status: "starting",
+      message: "Starting Codex app-server",
+    });
+
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work/project",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"jsonrpc\":\"2.0\"}\n",
+    });
+
+    expect(state.sessionsById["agent-1"]).toMatchObject({
+      backendAgentId: "backend-1",
+      status: "running",
+      message: "Codex app-server running",
+      lastOutputSerial: 1,
+    });
+    expect(state.sessionsById["agent-1"].outputs).toEqual([
+      {
+        serial: 1,
+        stream: "stdout",
+        data: "{\"jsonrpc\":\"2.0\"}\n",
+      },
+    ]);
+  });
+
+  it("records app-server start failures", () => {
+    let state = createAgentWorkspaceSession(
+      createAgentWorkspaceState(),
+      connection,
+      "/work/project",
+    ).state;
+
+    state = beginAgentSessionStart(state, "agent-1");
+    state = resolveAgentSessionStartFailure(state, "agent-1", "node not found");
+
+    expect(state.sessionsById["agent-1"]).toMatchObject({
+      backendAgentId: "",
+      status: "failed",
+      message: "node not found",
+    });
+  });
+
+  it("tracks app-server stop and exit events", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+
+    state = resolveAgentSessionExit(state, {
+      agentId: "backend-1",
+      code: 1,
+      message: "Codex app-server exited with code 1",
+    });
+    expect(state.sessionsById["agent-1"]).toMatchObject({
+      status: "failed",
+      message: "Codex app-server exited with code 1",
+    });
+
+    state = resolveAgentSessionStopped(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "stopped",
+      message: "Stopped",
+    });
+    expect(state.sessionsById["agent-1"]).toMatchObject({
+      status: "stopped",
+      message: "Stopped",
+    });
   });
 
   it("activates existing sessions and ignores missing sessions", () => {

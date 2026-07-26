@@ -40,7 +40,12 @@
         <strong>{session.message}</strong>
       </div>
     </section>
-    <div class="agent-empty-messages">No messages</div>
+    {#if session.outputs.length > 0}
+      <pre class="agent-raw-output" aria-label="Codex app-server output">{#each session.outputs as output (output.serial)}
+<span class:error={output.stream === "stderr"}>{output.data}</span>{/each}</pre>
+    {:else}
+      <div class="agent-empty-messages">No messages</div>
+    {/if}
   {:else}
     <div class="agent-empty-messages">No Codex session</div>
   {/if}

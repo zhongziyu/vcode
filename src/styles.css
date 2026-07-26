@@ -919,6 +919,26 @@ textarea {
   font-size: 12px;
 }
 
+.agent-raw-output {
+  min-width: 0;
+  margin: 10px 0 0;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid #2d2d30;
+  border-radius: 5px;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.agent-raw-output span.error {
+  color: #f48771;
+}
+
 .agent-composer {
   display: grid;
   grid-template-rows: minmax(58px, auto) 28px;

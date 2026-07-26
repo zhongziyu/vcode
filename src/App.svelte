@@ -34,6 +34,7 @@
     createFile,
     deleteEntry,
     detectRemoteCodex,
+    drainAgentOutput,
     dismissDeleteTask,
     disconnectHost,
     drainTerminalOutput,
@@ -48,11 +49,15 @@
     runConnectHost,
     saveFile,
     statPath,
+    startAgentSession,
     startDeleteEntry,
     startConnectHost,
     startTerminal,
+    stopAgentSession,
     stopTerminal,
     writeTerminal,
+    type AgentExit,
+    type AgentOutput,
     type AppInfo,
     type ConnectAttemptFinished,
     type DeleteTaskSnapshot,
@@ -334,13 +339,20 @@
   import { createTerminalWorkspaceController } from "./lib/terminal/terminalWorkspaceController";
   import {
     activateAgentWorkspaceSession,
+    agentWorkspaceSessionIdForBackend,
+    appendAgentSessionOutput,
     beginAgentDiscovery,
+    beginAgentSessionStart,
     createAgentWorkspaceSession,
     createAgentWorkspaceState,
     hideAgentWorkspace,
     resetAgentWorkspace,
     resolveAgentDiscoveryFailure,
     resolveAgentDiscoverySuccess,
+    resolveAgentSessionExit,
+    resolveAgentSessionStartFailure,
+    resolveAgentSessionStarted,
+    resolveAgentSessionStopped,
     shouldDetectAgentProvider,
     type AgentWorkspaceState,
   } from "./lib/agent/agentWorkspaceModel";
@@ -600,6 +612,7 @@
     let unlistenClose: (() => void) | undefined;
     let unlistenDeleteTaskProgress: (() => void) | undefined;
     let unlistenTerminalExit: (() => void) | undefined;
+    let unlistenAgentExit: (() => void) | undefined;
 
     window.addEventListener("keydown", handleKeydown, true);
     void listen<DeleteTaskSnapshot>("delete_task_progress", (event) => {
@@ -624,6 +637,18 @@
         }
 
         unlistenTerminalExit = unlisten;
+      })
+      .catch(() => {});
+    void listen<AgentExit>("agent_exit", (event) => {
+      void handleAgentExit(event.payload);
+    })
+      .then((unlisten) => {
+        if (!alive) {
+          unlisten();
+          return;
+        }
+
+        unlistenAgentExit = unlisten;
       })
       .catch(() => {});
 
@@ -668,6 +693,7 @@
       unlistenClose?.();
       unlistenDeleteTaskProgress?.();
       unlistenTerminalExit?.();
+      unlistenAgentExit?.();
       stopDeleteTaskPoll();
       terminalController.stopAllRecovery();
     };
@@ -1563,7 +1589,7 @@
       return;
     }
 
-    openCodexAt(currentPath || ".");
+    void openCodexAt(currentPath || ".");
   }
 
   function hideCodexPanel() {
@@ -1572,10 +1598,10 @@
   }
 
   function createNewCodexSession() {
-    openCodexAt(currentPath || ".");
+    void openCodexAt(currentPath || ".");
   }
 
-  function openCodexAt(path: string) {
+  async function openCodexAt(path: string) {
     if (!connectionId) {
       status = "Not connected";
       return;
@@ -1588,7 +1614,9 @@
     );
     agentWorkspace = result.state;
     status = `Codex session: ${result.session.cwd}`;
-    void detectCodexIfNeeded();
+    if (await detectCodexIfNeeded()) {
+      await startCodexAppServer(result.session.sessionId);
+    }
   }
 
   async function detectCodex(force = false) {
@@ -1599,11 +1627,11 @@
     const connection = agentConnectionSnapshot();
     if (!connection.connectionId) {
       status = "Not connected";
-      return;
+      return false;
     }
 
     if (!force && !shouldDetectAgentProvider(agentWorkspace, connection)) {
-      return;
+      return agentWorkspace.discovery.status === "ready";
     }
 
     const discovery = beginAgentDiscovery(agentWorkspace, connection);
@@ -1618,6 +1646,9 @@
         detection,
       );
       status = agentWorkspace.discovery.message;
+      return agentWorkspace.discovery.status === "ready"
+        && agentWorkspace.discovery.requestId === discovery.request.requestId
+        && agentWorkspace.discovery.connectionId === discovery.request.connectionId;
     } catch (error) {
       agentWorkspace = resolveAgentDiscoveryFailure(
         agentWorkspace,
@@ -1625,6 +1656,47 @@
         errorMessage(error),
       );
       status = agentWorkspace.discovery.message;
+      return false;
+    }
+  }
+
+  async function startCodexAppServer(sessionId: string) {
+    const session = agentWorkspace.sessionsById[sessionId];
+    if (!session) {
+      return false;
+    }
+
+    if (session.status === "starting" || session.status === "running") {
+      status = session.message;
+      return true;
+    }
+
+    agentWorkspace = beginAgentSessionStart(agentWorkspace, sessionId);
+    status = "Starting Codex app-server";
+
+    const outputChannel = new Channel<AgentOutput>((payload) => {
+      agentWorkspace = appendAgentSessionOutput(agentWorkspace, payload);
+    });
+
+    try {
+      const started = await startAgentSession(
+        session.connectionId,
+        session.cwd,
+        outputChannel,
+      );
+      agentWorkspace = resolveAgentSessionStarted(
+        agentWorkspace,
+        sessionId,
+        started.snapshot,
+      );
+      await drainCodexOutput(started.agentId);
+      status = started.snapshot.message;
+      return true;
+    } catch (error) {
+      const message = errorMessage(error);
+      agentWorkspace = resolveAgentSessionStartFailure(agentWorkspace, sessionId, message);
+      status = message;
+      return false;
     }
   }
 
@@ -1632,8 +1704,54 @@
     agentWorkspace = activateAgentWorkspaceSession(agentWorkspace, sessionId);
   }
 
-  function stopCodexSession(_sessionId: string) {
-    status = "Codex app-server is not running";
+  async function stopCodexSession(sessionId: string) {
+    const session = agentWorkspace.sessionsById[sessionId];
+    if (!session) {
+      return;
+    }
+
+    if (!session.backendAgentId) {
+      agentWorkspace = resolveAgentSessionStopped(agentWorkspace, sessionId, null);
+      status = "Codex app-server stopped";
+      return;
+    }
+
+    try {
+      const snapshot = await stopAgentSession(session.backendAgentId);
+      agentWorkspace = resolveAgentSessionStopped(agentWorkspace, sessionId, snapshot);
+      status = snapshot.message;
+    } catch (error) {
+      const message = errorMessage(error);
+      agentWorkspace = resolveAgentSessionStartFailure(agentWorkspace, sessionId, message);
+      status = message;
+    }
+  }
+
+  async function handleAgentExit(exit: AgentExit) {
+    const sessionId = agentWorkspaceSessionIdForBackend(agentWorkspace, exit.agentId);
+    if (!sessionId) {
+      return;
+    }
+
+    await drainCodexOutput(exit.agentId);
+    agentWorkspace = resolveAgentSessionExit(agentWorkspace, exit);
+    status = exit.message;
+  }
+
+  async function drainCodexOutput(agentId: string) {
+    const sessionId = agentWorkspaceSessionIdForBackend(agentWorkspace, agentId);
+    const afterSerial = sessionId
+      ? agentWorkspace.sessionsById[sessionId]?.lastOutputSerial ?? 0
+      : 0;
+
+    try {
+      const drain = await drainAgentOutput(agentId, afterSerial);
+      for (const output of drain.outputs) {
+        agentWorkspace = appendAgentSessionOutput(agentWorkspace, output);
+      }
+    } catch {
+      // Output recovery is best-effort; channel delivery is the main path.
+    }
   }
 
   function agentConnectionSnapshot() {

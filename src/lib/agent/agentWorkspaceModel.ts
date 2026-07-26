@@ -20,7 +20,38 @@ export type AgentDiscoveryStatus =
   | "unavailable"
   | "failed";
 
-export type AgentSessionStatus = "ready" | "running" | "stopped" | "failed";
+export type AgentSessionStatus = "ready" | "starting" | "running" | "stopped" | "failed";
+export type AgentOutputStream = "stdout" | "stderr";
+
+export type AgentBackendPhase = "starting" | "running" | "stopped" | "failed";
+
+export type AgentBackendSnapshot = {
+  agentId: string;
+  connectionId: string;
+  hostAlias: string;
+  cwd: string;
+  phase: AgentBackendPhase;
+  message: string;
+};
+
+export type AgentBackendOutput = {
+  agentId: string;
+  serial: number;
+  stream: AgentOutputStream;
+  data: string;
+};
+
+export type AgentBackendExit = {
+  agentId: string;
+  code: number | null;
+  message: string;
+};
+
+export type AgentTranscriptOutput = {
+  serial: number;
+  stream: AgentOutputStream;
+  data: string;
+};
 
 export type AgentDiscoveryState = {
   provider: AgentProvider;
@@ -39,12 +70,15 @@ export type AgentWorkspaceSession = {
   sessionId: string;
   ordinal: number;
   provider: AgentProvider;
+  backendAgentId: string;
   label: string;
   connectionId: string;
   hostAlias: string;
   cwd: string;
   status: AgentSessionStatus;
   message: string;
+  outputs: AgentTranscriptOutput[];
+  lastOutputSerial: number;
 };
 
 export type AgentWorkspaceState = {
@@ -67,6 +101,8 @@ export type AgentWorkspaceCreateResult = {
   state: AgentWorkspaceState;
   session: AgentWorkspaceSession;
 };
+
+const MAX_AGENT_TRANSCRIPT_OUTPUTS = 300;
 
 export function createAgentWorkspaceState(): AgentWorkspaceState {
   return {
@@ -146,12 +182,15 @@ export function createAgentWorkspaceSession(
     sessionId,
     ordinal,
     provider: "codex",
+    backendAgentId: "",
     label: `Codex ${ordinal}`,
     connectionId: connection.connectionId,
     hostAlias: connection.hostAlias,
     cwd: normalizeAgentCwd(cwd),
     status: "ready",
     message: "Ready",
+    outputs: [],
+    lastOutputSerial: 0,
   };
 
   return {
@@ -183,6 +222,117 @@ export function activateAgentWorkspaceSession(
     visible: true,
     activeSessionId: sessionId,
   };
+}
+
+export function beginAgentSessionStart(
+  state: AgentWorkspaceState,
+  sessionId: string,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    status: "starting",
+    message: "Starting Codex app-server",
+    outputs: [],
+    lastOutputSerial: 0,
+  }));
+}
+
+export function resolveAgentSessionStarted(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  snapshot: AgentBackendSnapshot,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    backendAgentId: snapshot.agentId,
+    connectionId: snapshot.connectionId,
+    hostAlias: snapshot.hostAlias,
+    cwd: snapshot.cwd,
+    status: agentStatusFromBackendPhase(snapshot.phase),
+    message: snapshot.message,
+  }));
+}
+
+export function resolveAgentSessionStartFailure(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  message: string,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    backendAgentId: "",
+    status: "failed",
+    message,
+  }));
+}
+
+export function resolveAgentSessionStopped(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  snapshot: AgentBackendSnapshot | null,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    backendAgentId: snapshot?.agentId ?? session.backendAgentId,
+    status: snapshot ? agentStatusFromBackendPhase(snapshot.phase) : "stopped",
+    message: snapshot?.message ?? "Stopped",
+  }));
+}
+
+export function appendAgentSessionOutput(
+  state: AgentWorkspaceState,
+  output: AgentBackendOutput,
+): AgentWorkspaceState {
+  const sessionId = agentWorkspaceSessionIdForBackend(state, output.agentId);
+  if (!sessionId) {
+    return state;
+  }
+
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    outputs: trimAgentOutputs([
+      ...session.outputs,
+      {
+        serial: output.serial,
+        stream: output.stream,
+        data: output.data,
+      },
+    ]),
+    lastOutputSerial: Math.max(session.lastOutputSerial, output.serial),
+  }));
+}
+
+export function resolveAgentSessionExit(
+  state: AgentWorkspaceState,
+  exit: AgentBackendExit,
+): AgentWorkspaceState {
+  const sessionId = agentWorkspaceSessionIdForBackend(state, exit.agentId);
+  if (!sessionId) {
+    return state;
+  }
+
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    status: session.status === "stopped"
+      ? session.status
+      : exit.code === 0 || exit.code === null ? "stopped" : "failed",
+    message: session.status === "stopped" ? session.message : exit.message,
+  }));
+}
+
+export function agentWorkspaceSessionIdForBackend(
+  state: AgentWorkspaceState,
+  backendAgentId: string,
+): string {
+  if (!backendAgentId) {
+    return "";
+  }
+
+  return (
+    agentWorkspaceSessions(state).find(
+      (session) => session.backendAgentId === backendAgentId,
+    )?.sessionId ?? ""
+  );
 }
 
 export function beginAgentDiscovery(
@@ -294,6 +444,46 @@ function isCurrentAgentDiscoveryRequest(
     state.discovery.requestId === request.requestId
     && state.discovery.connectionId === request.connectionId
   );
+}
+
+function updateAgentWorkspaceSession(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  updater: (session: AgentWorkspaceSession) => AgentWorkspaceSession,
+): AgentWorkspaceState {
+  const session = state.sessionsById[sessionId];
+  if (!session) {
+    return state;
+  }
+
+  return {
+    ...state,
+    sessionsById: {
+      ...state.sessionsById,
+      [sessionId]: updater(session),
+    },
+  };
+}
+
+function trimAgentOutputs(outputs: AgentTranscriptOutput[]): AgentTranscriptOutput[] {
+  if (outputs.length <= MAX_AGENT_TRANSCRIPT_OUTPUTS) {
+    return outputs;
+  }
+
+  return outputs.slice(outputs.length - MAX_AGENT_TRANSCRIPT_OUTPUTS);
+}
+
+function agentStatusFromBackendPhase(phase: AgentBackendPhase): AgentSessionStatus {
+  switch (phase) {
+    case "starting":
+      return "starting";
+    case "running":
+      return "running";
+    case "stopped":
+      return "stopped";
+    case "failed":
+      return "failed";
+  }
 }
 
 function codexDetectionMessage(detection: AgentCodexDetection): string {

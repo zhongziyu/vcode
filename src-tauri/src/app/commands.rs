@@ -2,6 +2,8 @@ use serde::Serialize;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 
 use crate::agent::discovery::RemoteCodexDetection;
+use crate::agent::process::AgentProcess;
+use crate::agent::types::{AgentOutput, AgentOutputDrain, AgentSnapshot, AgentStarted};
 use crate::app::errors::CommandError;
 use crate::app::state::AppState;
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
@@ -166,6 +168,74 @@ pub async fn detect_remote_codex(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
 
     Ok(crate::agent::discovery::detect_remote_codex(host_alias).await)
+}
+
+#[tauri::command]
+pub async fn start_agent_session(
+    connection_id: String,
+    cwd: String,
+    output_channel: Channel<AgentOutput>,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<AgentStarted, CommandError> {
+    let host_alias = state
+        .connection_host_alias(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let agent_id = uuid::Uuid::new_v4().to_string();
+
+    state
+        .create_agent(
+            agent_id.clone(),
+            connection_id,
+            host_alias.clone(),
+            cwd.clone(),
+        )
+        .await;
+    let process = match AgentProcess::spawn_remote_codex(
+        agent_id.clone(),
+        host_alias,
+        cwd,
+        app,
+        output_channel,
+    ) {
+        Ok(process) => process,
+        Err(message) => {
+            state.fail_agent(&agent_id, message.clone()).await;
+            return Err(CommandError::RemoteFs { message });
+        }
+    };
+
+    let snapshot = state
+        .attach_agent_process(&agent_id, process)
+        .await
+        .ok_or_else(|| missing_agent(agent_id.clone()))?;
+
+    Ok(AgentStarted { agent_id, snapshot })
+}
+
+#[tauri::command]
+pub async fn drain_agent_output(
+    agent_id: String,
+    after_serial: u64,
+    state: State<'_, AppState>,
+) -> Result<AgentOutputDrain, CommandError> {
+    state
+        .agent_output_after(&agent_id, after_serial)
+        .await
+        .ok_or_else(|| missing_agent(agent_id))
+}
+
+#[tauri::command]
+pub async fn stop_agent_session(
+    agent_id: String,
+    state: State<'_, AppState>,
+) -> Result<AgentSnapshot, CommandError> {
+    state
+        .stop_agent(&agent_id)
+        .await
+        .ok_or_else(|| missing_agent(agent_id))?
+        .map_err(|message| CommandError::RemoteFs { message })
 }
 
 #[derive(Debug, Serialize)]
@@ -622,6 +692,12 @@ fn missing_delete_task(task_id: String) -> CommandError {
 fn missing_terminal(terminal_id: String) -> CommandError {
     CommandError::RemoteFs {
         message: format!("No terminal for id: {terminal_id}"),
+    }
+}
+
+fn missing_agent(agent_id: String) -> CommandError {
+    CommandError::RemoteFs {
+        message: format!("No Codex agent for id: {agent_id}"),
     }
 }
 

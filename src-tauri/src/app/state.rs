@@ -4,6 +4,9 @@ use openssh_sftp_client::Sftp;
 use tauri::async_runtime::JoinHandle;
 use tokio::sync::RwLock;
 
+use crate::agent::manager::AgentState;
+use crate::agent::process::AgentProcess;
+use crate::agent::types::{AgentOutput, AgentOutputDrain, AgentOutputStream, AgentSnapshot};
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
 use crate::terminal::manager::TerminalState;
 use crate::terminal::process::{TerminalProcess, TerminalWriter};
@@ -15,6 +18,7 @@ pub struct AppState {
     pub connect_attempts: RwLock<HashMap<String, ConnectAttemptState>>,
     pub delete_tasks: RwLock<HashMap<String, DeleteTaskState>>,
     pub terminals: RwLock<HashMap<String, TerminalState>>,
+    pub agents: RwLock<HashMap<String, AgentState>>,
 }
 
 #[allow(dead_code)]
@@ -72,6 +76,7 @@ impl AppState {
     pub async fn remove_connection(&self, id: &str) -> bool {
         self.cancel_delete_tasks_for_connection(id).await;
         self.stop_terminals_for_connection(id).await;
+        self.stop_agents_for_connection(id).await;
         self.connections.write().await.remove(id).is_some()
     }
 
@@ -308,6 +313,89 @@ impl AppState {
             .map(|terminal| terminal.is_active())
     }
 
+    pub async fn create_agent(
+        &self,
+        id: String,
+        connection_id: String,
+        host_alias: String,
+        cwd: String,
+    ) -> AgentSnapshot {
+        let agent = AgentState::new_starting(id.clone(), connection_id, host_alias, cwd);
+        let snapshot = agent.snapshot();
+        self.agents.write().await.insert(id, agent);
+        snapshot
+    }
+
+    #[allow(dead_code)]
+    pub async fn agent_snapshot(&self, id: &str) -> Option<AgentSnapshot> {
+        self.agents
+            .read()
+            .await
+            .get(id)
+            .map(|agent| agent.snapshot())
+    }
+
+    pub async fn attach_agent_process(
+        &self,
+        id: &str,
+        process: AgentProcess,
+    ) -> Option<AgentSnapshot> {
+        let mut agents = self.agents.write().await;
+        let agent = agents.get_mut(id)?;
+        agent.attach_process(process);
+        Some(agent.snapshot())
+    }
+
+    pub async fn append_agent_output(
+        &self,
+        id: &str,
+        stream: AgentOutputStream,
+        data: String,
+    ) -> Option<AgentOutput> {
+        let mut agents = self.agents.write().await;
+        agents
+            .get_mut(id)
+            .map(|agent| agent.append_output(stream, data))
+    }
+
+    pub async fn agent_output_after(
+        &self,
+        id: &str,
+        after_serial: u64,
+    ) -> Option<AgentOutputDrain> {
+        self.agents
+            .read()
+            .await
+            .get(id)
+            .map(|agent| agent.output_after(after_serial))
+    }
+
+    pub async fn stop_agent(&self, id: &str) -> Option<Result<AgentSnapshot, String>> {
+        let mut agents = self.agents.write().await;
+        let mut agent = agents.remove(id)?;
+        if agent.is_active() {
+            if let Err(error) = agent.stop("Stopped".to_string()) {
+                return Some(Err(error));
+            }
+        }
+
+        Some(Ok(agent.snapshot()))
+    }
+
+    pub async fn finish_agent(&self, id: &str, message: String) -> Option<AgentSnapshot> {
+        let mut agents = self.agents.write().await;
+        let agent = agents.get_mut(id)?;
+        agent.finish(message);
+        Some(agent.snapshot())
+    }
+
+    pub async fn fail_agent(&self, id: &str, message: String) -> Option<AgentSnapshot> {
+        let mut agents = self.agents.write().await;
+        let agent = agents.get_mut(id)?;
+        agent.fail(message);
+        Some(agent.snapshot())
+    }
+
     async fn cancel_delete_tasks_for_connection(&self, connection_id: &str) {
         let mut tasks = self.delete_tasks.write().await;
 
@@ -332,10 +420,16 @@ impl AppState {
         let mut terminals = self.terminals.write().await;
         terminals.retain(|_, terminal| terminal.connection_id != connection_id);
     }
+
+    async fn stop_agents_for_connection(&self, connection_id: &str) {
+        let mut agents = self.agents.write().await;
+        agents.retain(|_, agent| agent.connection_id != connection_id);
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::agent::types::{AgentOutputStream, AgentPhase};
     use crate::remote_fs::delete_task::{
         DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot,
     };
@@ -594,5 +688,67 @@ mod tests {
 
         assert!(state.terminal_snapshot("term-1").await.is_none());
         assert!(state.terminal_snapshot("term-2").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn stores_agent_sessions_and_buffers_output() {
+        let state = AppState::default();
+        let snapshot = state
+            .create_agent(
+                "agent-1".to_string(),
+                "connection-1".to_string(),
+                "dev".to_string(),
+                "/work".to_string(),
+            )
+            .await;
+
+        assert_eq!(snapshot.agent_id, "agent-1");
+        assert_eq!(snapshot.connection_id, "connection-1");
+        assert_eq!(snapshot.host_alias, "dev");
+        assert_eq!(snapshot.cwd, "/work");
+        assert_eq!(snapshot.phase, AgentPhase::Starting);
+
+        let first = state
+            .append_agent_output("agent-1", AgentOutputStream::Stdout, "{}\n".to_string())
+            .await
+            .unwrap();
+        let second = state
+            .append_agent_output("agent-1", AgentOutputStream::Stderr, "warn\n".to_string())
+            .await
+            .unwrap();
+        let drain = state
+            .agent_output_after("agent-1", first.serial)
+            .await
+            .unwrap();
+
+        assert_eq!(first.serial, 1);
+        assert_eq!(second.serial, 2);
+        assert_eq!(drain.outputs, vec![second]);
+    }
+
+    #[tokio::test]
+    async fn removes_agents_for_disconnected_connections() {
+        let state = AppState::default();
+        state
+            .create_agent(
+                "agent-1".to_string(),
+                "connection-1".to_string(),
+                "dev".to_string(),
+                "/work".to_string(),
+            )
+            .await;
+        state
+            .create_agent(
+                "agent-2".to_string(),
+                "connection-2".to_string(),
+                "prod".to_string(),
+                "/srv".to_string(),
+            )
+            .await;
+
+        state.stop_agents_for_connection("connection-1").await;
+
+        assert!(state.agent_snapshot("agent-1").await.is_none());
+        assert!(state.agent_snapshot("agent-2").await.is_some());
     }
 }

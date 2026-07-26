@@ -46,6 +46,43 @@ export type RemoteCodexDetection = {
   error: string | null;
 };
 
+export type AgentPhase = "starting" | "running" | "stopped" | "failed";
+
+export type AgentOutputStream = "stdout" | "stderr";
+
+export type AgentSnapshot = {
+  agentId: string;
+  connectionId: string;
+  hostAlias: string;
+  cwd: string;
+  phase: AgentPhase;
+  message: string;
+};
+
+export type AgentStarted = {
+  agentId: string;
+  snapshot: AgentSnapshot;
+};
+
+export type AgentOutput = {
+  agentId: string;
+  serial: number;
+  stream: AgentOutputStream;
+  data: string;
+};
+
+export type AgentOutputDrain = {
+  agentId: string;
+  outputs: AgentOutput[];
+  snapshot: AgentSnapshot;
+};
+
+export type AgentExit = {
+  agentId: string;
+  code: number | null;
+  message: string;
+};
+
 export type RemoteFileKind = "file" | "directory" | "symlink" | "other";
 
 export type RemoteMetadata = {
@@ -227,6 +264,29 @@ export async function disconnectHost(connectionId: string): Promise<boolean> {
 
 export async function detectRemoteCodex(connectionId: string): Promise<RemoteCodexDetection> {
   return invoke<RemoteCodexDetection>("detect_remote_codex", { connectionId });
+}
+
+export async function startAgentSession(
+  connectionId: string,
+  cwd: string,
+  outputChannel: Channel<AgentOutput>,
+): Promise<AgentStarted> {
+  return invoke<AgentStarted>("start_agent_session", {
+    connectionId,
+    cwd,
+    outputChannel,
+  });
+}
+
+export async function drainAgentOutput(
+  agentId: string,
+  afterSerial: number,
+): Promise<AgentOutputDrain> {
+  return invoke<AgentOutputDrain>("drain_agent_output", { agentId, afterSerial });
+}
+
+export async function stopAgentSession(agentId: string): Promise<AgentSnapshot> {
+  return invoke<AgentSnapshot>("stop_agent_session", { agentId });
 }
 
 export async function listDir(connectionId: string, path: string): Promise<RemoteEntry[]> {
