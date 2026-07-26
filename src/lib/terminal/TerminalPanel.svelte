@@ -11,6 +11,10 @@
   } from "./terminalWorkspaceModel";
 
   export let workspace: TerminalWorkspaceState;
+  export let height = 220;
+  export let minHeight = 120;
+  export let maxHeight = 560;
+  export let resizing = false;
   export let onHide: () => void | Promise<void> = () => {};
   export let onNew: () => void | Promise<void> = () => {};
   export let onKill: (sessionId: string) => void | Promise<void> = () => {};
@@ -18,6 +22,8 @@
   export let onReady: (sessionId: string, cols: number, rows: number) => void | Promise<void> = () => {};
   export let onInput: (sessionId: string, data: string) => void | Promise<void> = () => {};
   export let onResize: (sessionId: string, cols: number, rows: number) => void | Promise<void> = () => {};
+  export let onResizeStart: (event: PointerEvent) => void = () => {};
+  export let onResizeKeydown: (event: KeyboardEvent) => void = () => {};
   export let onProcessTitle: (sessionId: string, title: string) => void | Promise<void> = () => {};
   export let onError: (sessionId: string, message: string) => void | Promise<void> = () => {};
 
@@ -36,8 +42,23 @@
   <section
     class="terminal-panel"
     class:terminal-panel-hidden={!workspace.visible}
+    class:terminal-panel-resizing={resizing}
+    style={`--terminal-panel-height: ${height}px;`}
     aria-label="Terminal"
   >
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <div
+      class="terminal-resizer"
+      role="separator"
+      aria-label="Resize terminal"
+      aria-orientation="horizontal"
+      aria-valuemin={minHeight}
+      aria-valuemax={maxHeight}
+      aria-valuenow={height}
+      tabindex="0"
+      onpointerdown={onResizeStart}
+      onkeydown={onResizeKeydown}
+    ></div>
     <header class="terminal-header">
       <div class="terminal-title" title={activeTitle}>
         <TerminalIcon size={15} />

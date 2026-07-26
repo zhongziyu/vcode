@@ -218,6 +218,15 @@
     sidebarWidthFromClientX as sidebarWidthFromClientPoint,
   } from "./lib/layout/sidebarResizeModel";
   import {
+    DEFAULT_TERMINAL_HEIGHT,
+    TERMINAL_HEIGHT_STORAGE_KEY,
+    clampTerminalHeight as clampTerminalHeightValue,
+    parseStoredTerminalHeight,
+    terminalHeightBounds as createTerminalHeightBounds,
+    terminalHeightForKey,
+    terminalHeightFromClientY as terminalHeightFromClientPoint,
+  } from "./lib/layout/terminalResizeModel";
+  import {
     clearEditorLiveText,
     createEditorLiveTextState,
     getEditorLiveText,
@@ -474,8 +483,11 @@
   let activeEditorText = "";
   let activeEditorDocumentVersion = 0;
   let workspaceElement: HTMLElement | null = null;
+  let editorPaneElement: HTMLElement | null = null;
   let sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
   let resizingSidebar = false;
+  let terminalHeight = DEFAULT_TERMINAL_HEIGHT;
+  let resizingTerminal = false;
   let deleteTaskProgressText = "";
   let deleteTaskCanConfirm = false;
   let deleteTaskCanStop = false;
@@ -553,6 +565,7 @@
 
   onMount(() => {
     restoreSidebarWidth();
+    restoreTerminalHeight();
 
     const handleKeydown = (event: KeyboardEvent) => {
       if (isTerminalToggleShortcut(event)) {
@@ -722,6 +735,87 @@
 
   function workspaceWidth() {
     return workspaceElement?.getBoundingClientRect().width ?? window.innerWidth;
+  }
+
+  function restoreTerminalHeight() {
+    try {
+      terminalHeight = parseStoredTerminalHeight(
+        window.localStorage.getItem(TERMINAL_HEIGHT_STORAGE_KEY),
+        editorPaneHeight(),
+      );
+    } catch {
+      terminalHeight = DEFAULT_TERMINAL_HEIGHT;
+    }
+  }
+
+  function persistTerminalHeight() {
+    try {
+      window.localStorage.setItem(TERMINAL_HEIGHT_STORAGE_KEY, String(terminalHeight));
+    } catch {
+      // Keeping the resized height for the current session is still useful.
+    }
+  }
+
+  function startTerminalResize(event: PointerEvent) {
+    if (event.button !== 0) {
+      return;
+    }
+
+    event.preventDefault();
+    resizingTerminal = true;
+    terminalHeight = terminalHeightFromClientY(event.clientY);
+
+    const target = event.currentTarget as HTMLElement;
+    const pointerId = event.pointerId;
+    target.setPointerCapture(pointerId);
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      terminalHeight = terminalHeightFromClientY(moveEvent.clientY);
+    };
+    const stopResize = () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", stopResize);
+      window.removeEventListener("pointercancel", stopResize);
+      if (target.hasPointerCapture(pointerId)) {
+        target.releasePointerCapture(pointerId);
+      }
+      resizingTerminal = false;
+      persistTerminalHeight();
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", stopResize);
+    window.addEventListener("pointercancel", stopResize);
+  }
+
+  function handleTerminalResizeKeydown(event: KeyboardEvent) {
+    const nextHeight = terminalHeightForKey(event.key, terminalHeight, editorPaneHeight());
+
+    if (nextHeight === null) {
+      return;
+    }
+
+    event.preventDefault();
+    terminalHeight = clampTerminalHeight(nextHeight);
+    persistTerminalHeight();
+  }
+
+  function terminalHeightFromClientY(clientY: number) {
+    const rect = editorPaneElement?.getBoundingClientRect();
+    const bottom = rect?.bottom ?? window.innerHeight;
+    return terminalHeightFromClientPoint(clientY, bottom, editorPaneHeight());
+  }
+
+  function clampTerminalHeight(height: number) {
+    return clampTerminalHeightValue(height, editorPaneHeight());
+  }
+
+  function terminalHeightBounds() {
+    return createTerminalHeightBounds(editorPaneHeight());
+  }
+
+  function editorPaneHeight() {
+    return editorPaneElement?.getBoundingClientRect().height ?? window.innerHeight;
   }
 
   async function initialize() {
@@ -3654,7 +3748,11 @@
       onkeydown={handleSidebarResizeKeydown}
     ></div>
 
-    <section class="editor-pane">
+    <section
+      bind:this={editorPaneElement}
+      class="editor-pane"
+      class:resizing-terminal={resizingTerminal}
+    >
       <EditorToolbar
         state={editorToolbarState}
         onClose={closeFileTab}
@@ -3700,6 +3798,10 @@
       </div>
       <TerminalPanel
         workspace={terminalWorkspace}
+        height={terminalHeight}
+        resizing={resizingTerminal}
+        minHeight={terminalHeightBounds().min}
+        maxHeight={terminalHeightBounds().max}
         onHide={hideTerminalPanel}
         onNew={createNewTerminal}
         onKill={killTerminal}
@@ -3707,6 +3809,8 @@
         onReady={handleTerminalReady}
         onInput={writeTerminalData}
         onResize={resizeTerminalView}
+        onResizeStart={startTerminalResize}
+        onResizeKeydown={handleTerminalResizeKeydown}
         onProcessTitle={handleTerminalProcessTitle}
         onError={handleTerminalPanelError}
       />
