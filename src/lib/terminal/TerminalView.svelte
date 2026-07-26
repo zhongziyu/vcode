@@ -15,6 +15,7 @@
   export let onReady: (cols: number, rows: number) => void | Promise<void> = () => {};
   export let onInput: (data: string) => void | Promise<void> = () => {};
   export let onResize: (cols: number, rows: number) => void | Promise<void> = () => {};
+  export let onProcessTitle: (title: string) => void | Promise<void> = () => {};
   export let onError: (message: string) => void | Promise<void> = () => {};
 
   let terminalElement: HTMLDivElement | null = null;
@@ -169,6 +170,9 @@
         }),
         nextTerminal.onResize(({ cols, rows }) => {
           reportTerminalSize(cols, rows);
+        }),
+        nextTerminal.onTitleChange((title) => {
+          void onProcessTitle(title);
         }),
       ];
 

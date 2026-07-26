@@ -1,4 +1,7 @@
-import type { TerminalConnectionSnapshot } from "./terminalPanelModel";
+import {
+  updateTerminalPanelProcessTitle,
+  type TerminalConnectionSnapshot,
+} from "./terminalPanelModel";
 import { createTerminalInputQueue, type TerminalInputQueue } from "./terminalInputQueue";
 import {
   createTerminalSessionController,
@@ -70,6 +73,7 @@ export type TerminalWorkspaceController = {
   handleReady: (sessionId: string, cols: number, rows: number) => Promise<void>;
   writeData: (sessionId: string, data: string) => void;
   resizeView: (sessionId: string, cols: number, rows: number) => Promise<void>;
+  handleProcessTitle: (sessionId: string, rawTitle: string) => void;
   handleExit: (payload: TerminalSessionExit) => void;
   handlePanelError: (sessionId: string, message: string) => void;
   stopAllRecovery: () => void;
@@ -243,6 +247,18 @@ export function createTerminalWorkspaceController<TOutputChannel>(
     await ensureRuntime(sessionId).controller.resizeView(cols, rows);
   }
 
+  function handleProcessTitle(sessionId: string, rawTitle: string) {
+    const session = getWorkspace().sessionsById[sessionId];
+    if (!session) {
+      return;
+    }
+
+    setSessionState(sessionId, {
+      ...session.state,
+      panel: updateTerminalPanelProcessTitle(session.state.panel, rawTitle),
+    });
+  }
+
   function handleExit(payload: TerminalSessionExit) {
     const sessionId = terminalWorkspaceSessionIdForTerminal(
       getWorkspace(),
@@ -279,6 +295,7 @@ export function createTerminalWorkspaceController<TOutputChannel>(
     handleReady,
     writeData,
     resizeView,
+    handleProcessTitle,
     handleExit,
     handlePanelError,
     stopAllRecovery,

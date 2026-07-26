@@ -1462,6 +1462,10 @@
     await terminalController.resizeView(sessionId, cols, rows);
   }
 
+  function handleTerminalProcessTitle(sessionId: string, title: string) {
+    terminalController.handleProcessTitle(sessionId, title);
+  }
+
   function handleTerminalExit(payload: TerminalExit) {
     terminalController.handleExit(payload);
   }
@@ -3697,6 +3701,7 @@
         onReady={handleTerminalReady}
         onInput={writeTerminalData}
         onResize={resizeTerminalView}
+        onProcessTitle={handleTerminalProcessTitle}
         onError={handleTerminalPanelError}
       />
     </section>

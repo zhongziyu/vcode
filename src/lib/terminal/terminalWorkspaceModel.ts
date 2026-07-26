@@ -54,6 +54,12 @@ export function activeTerminalWorkspaceSession(
   return state.sessionsById[state.activeSessionId] ?? null;
 }
 
+export function terminalWorkspaceSessionDisplayName(
+  session: TerminalWorkspaceSession,
+): string {
+  return session.state.panel.processTitle || session.label;
+}
+
 export function hasTerminalWorkspaceSessions(state: TerminalWorkspaceState): boolean {
   return state.sessionOrder.length > 0;
 }

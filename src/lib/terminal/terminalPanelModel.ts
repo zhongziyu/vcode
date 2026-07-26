@@ -5,6 +5,7 @@ export type TerminalPanelState = {
   connectionId: string;
   hostAlias: string;
   terminalId: string;
+  processTitle: string;
   status: TerminalPanelStatus;
   message: string;
   focusRequest: number;
@@ -44,6 +45,7 @@ export function createTerminalPanelState(): TerminalPanelState {
     connectionId: "",
     hostAlias: "",
     terminalId: "",
+    processTitle: "",
     status: "notConnected",
     message: "Not connected",
     focusRequest: 0,
@@ -109,6 +111,7 @@ export function syncTerminalPanelConnection(
       connectionId: "",
       hostAlias: "",
       terminalId: "",
+      processTitle: "",
       status: "notConnected",
       message: "Not connected",
       generation: state.generation + 1,
@@ -120,6 +123,7 @@ export function syncTerminalPanelConnection(
     connectionId: connection.connectionId,
     hostAlias: connection.hostAlias,
     terminalId: "",
+    processTitle: "",
     status: "ready",
     message: `Ready: ${connection.hostAlias}`,
     generation: state.generation + 1,
@@ -168,6 +172,7 @@ export function markTerminalPanelStopped(
   return {
     ...state,
     terminalId: "",
+    processTitle: "",
     status: state.connectionId ? "stopped" : "notConnected",
     message: state.connectionId ? message : "Not connected",
     generation: state.generation + 1,
@@ -181,9 +186,25 @@ export function markTerminalPanelFailed(
   return {
     ...state,
     terminalId: "",
+    processTitle: "",
     status: "failed",
     message,
     generation: state.generation + 1,
+  };
+}
+
+export function updateTerminalPanelProcessTitle(
+  state: TerminalPanelState,
+  rawTitle: string,
+): TerminalPanelState {
+  const processTitle = terminalProcessTitle(rawTitle);
+  if (!processTitle || processTitle === state.processTitle) {
+    return state;
+  }
+
+  return {
+    ...state,
+    processTitle,
   };
 }
 
@@ -213,7 +234,8 @@ export function applyTerminalPanelSnapshot(
 }
 
 export function terminalPanelTitle(state: TerminalPanelState) {
-  return state.hostAlias ? `Terminal - ${state.hostAlias}` : "Terminal";
+  const label = state.processTitle || "Terminal";
+  return state.hostAlias ? `${label} - ${state.hostAlias}` : label;
 }
 
 export function terminalPanelBodyLine(state: TerminalPanelState) {
@@ -238,4 +260,33 @@ export function isTerminalToggleShortcut(event: TerminalShortcutEvent) {
   }
 
   return event.code === "Backquote" || event.key === "`";
+}
+
+const KNOWN_TERMINAL_PROCESS_TITLES = [
+  "tmux",
+  "zsh",
+  "bash",
+  "fish",
+  "pwsh",
+  "powershell",
+  "sh",
+] as const;
+
+function terminalProcessTitle(rawTitle: string) {
+  const normalizedTitle = rawTitle
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!normalizedTitle) {
+    return "";
+  }
+
+  const tokens = normalizedTitle.match(/[a-z0-9_.+-]+/g) ?? [];
+  for (const processTitle of KNOWN_TERMINAL_PROCESS_TITLES) {
+    if (tokens.includes(processTitle)) {
+      return processTitle;
+    }
+  }
+
+  return "";
 }

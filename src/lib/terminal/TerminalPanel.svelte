@@ -3,6 +3,7 @@
   import TerminalView from "./TerminalView.svelte";
   import {
     activeTerminalWorkspaceSession,
+    terminalWorkspaceSessionDisplayName,
     terminalWorkspaceSessions,
     type TerminalWorkspaceSession,
     type TerminalWorkspaceState,
@@ -16,6 +17,7 @@
   export let onReady: (sessionId: string, cols: number, rows: number) => void | Promise<void> = () => {};
   export let onInput: (sessionId: string, data: string) => void | Promise<void> = () => {};
   export let onResize: (sessionId: string, cols: number, rows: number) => void | Promise<void> = () => {};
+  export let onProcessTitle: (sessionId: string, title: string) => void | Promise<void> = () => {};
   export let onError: (sessionId: string, message: string) => void | Promise<void> = () => {};
 
   let sessions: TerminalWorkspaceSession[] = [];
@@ -26,7 +28,7 @@
   $: sessions = terminalWorkspaceSessions(workspace);
   $: activeSession = activeTerminalWorkspaceSession(workspace);
   $: activeTitle = activeSession
-    ? `${activeSession.label}${activeSession.state.panel.hostAlias ? ` - ${activeSession.state.panel.hostAlias}` : ""}`
+    ? `${terminalWorkspaceSessionDisplayName(activeSession)}${activeSession.state.panel.hostAlias ? ` - ${activeSession.state.panel.hostAlias}` : ""}`
     : "Terminal";
   $: activeMessage = activeSession?.state.panel.message ?? "";
 </script>
@@ -91,6 +93,7 @@
             onReady={(cols, rows) => onReady(session.sessionId, cols, rows)}
             onInput={(data) => onInput(session.sessionId, data)}
             onResize={(cols, rows) => onResize(session.sessionId, cols, rows)}
+            onProcessTitle={(title) => onProcessTitle(session.sessionId, title)}
             onError={(message) => onError(session.sessionId, message)}
           />
         {/each}
@@ -105,10 +108,10 @@
               <button
                 class="terminal-sidebar-select"
                 type="button"
-                title={`${session.label}: ${session.state.panel.message}`}
+                title={`${terminalWorkspaceSessionDisplayName(session)}: ${session.state.panel.message}`}
                 onclick={() => onActivate(session.sessionId)}
               >
-                <span class="terminal-sidebar-name">{session.label}</span>
+                <span class="terminal-sidebar-name">{terminalWorkspaceSessionDisplayName(session)}</span>
                 <span class="terminal-sidebar-status">{session.state.panel.status}</span>
               </button>
               <button

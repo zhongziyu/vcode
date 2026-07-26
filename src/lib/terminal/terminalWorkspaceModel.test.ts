@@ -6,6 +6,7 @@ import {
   createTerminalWorkspaceState,
   hideTerminalWorkspace,
   removeTerminalWorkspaceSession,
+  terminalWorkspaceSessionDisplayName,
   terminalWorkspaceSessionIdForTerminal,
   terminalWorkspaceSessions,
   toggleTerminalWorkspaceVisibility,
@@ -110,6 +111,21 @@ describe("terminalWorkspaceModel", () => {
     expect(updated.sessionOrder).toEqual(["terminal-1", "terminal-2"]);
     expect(updated.sessionsById["terminal-1"].label).toBe("Renamed");
     expect(updated.sessionsById["terminal-2"].label).toBe("Terminal 2");
+  });
+
+  it("uses process titles as terminal display names when available", () => {
+    const state = updateTerminalWorkspaceSession(withSessions(1), "terminal-1", (session) => ({
+      ...session,
+      state: {
+        ...session.state,
+        panel: {
+          ...session.state.panel,
+          processTitle: "zsh",
+        },
+      },
+    }));
+
+    expect(terminalWorkspaceSessionDisplayName(state.sessionsById["terminal-1"])).toBe("zsh");
   });
 
   it("removes inactive sessions without changing active session", () => {

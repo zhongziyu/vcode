@@ -227,6 +227,20 @@ describe("terminalWorkspaceController", () => {
     expect(harness.writeTerminal).toHaveBeenCalledWith("backend-1", "pwd\r");
   });
 
+  it("updates process titles for the matching workspace session", async () => {
+    const harness = createHarness();
+    const firstSessionId = harness.controller.createTerminal();
+    const secondSessionId = harness.controller.createTerminal();
+    await harness.controller.handleReady(firstSessionId, 80, 24);
+    await harness.controller.handleReady(secondSessionId, 80, 24);
+
+    harness.controller.handleProcessTitle(secondSessionId, "zsh");
+    harness.controller.handleProcessTitle(firstSessionId, "zzy@dev: ~/project");
+
+    expect(harness.workspace.sessionsById[firstSessionId].state.panel.processTitle).toBe("");
+    expect(harness.workspace.sessionsById[secondSessionId].state.panel.processTitle).toBe("zsh");
+  });
+
   it("kills only the requested terminal and keeps remaining sessions available", async () => {
     const harness = createHarness();
     const firstSessionId = harness.controller.createTerminal();

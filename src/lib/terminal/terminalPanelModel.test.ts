@@ -13,6 +13,7 @@ import {
   terminalPanelBodyLine,
   terminalPanelTitle,
   toggleTerminalPanel,
+  updateTerminalPanelProcessTitle,
 } from "./terminalPanelModel";
 
 const connected = {
@@ -29,6 +30,7 @@ describe("terminalPanelModel", () => {
       connectionId: "",
       hostAlias: "",
       terminalId: "",
+      processTitle: "",
       status: "notConnected",
       message: "Not connected",
       focusRequest: 0,
@@ -65,9 +67,12 @@ describe("terminalPanelModel", () => {
   });
 
   it("resets terminal identity when the connection changes or disconnects", () => {
-    const running = markTerminalPanelRunning(
-      openTerminalPanel(createTerminalPanelState(), connected),
-      "term-1",
+    const running = updateTerminalPanelProcessTitle(
+      markTerminalPanelRunning(
+        openTerminalPanel(createTerminalPanelState(), connected),
+        "term-1",
+      ),
+      "zsh",
     );
     const changed = syncTerminalPanelConnection(running, {
       connectionId: "conn-2",
@@ -82,6 +87,7 @@ describe("terminalPanelModel", () => {
       connectionId: "conn-2",
       hostAlias: "prod",
       terminalId: "",
+      processTitle: "",
       status: "ready",
       message: "Ready: prod",
       generation: 2,
@@ -90,6 +96,7 @@ describe("terminalPanelModel", () => {
       connectionId: "",
       hostAlias: "",
       terminalId: "",
+      processTitle: "",
       status: "notConnected",
       message: "Not connected",
       generation: 3,
@@ -99,7 +106,10 @@ describe("terminalPanelModel", () => {
   it("tracks terminal lifecycle states", () => {
     const ready = openTerminalPanel(createTerminalPanelState(), connected);
     const starting = markTerminalPanelStarting(ready);
-    const running = markTerminalPanelRunning(starting, "term-1");
+    const running = updateTerminalPanelProcessTitle(
+      markTerminalPanelRunning(starting, "term-1"),
+      "zsh",
+    );
     const stopped = markTerminalPanelStopped(running, "Exited");
     const failed = markTerminalPanelFailed(ready, "Could not start terminal");
 
@@ -114,14 +124,32 @@ describe("terminalPanelModel", () => {
     });
     expect(stopped).toMatchObject({
       terminalId: "",
+      processTitle: "",
       status: "stopped",
       message: "Exited",
     });
     expect(failed).toMatchObject({
       terminalId: "",
+      processTitle: "",
       status: "failed",
       message: "Could not start terminal",
     });
+  });
+
+  it("extracts short process titles from terminal title changes", () => {
+    const running = markTerminalPanelRunning(
+      openTerminalPanel(createTerminalPanelState(), connected),
+      "term-1",
+    );
+    const zsh = updateTerminalPanelProcessTitle(running, "zsh");
+    const tmux = updateTerminalPanelProcessTitle(zsh, "tmux: zsh");
+    const ignored = updateTerminalPanelProcessTitle(tmux, "zzy@dev: ~/project");
+
+    expect(zsh.processTitle).toBe("zsh");
+    expect(terminalPanelTitle(zsh)).toBe("zsh - dev");
+    expect(tmux.processTitle).toBe("tmux");
+    expect(ignored.processTitle).toBe("tmux");
+    expect(terminalPanelTitle(ignored)).toBe("tmux - dev");
   });
 
   it("applies backend terminal snapshots", () => {
