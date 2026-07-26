@@ -18,7 +18,7 @@ describe("sidebarResizeModel", () => {
     });
     expect(sidebarWidthBounds(480)).toEqual({
       min: MIN_SIDEBAR_WIDTH,
-      max: MIN_SIDEBAR_WIDTH,
+      max: 240,
     });
     expect(clampSidebarWidth(80, 1400)).toBe(MIN_SIDEBAR_WIDTH);
     expect(clampSidebarWidth(900, 1400)).toBe(MAX_SIDEBAR_WIDTH);

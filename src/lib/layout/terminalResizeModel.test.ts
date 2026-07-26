@@ -18,9 +18,9 @@ describe("terminalResizeModel", () => {
     });
     expect(terminalHeightBounds(260)).toEqual({
       min: MIN_TERMINAL_HEIGHT,
-      max: MIN_TERMINAL_HEIGHT,
+      max: 140,
     });
-    expect(clampTerminalHeight(80, 1000)).toBe(MIN_TERMINAL_HEIGHT);
+    expect(clampTerminalHeight(20, 1000)).toBe(MIN_TERMINAL_HEIGHT);
     expect(clampTerminalHeight(900, 1000)).toBe(MAX_TERMINAL_HEIGHT);
     expect(clampTerminalHeight(333.6, 1000)).toBe(334);
   });

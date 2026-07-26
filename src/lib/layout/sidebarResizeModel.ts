@@ -1,8 +1,8 @@
 export const SIDEBAR_WIDTH_STORAGE_KEY = "vcode.sidebarWidth";
 export const DEFAULT_SIDEBAR_WIDTH = 280;
-export const MIN_SIDEBAR_WIDTH = 200;
-export const MAX_SIDEBAR_WIDTH = 640;
-export const MIN_EDITOR_WIDTH = 320;
+export const MIN_SIDEBAR_WIDTH = 140;
+export const MAX_SIDEBAR_WIDTH = 840;
+export const MIN_EDITOR_WIDTH = 240;
 export const SIDEBAR_RESIZE_STEP = 16;
 
 export type SidebarWidthBounds = {

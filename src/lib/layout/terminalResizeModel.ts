@@ -1,8 +1,8 @@
 export const TERMINAL_HEIGHT_STORAGE_KEY = "vcode.terminalHeight";
 export const DEFAULT_TERMINAL_HEIGHT = 220;
-export const MIN_TERMINAL_HEIGHT = 120;
-export const MAX_TERMINAL_HEIGHT = 560;
-export const MIN_EDITOR_CONTENT_HEIGHT = 180;
+export const MIN_TERMINAL_HEIGHT = 80;
+export const MAX_TERMINAL_HEIGHT = 720;
+export const MIN_EDITOR_CONTENT_HEIGHT = 120;
 export const TERMINAL_RESIZE_STEP = 16;
 
 export type TerminalHeightBounds = {
