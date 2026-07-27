@@ -61,7 +61,7 @@ export function createCodexThreadStartRequest(
   const params: Record<string, unknown> = {
     ephemeral: true,
     approvalPolicy: "never",
-    sandbox: "readOnly",
+    sandbox: "read-only",
     personality: "pragmatic",
     serviceName: "vcode",
   };

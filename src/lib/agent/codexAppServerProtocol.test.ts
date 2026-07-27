@@ -30,7 +30,7 @@ describe("codexAppServerProtocol", () => {
         cwd: "/work/project",
         ephemeral: true,
         approvalPolicy: "never",
-        sandbox: "readOnly",
+        sandbox: "read-only",
         personality: "pragmatic",
         serviceName: "vcode",
       },
@@ -44,7 +44,7 @@ describe("codexAppServerProtocol", () => {
       params: {
         ephemeral: true,
         approvalPolicy: "never",
-        sandbox: "readOnly",
+        sandbox: "read-only",
         personality: "pragmatic",
         serviceName: "vcode",
       },
