@@ -19,6 +19,10 @@
   export let onActivate: (sessionId: string) => void | Promise<void> = () => {};
   export let onSend: (sessionId: string, text: string) => void | Promise<void> = () => {};
   export let onRefreshHistory: (sessionId: string) => void | Promise<void> = () => {};
+  export let onReadHistoryThread: (
+    sessionId: string,
+    threadId: string,
+  ) => void | Promise<void> = () => {};
 
   let sessions: AgentWorkspaceSession[] = [];
   let activeSession: AgentWorkspaceSession | null = null;
@@ -122,7 +126,11 @@
 
   <div class="agent-body" class:agent-body-with-sidebar={sessions.length > 1}>
     <div class="agent-main">
-      <AgentTranscript discovery={workspace.discovery} session={activeSession} />
+      <AgentTranscript
+        discovery={workspace.discovery}
+        session={activeSession}
+        onReadHistoryThread={onReadHistoryThread}
+      />
       <AgentComposer
         value={composerText}
         disabled={!canSend}

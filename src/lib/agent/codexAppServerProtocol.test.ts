@@ -6,12 +6,16 @@ import {
   codexThreadActivityFromMessage,
   codexThreadIdFromMessage,
   codexThreadListFromMessage,
+  codexThreadReadFromMessage,
+  codexThreadTurnsListFromMessage,
   codexTokenUsageFromMessage,
   codexTurnIdFromMessage,
   createCodexInitializedNotification,
   createCodexInitializeRequest,
   createCodexThreadListRequest,
+  createCodexThreadReadRequest,
   createCodexThreadStartRequest,
+  createCodexThreadTurnsListRequest,
   createCodexTurnStartRequest,
   encodeCodexRpcMessage,
   isCodexTurnCompletedMessage,
@@ -22,7 +26,7 @@ import {
 describe("codexAppServerProtocol", () => {
   it("builds newline delimited initialize messages", () => {
     expect(encodeCodexRpcMessage(createCodexInitializeRequest(1, "0.1.0"))).toBe(
-      "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"vcode\",\"title\":\"vcode\",\"version\":\"0.1.0\"},\"capabilities\":{\"requestAttestation\":false}}}\n",
+      "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"vcode\",\"title\":\"vcode\",\"version\":\"0.1.0\"},\"capabilities\":{\"requestAttestation\":false,\"experimentalApi\":true}}}\n",
     );
     expect(encodeCodexRpcMessage(createCodexInitializedNotification())).toBe(
       "{\"method\":\"initialized\",\"params\":{}}\n",
@@ -70,6 +74,32 @@ describe("codexAppServerProtocol", () => {
         sortKey: "recency_at",
         sortDirection: "desc",
         archived: false,
+        modelProviders: [],
+      },
+    });
+  });
+
+  it("builds remote Codex thread read requests with turns", () => {
+    expect(createCodexThreadReadRequest(4, "thread-1")).toEqual({
+      id: 4,
+      method: "thread/read",
+      params: {
+        threadId: "thread-1",
+        includeTurns: true,
+      },
+    });
+  });
+
+  it("builds paginated remote Codex turn list requests", () => {
+    expect(createCodexThreadTurnsListRequest(5, "thread-1")).toEqual({
+      id: 5,
+      method: "thread/turns/list",
+      params: {
+        threadId: "thread-1",
+        cursor: null,
+        limit: 20,
+        sortDirection: "desc",
+        itemsView: "summary",
       },
     });
   });
@@ -196,6 +226,130 @@ describe("codexAppServerProtocol", () => {
         },
       ],
       nextCursor: "cursor-2",
+    });
+  });
+
+  it("extracts read-only remote Codex thread messages", () => {
+    const message = parseCodexRpcStream(
+      "",
+      JSON.stringify({
+        id: 5,
+        result: {
+          thread: {
+            id: "thread-1",
+            name: "Fix bug",
+            preview: "hello",
+            cwd: "/work",
+            modelProvider: "tabcode",
+            createdAt: 10,
+            updatedAt: 20,
+            recencyAt: 30,
+            ephemeral: false,
+            status: { type: "idle" },
+            turns: [
+              {
+                id: "turn-1",
+                items: [
+                  {
+                    id: "item-user",
+                    type: "userMessage",
+                    content: [{ type: "text", text: "hi" }],
+                  },
+                  {
+                    id: "item-agent",
+                    type: "agentMessage",
+                    text: "hello",
+                  },
+                  {
+                    id: "item-command",
+                    type: "commandExecution",
+                    text: "ignored",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      }) + "\n",
+    ).messages[0];
+
+    expect(codexThreadReadFromMessage(message)).toEqual({
+      thread: {
+        id: "thread-1",
+        name: "Fix bug",
+        preview: "hello",
+        cwd: "/work",
+        modelProvider: "tabcode",
+        createdAt: 10,
+        updatedAt: 20,
+        recencyAt: 30,
+        ephemeral: false,
+        statusType: "idle",
+      },
+      messages: [
+        {
+          messageId: "turn-1:item-user:user",
+          role: "user",
+          text: "hi",
+          turnId: "turn-1",
+          itemId: "item-user",
+        },
+        {
+          messageId: "turn-1:item-agent:assistant",
+          role: "assistant",
+          text: "hello",
+          turnId: "turn-1",
+          itemId: "item-agent",
+        },
+      ],
+    });
+  });
+
+  it("extracts paginated remote Codex thread turn messages chronologically", () => {
+    const message = parseCodexRpcStream(
+      "",
+      JSON.stringify({
+        id: 6,
+        result: {
+          data: [
+            {
+              id: "turn-new",
+              items: [
+                { id: "item-agent-new", type: "agentMessage", text: "new answer" },
+              ],
+            },
+            {
+              id: "turn-old",
+              items: [
+                { id: "item-user-old", type: "userMessage", content: ["old question"] },
+              ],
+            },
+          ],
+          nextCursor: "older",
+          backwardsCursor: "newer",
+        },
+      }) + "\n",
+    ).messages[0];
+
+    expect(codexThreadTurnsListFromMessage(message, { sortDirection: "desc" })).toEqual({
+      messages: [
+        {
+          messageId: "turn-old:item-user-old:user",
+          role: "user",
+          text: "old question",
+          turnId: "turn-old",
+          itemId: "item-user-old",
+        },
+        {
+          messageId: "turn-new:item-agent-new:assistant",
+          role: "assistant",
+          text: "new answer",
+          turnId: "turn-new",
+          itemId: "item-agent-new",
+        },
+      ],
+      nextCursor: "older",
+      backwardsCursor: "newer",
     });
   });
 

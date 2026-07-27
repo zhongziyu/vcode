@@ -8,6 +8,7 @@ import {
   beginAgentDiscovery,
   beginAgentProtocolBootstrap,
   beginAgentRemoteHistoryList,
+  beginAgentRemoteHistoryTurnsList,
   beginAgentSessionStart,
   beginAgentTurn,
   createAgentWorkspaceSession,
@@ -377,6 +378,133 @@ describe("agentWorkspaceModel", () => {
       preview: "old work",
       cwd: "/work",
       statusType: "idle",
+    });
+  });
+
+  it("reads paginated remote Codex history turns without resuming them", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-current\"}}}\n",
+    });
+    state = beginAgentRemoteHistoryList(state, "agent-1", 4);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: "{\"id\":4,\"result\":{\"data\":[{\"id\":\"thread-old\",\"preview\":\"old work\",\"cwd\":\"/work\",\"createdAt\":1,\"updatedAt\":2,\"recencyAt\":3,\"ephemeral\":false,\"status\":{\"type\":\"idle\"}}],\"nextCursor\":null}}\n",
+    });
+    state = beginAgentRemoteHistoryTurnsList(state, "agent-1", "thread-old", 5);
+
+    expect(state.sessionsById["agent-1"].protocol.remoteHistory.selected).toMatchObject({
+      status: "loading",
+      threadId: "thread-old",
+      readRequestId: 5,
+      readMode: "turns",
+      thread: {
+        id: "thread-old",
+        preview: "old work",
+      },
+    });
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 3,
+      stream: "stdout",
+      data: JSON.stringify({
+        id: 5,
+        result: {
+          data: [
+            {
+              id: "turn-new",
+              items: [
+                { id: "item-agent", type: "agentMessage", text: "hello" },
+              ],
+            },
+            {
+              id: "turn-old",
+              items: [
+                { id: "item-user", type: "userMessage", text: "hi" },
+              ],
+            },
+          ],
+          nextCursor: "older",
+          backwardsCursor: "newer",
+        },
+      }) + "\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "threadReady",
+      threadId: "thread-current",
+      remoteHistory: {
+        selected: {
+          status: "ready",
+          message: "2 recent messages",
+          threadId: "thread-old",
+          nextCursor: "older",
+          backwardsCursor: "newer",
+          messages: [
+            {
+              role: "user",
+              text: "hi",
+            },
+            {
+              role: "assistant",
+              text: "hello",
+            },
+          ],
+        },
+      },
+    });
+  });
+
+  it("keeps remote Codex history turn list errors local to history state", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-current\"}}}\n",
+    });
+    state = beginAgentRemoteHistoryTurnsList(state, "agent-1", "thread-old", 5);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: "{\"id\":5,\"error\":{\"code\":-32602,\"message\":\"bad history request\"}}\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "threadReady",
+      threadId: "thread-current",
+      remoteHistory: {
+        selected: {
+          status: "failed",
+          message: "bad history request",
+          threadId: "thread-old",
+        },
+      },
     });
   });
 

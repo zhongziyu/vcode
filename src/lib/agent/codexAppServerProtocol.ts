@@ -34,6 +34,18 @@ export type CodexThreadListRequestOptions = {
   sortDirection?: "asc" | "desc";
   archived?: boolean;
   searchTerm?: string;
+  modelProviders?: string[];
+};
+
+export type CodexThreadReadRequestOptions = {
+  includeTurns?: boolean;
+};
+
+export type CodexThreadTurnsListRequestOptions = {
+  cursor?: string | null;
+  limit?: number;
+  sortDirection?: "asc" | "desc";
+  itemsView?: "notLoaded" | "summary" | "full";
 };
 
 export type CodexThreadSummary = {
@@ -54,6 +66,25 @@ export type CodexThreadListResult = {
   nextCursor: string | null;
 };
 
+export type CodexThreadHistoryMessage = {
+  messageId: string;
+  role: "user" | "assistant";
+  text: string;
+  turnId: string;
+  itemId: string;
+};
+
+export type CodexThreadReadResult = {
+  thread: CodexThreadSummary;
+  messages: CodexThreadHistoryMessage[];
+};
+
+export type CodexThreadTurnsListResult = {
+  messages: CodexThreadHistoryMessage[];
+  nextCursor: string | null;
+  backwardsCursor: string | null;
+};
+
 export function createCodexInitializeRequest(
   id: CodexRpcId,
   version: string,
@@ -69,6 +100,7 @@ export function createCodexInitializeRequest(
       },
       capabilities: {
         requestAttestation: false,
+        experimentalApi: true,
       },
     },
   };
@@ -108,6 +140,8 @@ export function createCodexThreadListRequest(
   id: CodexRpcId,
   options: CodexThreadListRequestOptions = {},
 ): CodexRpcRequest {
+  const modelProviders = options.modelProviders ?? [];
+
   return {
     id,
     method: "thread/list",
@@ -117,7 +151,41 @@ export function createCodexThreadListRequest(
       sortKey: options.sortKey ?? "recency_at",
       sortDirection: options.sortDirection ?? "desc",
       archived: options.archived ?? false,
+      modelProviders,
       ...(options.searchTerm ? { searchTerm: options.searchTerm } : {}),
+    },
+  };
+}
+
+export function createCodexThreadReadRequest(
+  id: CodexRpcId,
+  threadId: string,
+  options: CodexThreadReadRequestOptions = {},
+): CodexRpcRequest {
+  return {
+    id,
+    method: "thread/read",
+    params: {
+      threadId,
+      includeTurns: options.includeTurns ?? true,
+    },
+  };
+}
+
+export function createCodexThreadTurnsListRequest(
+  id: CodexRpcId,
+  threadId: string,
+  options: CodexThreadTurnsListRequestOptions = {},
+): CodexRpcRequest {
+  return {
+    id,
+    method: "thread/turns/list",
+    params: {
+      threadId,
+      cursor: options.cursor ?? null,
+      limit: options.limit ?? 20,
+      sortDirection: options.sortDirection ?? "desc",
+      itemsView: options.itemsView ?? "summary",
     },
   };
 }
@@ -223,6 +291,53 @@ export function codexThreadListFromMessage(
       .map(threadSummaryFromValue)
       .filter((thread): thread is CodexThreadSummary => Boolean(thread)),
     nextCursor: typeof result.nextCursor === "string" ? result.nextCursor : null,
+  };
+}
+
+export function codexThreadReadFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexThreadReadResult | null {
+  if (message.kind !== "response" || !isRecord(message.value) || !isRecord(message.value.result)) {
+    return null;
+  }
+
+  const threadValue = message.value.result.thread;
+  if (!isRecord(threadValue)) {
+    return null;
+  }
+
+  const thread = threadSummaryFromValue(threadValue);
+  if (!thread) {
+    return null;
+  }
+
+  return {
+    thread,
+    messages: historyMessagesFromThread(threadValue),
+  };
+}
+
+export function codexThreadTurnsListFromMessage(
+  message: CodexRpcParsedMessage,
+  options: Pick<CodexThreadTurnsListRequestOptions, "sortDirection"> = {},
+): CodexThreadTurnsListResult | null {
+  if (message.kind !== "response" || !isRecord(message.value) || !isRecord(message.value.result)) {
+    return null;
+  }
+
+  const result = message.value.result;
+  if (!Array.isArray(result.data)) {
+    return null;
+  }
+
+  const turns = options.sortDirection === "desc"
+    ? [...result.data].reverse()
+    : result.data;
+
+  return {
+    messages: historyMessagesFromTurns(turns),
+    nextCursor: typeof result.nextCursor === "string" ? result.nextCursor : null,
+    backwardsCursor: typeof result.backwardsCursor === "string" ? result.backwardsCursor : null,
   };
 }
 
@@ -501,6 +616,88 @@ function threadSummaryFromValue(value: unknown): CodexThreadSummary | null {
   };
 }
 
+function historyMessagesFromThread(thread: Record<string, unknown>): CodexThreadHistoryMessage[] {
+  if (!Array.isArray(thread.turns)) {
+    return [];
+  }
+
+  return historyMessagesFromTurns(thread.turns);
+}
+
+function historyMessagesFromTurns(turns: unknown[]): CodexThreadHistoryMessage[] {
+  return turns.flatMap((turn, turnIndex) => historyMessagesFromTurn(turn, turnIndex));
+}
+
+function historyMessagesFromTurn(value: unknown, turnIndex: number): CodexThreadHistoryMessage[] {
+  if (!isRecord(value)) {
+    return [];
+  }
+
+  const turnId = typeof value.id === "string" ? value.id : "";
+  const items = Array.isArray(value.items) ? value.items : [];
+  return items
+    .map((item, itemIndex) => historyMessageFromItem(item, turnId, turnIndex, itemIndex))
+    .filter((message): message is CodexThreadHistoryMessage => Boolean(message));
+}
+
+function historyMessageFromItem(
+  value: unknown,
+  turnId: string,
+  turnIndex: number,
+  itemIndex: number,
+): CodexThreadHistoryMessage | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const type = typeof value.type === "string" ? value.type : "";
+  const role = historyRoleFromItem(value, type);
+  if (!role) {
+    return null;
+  }
+
+  const text = textFromMessageContainer(value);
+  if (!text) {
+    return null;
+  }
+
+  const itemId = typeof value.id === "string" ? value.id : "";
+  return {
+    messageId: [
+      turnId || `turn-${turnIndex + 1}`,
+      itemId || `item-${itemIndex + 1}`,
+      role,
+    ].join(":"),
+    role,
+    text,
+    turnId,
+    itemId,
+  };
+}
+
+function historyRoleFromItem(
+  value: Record<string, unknown>,
+  type: string,
+): CodexThreadHistoryMessage["role"] | "" {
+  if (type === "userMessage") {
+    return "user";
+  }
+
+  if (type === "agentMessage" || type === "assistantMessage") {
+    return "assistant";
+  }
+
+  if (value.role === "user") {
+    return "user";
+  }
+
+  if (value.role === "assistant") {
+    return "assistant";
+  }
+
+  return "";
+}
+
 function threadActivityFromThreadContainer(value: unknown): CodexThreadActivity | null {
   if (!isRecord(value)) {
     return null;
@@ -587,7 +784,13 @@ function textFromMessageContainer(value: Record<string, unknown>): string {
   }
 
   return content
-    .map((part) => isRecord(part) ? firstStringField(part, ["text", "content"]) : "")
+    .map((part) => {
+      if (typeof part === "string") {
+        return part;
+      }
+
+      return isRecord(part) ? firstStringField(part, ["text", "content"]) : "";
+    })
     .filter(Boolean)
     .join("");
 }

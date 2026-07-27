@@ -70,6 +70,31 @@ driving the terminal UI.
 7. Stop/Kill is always available.
 8. On turn completion, vcode checks changed files and offers review actions.
 
+## Remote History
+
+Remote Codex history should be reused through the app-server protocol instead
+of by reading remote storage files directly.
+
+Implemented path:
+
+- `thread/list`: fetches recent remote Codex threads from the SSH user's Codex
+  installation and shows them in the Codex panel.
+- `thread/turns/list`: opens one historical thread in a read-only detail view by
+  fetching one recent page of turn summaries.
+- `thread/read`: protocol parsing is kept available for a later fallback path,
+  but full `includeTurns` reads are not the default because large histories can
+  be expensive.
+
+Current boundary:
+
+- History viewing does not replace or resume the active live thread.
+- A history list/read failure is contained inside the history UI state and does
+  not mark the active chat as failed.
+- `thread/resume` is intentionally deferred until the read-only history schema
+  is verified on real remote data.
+- Pagination UI is intentionally minimal: the current implementation fetches
+  the latest page first and stores cursors for the next slice.
+
 ## Security Boundaries
 
 - Always show host and cwd in the agent panel.
@@ -184,6 +209,15 @@ Discovery must not start a persistent process.
 - After completion, run `git status --short` and `git diff --stat`.
 - Let users open changed files or diffs.
 - Do not auto-commit.
+
+### Slice 6: Remote History
+
+- List remote Codex history with `thread/list`.
+- Read selected historical threads with paginated `thread/turns/list`.
+- Keep historical turns read-only until resume semantics and permissions are
+  explicit.
+- Add pagination once the first page is validated against real app-server
+  output.
 
 ## Future Claude Path
 

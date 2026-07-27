@@ -5,6 +5,8 @@ import {
   codexThreadActivityFromMessage,
   codexThreadIdFromMessage,
   codexThreadListFromMessage,
+  codexThreadReadFromMessage,
+  codexThreadTurnsListFromMessage,
   codexTokenUsageFromMessage,
   codexTurnIdFromMessage,
   isCodexTurnCompletedMessage,
@@ -13,6 +15,7 @@ import {
   summarizeCodexOutboundMessage,
   type CodexRpcOutboundMessage,
   type CodexRpcParsedMessage,
+  type CodexThreadHistoryMessage,
   type CodexThreadSummary,
   type CodexTokenUsage,
 } from "./codexAppServerProtocol";
@@ -108,6 +111,21 @@ export type AgentThreadActivity = {
 };
 
 export type AgentRemoteHistoryStatus = "idle" | "loading" | "ready" | "failed";
+export type AgentRemoteHistoryReadMode = "none" | "thread" | "turns";
+export type AgentRemoteHistoryTurnSortDirection = "asc" | "desc";
+
+export type AgentRemoteHistorySelectionState = {
+  status: AgentRemoteHistoryStatus;
+  message: string;
+  threadId: string;
+  readRequestId: number;
+  readMode: AgentRemoteHistoryReadMode;
+  turnsSortDirection: AgentRemoteHistoryTurnSortDirection;
+  nextCursor: string | null;
+  backwardsCursor: string | null;
+  thread: CodexThreadSummary | null;
+  messages: CodexThreadHistoryMessage[];
+};
 
 export type AgentRemoteHistoryState = {
   status: AgentRemoteHistoryStatus;
@@ -115,6 +133,7 @@ export type AgentRemoteHistoryState = {
   listRequestId: number;
   threads: CodexThreadSummary[];
   nextCursor: string | null;
+  selected: AgentRemoteHistorySelectionState;
 };
 
 export type AgentProtocolState = {
@@ -249,6 +268,22 @@ export function createAgentRemoteHistoryState(): AgentRemoteHistoryState {
     listRequestId: 0,
     threads: [],
     nextCursor: null,
+    selected: createAgentRemoteHistorySelectionState(),
+  };
+}
+
+export function createAgentRemoteHistorySelectionState(): AgentRemoteHistorySelectionState {
+  return {
+    status: "idle",
+    message: "No remote thread selected",
+    threadId: "",
+    readRequestId: 0,
+    readMode: "none",
+    turnsSortDirection: "desc",
+    nextCursor: null,
+    backwardsCursor: null,
+    thread: null,
+    messages: [],
   };
 }
 
@@ -548,6 +583,75 @@ export function beginAgentRemoteHistoryList(
   }));
 }
 
+export function beginAgentRemoteHistoryRead(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  threadId: string,
+  readRequestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => {
+    const thread = session.protocol.remoteHistory.threads.find((thread) => thread.id === threadId)
+      ?? null;
+
+    return {
+      ...session,
+      protocol: {
+        ...session.protocol,
+        remoteHistory: {
+          ...session.protocol.remoteHistory,
+          selected: {
+            status: "loading",
+            message: "Loading remote thread",
+            threadId,
+            readRequestId,
+            readMode: "thread",
+            turnsSortDirection: "desc",
+            nextCursor: null,
+            backwardsCursor: null,
+            thread,
+            messages: [],
+          },
+        },
+      },
+    };
+  });
+}
+
+export function beginAgentRemoteHistoryTurnsList(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  threadId: string,
+  readRequestId: number,
+  turnsSortDirection: AgentRemoteHistoryTurnSortDirection = "desc",
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => {
+    const thread = session.protocol.remoteHistory.threads.find((thread) => thread.id === threadId)
+      ?? null;
+
+    return {
+      ...session,
+      protocol: {
+        ...session.protocol,
+        remoteHistory: {
+          ...session.protocol.remoteHistory,
+          selected: {
+            status: "loading",
+            message: "Loading remote thread",
+            threadId,
+            readRequestId,
+            readMode: "turns",
+            turnsSortDirection,
+            nextCursor: null,
+            backwardsCursor: null,
+            thread,
+            messages: [],
+          },
+        },
+      },
+    };
+  });
+}
+
 export function appendAgentSessionOutput(
   state: AgentWorkspaceState,
   output: AgentBackendOutput,
@@ -818,10 +922,106 @@ function applyParsedProtocolMessage(
       };
     }
 
+    if (isRemoteHistoryReadResponse(protocol, message)) {
+      return {
+        ...protocol,
+        remoteHistory: {
+          ...protocol.remoteHistory,
+          selected: {
+            ...protocol.remoteHistory.selected,
+            status: "failed",
+            message: errorMessage,
+          },
+        },
+      };
+    }
+
+    if (isRemoteHistoryTurnsListResponse(protocol, message)) {
+      return {
+        ...protocol,
+        remoteHistory: {
+          ...protocol.remoteHistory,
+          selected: {
+            ...protocol.remoteHistory.selected,
+            status: "failed",
+            message: errorMessage,
+          },
+        },
+      };
+    }
+
     return {
       ...protocol,
       status: "failed",
       message: errorMessage,
+    };
+  }
+
+  if (isRemoteHistoryTurnsListResponse(protocol, message)) {
+    const turns = codexThreadTurnsListFromMessage(message, {
+      sortDirection: protocol.remoteHistory.selected.turnsSortDirection,
+    });
+    if (!turns) {
+      return {
+        ...protocol,
+        remoteHistory: {
+          ...protocol.remoteHistory,
+          selected: {
+            ...protocol.remoteHistory.selected,
+            status: "failed",
+            message: "Remote thread turns response was not recognized",
+          },
+        },
+      };
+    }
+
+    return {
+      ...protocol,
+      remoteHistory: {
+        ...protocol.remoteHistory,
+        selected: {
+          ...protocol.remoteHistory.selected,
+          status: "ready",
+          message: `${turns.messages.length} recent message${turns.messages.length === 1 ? "" : "s"}`,
+          messages: turns.messages,
+          nextCursor: turns.nextCursor,
+          backwardsCursor: turns.backwardsCursor,
+        },
+      },
+    };
+  }
+
+  if (isRemoteHistoryReadResponse(protocol, message)) {
+    const read = codexThreadReadFromMessage(message);
+    if (!read) {
+      return {
+        ...protocol,
+        remoteHistory: {
+          ...protocol.remoteHistory,
+          selected: {
+            ...protocol.remoteHistory.selected,
+            status: "failed",
+            message: "Remote thread response was not recognized",
+          },
+        },
+      };
+    }
+
+    return {
+      ...protocol,
+      remoteHistory: {
+        ...protocol.remoteHistory,
+        selected: {
+          ...protocol.remoteHistory.selected,
+          status: "ready",
+          message: `${read.messages.length} message${read.messages.length === 1 ? "" : "s"}`,
+          threadId: read.thread.id,
+          thread: read.thread,
+          messages: read.messages,
+          nextCursor: null,
+          backwardsCursor: null,
+        },
+      },
     };
   }
 
@@ -1107,6 +1307,30 @@ function isRemoteHistoryListResponse(
     message.kind === "response"
     && protocol.remoteHistory.listRequestId > 0
     && String(message.id) === String(protocol.remoteHistory.listRequestId)
+  );
+}
+
+function isRemoteHistoryReadResponse(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+): boolean {
+  return (
+    message.kind === "response"
+    && protocol.remoteHistory.selected.readMode === "thread"
+    && protocol.remoteHistory.selected.readRequestId > 0
+    && String(message.id) === String(protocol.remoteHistory.selected.readRequestId)
+  );
+}
+
+function isRemoteHistoryTurnsListResponse(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+): boolean {
+  return (
+    message.kind === "response"
+    && protocol.remoteHistory.selected.readMode === "turns"
+    && protocol.remoteHistory.selected.readRequestId > 0
+    && String(message.id) === String(protocol.remoteHistory.selected.readRequestId)
   );
 }
 

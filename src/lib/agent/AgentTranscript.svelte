@@ -5,6 +5,14 @@
 
   export let discovery: AgentDiscoveryState;
   export let session: AgentWorkspaceSession | null = null;
+  export let onReadHistoryThread: (
+    sessionId: string,
+    threadId: string,
+  ) => void | Promise<void> = () => {};
+
+  type HistoryThread = AgentWorkspaceSession["protocol"]["remoteHistory"]["threads"][number];
+  type HistoryMessage =
+    AgentWorkspaceSession["protocol"]["remoteHistory"]["selected"]["messages"][number];
 
   let transcriptElement: HTMLDivElement | null = null;
   let lastAutoScrollKey = "";
@@ -76,16 +84,45 @@
     return new Date(seconds * 1000).toLocaleString();
   }
 
-  function threadTitle(thread: AgentWorkspaceSession["protocol"]["remoteHistory"]["threads"][number]) {
+  function threadTitle(thread: HistoryThread | null, fallback = "") {
+    if (!thread) {
+      return fallback;
+    }
+
     return thread.name || thread.preview || thread.id;
   }
 
-  function threadMeta(thread: AgentWorkspaceSession["protocol"]["remoteHistory"]["threads"][number]) {
+  function threadMeta(thread: HistoryThread | null) {
+    if (!thread) {
+      return "";
+    }
+
     return [
       formatThreadTime(thread.recencyAt ?? thread.updatedAt ?? thread.createdAt),
       thread.cwd,
       thread.statusType,
     ].filter(Boolean).join(" - ");
+  }
+
+  function historyMessageAuthor(message: HistoryMessage) {
+    return message.role === "user" ? "You" : "Codex";
+  }
+
+  function isSelectedHistoryThread(thread: HistoryThread) {
+    return session?.protocol.remoteHistory.selected.threadId === thread.id;
+  }
+
+  function isLoadingSelectedHistoryThread(thread: HistoryThread) {
+    return isSelectedHistoryThread(thread)
+      && session?.protocol.remoteHistory.selected.status === "loading";
+  }
+
+  async function readHistoryThread(thread: HistoryThread) {
+    if (!session) {
+      return;
+    }
+
+    await onReadHistoryThread(session.sessionId, thread.id);
   }
 </script>
 
@@ -162,14 +199,49 @@
         {#if session.protocol.remoteHistory.threads.length > 0}
           <div class="agent-history-items">
             {#each session.protocol.remoteHistory.threads as thread (thread.id)}
-              <article class="agent-history-item" title={thread.id}>
+              <button
+                class="agent-history-item"
+                class:selected={isSelectedHistoryThread(thread)}
+                type="button"
+                title={thread.id}
+                disabled={isLoadingSelectedHistoryThread(thread)}
+                onclick={() => {
+                  void readHistoryThread(thread);
+                }}
+              >
                 <strong>{threadTitle(thread)}</strong>
                 <small>{threadMeta(thread)}</small>
-              </article>
+              </button>
             {/each}
           </div>
         {:else if session.protocol.remoteHistory.status === "ready"}
           <div class="agent-empty-messages">No remote history</div>
+        {/if}
+        {#if session.protocol.remoteHistory.selected.status !== "idle"}
+          <section class="agent-history-detail" aria-label="Remote Codex history detail">
+            <header>
+              <span>{threadTitle(session.protocol.remoteHistory.selected.thread, session.protocol.remoteHistory.selected.threadId)}</span>
+              <small>{session.protocol.remoteHistory.selected.message}</small>
+            </header>
+            {#if session.protocol.remoteHistory.selected.status === "loading"}
+              <div class="agent-empty-messages">Loading remote thread</div>
+            {:else if session.protocol.remoteHistory.selected.status === "failed"}
+              <div class="agent-empty-messages">{session.protocol.remoteHistory.selected.message}</div>
+            {:else if session.protocol.remoteHistory.selected.messages.length > 0}
+              <div class="agent-history-chat-log">
+                {#each session.protocol.remoteHistory.selected.messages as message (message.messageId)}
+                  <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"}>
+                    <header>
+                      <span>{historyMessageAuthor(message)}</span>
+                    </header>
+                    <p>{message.text}</p>
+                  </article>
+                {/each}
+              </div>
+            {:else}
+              <div class="agent-empty-messages">No messages</div>
+            {/if}
+          </section>
         {/if}
       </section>
     {/if}
