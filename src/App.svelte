@@ -361,6 +361,7 @@
     resolveAgentSessionStarted,
     resolveAgentSessionStopped,
     shouldDetectAgentProvider,
+    showAgentWorkspace,
     type AgentWorkspaceState,
   } from "./lib/agent/agentWorkspaceModel";
   import {
@@ -1601,6 +1602,12 @@
   function toggleCodexPanel() {
     if (agentWorkspace.visible) {
       hideCodexPanel();
+      return;
+    }
+
+    if (agentWorkspace.sessionOrder.length > 0) {
+      agentWorkspace = showAgentWorkspace(agentWorkspace);
+      status = "Codex shown";
       return;
     }
 
