@@ -15,6 +15,7 @@ import {
   createAgentWorkspaceSession,
   createAgentWorkspaceState,
   hideAgentWorkspace,
+  openAgentLiveConversation,
   resetAgentWorkspace,
   resolveAgentDiscoveryFailure,
   resolveAgentDiscoverySuccess,
@@ -24,6 +25,7 @@ import {
   resolveAgentSessionStartFailure,
   resolveAgentSessionStarted,
   resolveAgentSessionStopped,
+  showAgentHistoryList,
   shouldDetectAgentProvider,
 } from "./agentWorkspaceModel";
 
@@ -60,6 +62,8 @@ describe("agentWorkspaceModel", () => {
       cwd: "/work/project",
       hostAlias: "dev",
       status: "ready",
+      conversationView: "historyList",
+      hasLiveThreadEntry: false,
     });
     expect(agentWorkspaceSessions(created.state)).toEqual([created.session]);
     expect(activeAgentWorkspaceSession(created.state)).toEqual(created.session);
@@ -275,6 +279,10 @@ describe("agentWorkspaceModel", () => {
       },
       activeTurnRequestId: 3,
     });
+    expect(state.sessionsById["agent-1"]).toMatchObject({
+      conversationView: "liveThread",
+      hasLiveThreadEntry: true,
+    });
     expect(state.sessionsById["agent-1"].protocol.chatMessages).toEqual([
       {
         messageId: "chat-1",
@@ -332,6 +340,22 @@ describe("agentWorkspaceModel", () => {
         status: "complete",
       },
     ]);
+  });
+
+  it("opens and closes live Codex conversations without dropping their list entry", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+
+    state = openAgentLiveConversation(state, "agent-1");
+    expect(state.sessionsById["agent-1"]).toMatchObject({
+      conversationView: "liveThread",
+      hasLiveThreadEntry: true,
+    });
+
+    state = showAgentHistoryList(state, "agent-1");
+    expect(state.sessionsById["agent-1"]).toMatchObject({
+      conversationView: "historyList",
+      hasLiveThreadEntry: true,
+    });
   });
 
   it("loads remote Codex history lists without changing the active thread", () => {

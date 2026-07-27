@@ -24,6 +24,7 @@
     sessionId: string,
     threadId: string,
   ) => void | Promise<void> = () => {};
+  export let onOpenLiveConversation: (sessionId: string) => void | Promise<void> = () => {};
   export let onCloseHistoryThread: (sessionId: string) => void | Promise<void> = () => {};
 
   let sessions: AgentWorkspaceSession[] = [];
@@ -143,6 +144,7 @@
       <AgentTranscript
         session={activeSession}
         onReadHistoryThread={onReadHistoryThread}
+        onOpenLiveConversation={onOpenLiveConversation}
         onCloseHistoryThread={onCloseHistoryThread}
       />
       <AgentComposer

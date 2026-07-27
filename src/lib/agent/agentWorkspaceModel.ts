@@ -44,6 +44,7 @@ export type AgentDiscoveryStatus =
 
 export type AgentSessionStatus = "ready" | "starting" | "running" | "stopped" | "failed";
 export type AgentOutputStream = "stdout" | "stderr";
+export type AgentConversationView = "historyList" | "liveThread";
 
 export type AgentBackendPhase = "starting" | "running" | "stopped" | "failed";
 
@@ -180,6 +181,8 @@ export type AgentWorkspaceSession = {
   cwd: string;
   status: AgentSessionStatus;
   message: string;
+  conversationView: AgentConversationView;
+  hasLiveThreadEntry: boolean;
   protocol: AgentProtocolState;
   outputs: AgentTranscriptOutput[];
   lastOutputSerial: number;
@@ -346,6 +349,8 @@ export function createAgentWorkspaceSession(
     cwd: normalizeAgentCwd(cwd),
     status: "ready",
     message: "Ready",
+    conversationView: "historyList",
+    hasLiveThreadEntry: false,
     protocol: createAgentProtocolState(),
     outputs: [],
     lastOutputSerial: 0,
@@ -545,6 +550,8 @@ export function beginAgentTurn(
 ): AgentWorkspaceState {
   return updateAgentWorkspaceSession(state, sessionId, (session) => ({
     ...session,
+    conversationView: "liveThread",
+    hasLiveThreadEntry: true,
     protocol: appendChatMessage(
       {
         ...session.protocol,
@@ -561,6 +568,41 @@ export function beginAgentTurn(
       text,
       "complete",
     ),
+  }));
+}
+
+export function openAgentLiveConversation(
+  state: AgentWorkspaceState,
+  sessionId: string,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    conversationView: "liveThread",
+    hasLiveThreadEntry: true,
+    protocol: {
+      ...session.protocol,
+      remoteHistory: {
+        ...session.protocol.remoteHistory,
+        selected: createAgentRemoteHistorySelectionState(),
+      },
+    },
+  }));
+}
+
+export function showAgentHistoryList(
+  state: AgentWorkspaceState,
+  sessionId: string,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    conversationView: "historyList",
+    protocol: {
+      ...session.protocol,
+      remoteHistory: {
+        ...session.protocol.remoteHistory,
+        selected: createAgentRemoteHistorySelectionState(),
+      },
+    },
   }));
 }
 

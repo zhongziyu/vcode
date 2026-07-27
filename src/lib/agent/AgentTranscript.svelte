@@ -7,11 +7,15 @@
     sessionId: string,
     threadId: string,
   ) => void | Promise<void> = () => {};
+  export let onOpenLiveConversation: (sessionId: string) => void | Promise<void> = () => {};
   export let onCloseHistoryThread: (sessionId: string) => void | Promise<void> = () => {};
 
   type HistoryThread = AgentWorkspaceSession["protocol"]["remoteHistory"]["threads"][number];
   type HistoryMessage =
     AgentWorkspaceSession["protocol"]["remoteHistory"]["selected"]["messages"][number];
+  type ConversationListItem =
+    | { kind: "live"; itemId: string }
+    | { kind: "history"; itemId: string; thread: HistoryThread };
 
   const HISTORY_PREVIEW_LIMIT = 3;
 
@@ -19,7 +23,8 @@
   let lastAutoScrollKey = "";
   let historyDropdownOpenBySession: Record<string, boolean> = {};
   let historyThreads: HistoryThread[] = [];
-  let visibleHistoryThreads: HistoryThread[] = [];
+  let conversationItems: ConversationListItem[] = [];
+  let visibleConversationItems: ConversationListItem[] = [];
   let historyDropdownOpen = false;
 
   $: chatScrollKey = session
@@ -30,7 +35,8 @@
   $: historyDropdownOpen = session
     ? historyDropdownOpenBySession[session.sessionId] === true
     : false;
-  $: visibleHistoryThreads = historyThreads.slice(0, HISTORY_PREVIEW_LIMIT);
+  $: conversationItems = buildConversationItems(session, historyThreads);
+  $: visibleConversationItems = conversationItems.slice(0, HISTORY_PREVIEW_LIMIT);
 
   function scheduleChatScroll(key: string) {
     if (!key || key === lastAutoScrollKey) {
@@ -104,7 +110,7 @@
   }
 
   function historyCountLabel(session: AgentWorkspaceSession) {
-    const count = session.protocol.remoteHistory.threads.length;
+    const count = conversationItems.length;
     return session.protocol.remoteHistory.nextCursor ? `${count}+` : String(count);
   }
 
@@ -121,7 +127,82 @@
       && session?.protocol.remoteHistory.selected.status === "loading";
   }
 
-  async function readHistoryThread(thread: HistoryThread) {
+  function buildConversationItems(
+    session: AgentWorkspaceSession | null,
+    threads: HistoryThread[],
+  ): ConversationListItem[] {
+    if (!session) {
+      return [];
+    }
+
+    const liveThreadId = session.protocol.threadId;
+    const remoteThreads = threads
+      .filter((thread) => !session.hasLiveThreadEntry || thread.id !== liveThreadId)
+      .map((thread) => ({
+        kind: "history" as const,
+        itemId: `history:${thread.id}`,
+        thread,
+      }));
+
+    if (!session.hasLiveThreadEntry) {
+      return remoteThreads;
+    }
+
+    return [
+      {
+        kind: "live",
+        itemId: `live:${session.sessionId}`,
+      },
+      ...remoteThreads,
+    ];
+  }
+
+  function liveConversationTitle(session: AgentWorkspaceSession) {
+    const firstUserMessage = session.protocol.chatMessages.find((message) => message.role === "user");
+    return firstUserMessage?.text.trim() || "New Chat";
+  }
+
+  function liveConversationSubtitle(session: AgentWorkspaceSession) {
+    return session.protocol.message || session.cwd;
+  }
+
+  function conversationTitle(item: ConversationListItem) {
+    if (item.kind === "live") {
+      return session ? liveConversationTitle(session) : "New Chat";
+    }
+
+    return threadTitle(item.thread);
+  }
+
+  function conversationMeta(item: ConversationListItem) {
+    if (item.kind === "live") {
+      return session ? liveConversationSubtitle(session) : "";
+    }
+
+    return threadMeta(item.thread);
+  }
+
+  function conversationAge(item: ConversationListItem) {
+    if (item.kind === "live") {
+      return "now";
+    }
+
+    return threadAge(item.thread);
+  }
+
+  function isSelectedConversation(item: ConversationListItem) {
+    if (item.kind === "live") {
+      return session?.conversationView === "liveThread";
+    }
+
+    return isSelectedHistoryThread(item.thread);
+  }
+
+  function isLoadingConversation(item: ConversationListItem) {
+    return item.kind === "history" && isLoadingSelectedHistoryThread(item.thread);
+  }
+
+  async function openConversation(item: ConversationListItem) {
     if (!session) {
       return;
     }
@@ -130,7 +211,28 @@
       ...historyDropdownOpenBySession,
       [session.sessionId]: false,
     };
-    await onReadHistoryThread(session.sessionId, thread.id);
+
+    if (item.kind === "live") {
+      await onOpenLiveConversation(session.sessionId);
+      return;
+    }
+
+    await onReadHistoryThread(session.sessionId, item.thread.id);
+  }
+
+  function handleWindowClick(event: MouseEvent) {
+    if (!session || !historyDropdownOpen || !(event.target instanceof Element)) {
+      return;
+    }
+
+    if (event.target.closest(".agent-history-dropdown-anchor")) {
+      return;
+    }
+
+    historyDropdownOpenBySession = {
+      ...historyDropdownOpenBySession,
+      [session.sessionId]: false,
+    };
   }
 
   function toggleHistoryDropdown() {
@@ -152,6 +254,8 @@
     await onCloseHistoryThread(session.sessionId);
   }
 </script>
+
+<svelte:window onclick={handleWindowClick} />
 
 <div class="agent-transcript" bind:this={transcriptElement}>
   {#if session}
@@ -185,6 +289,37 @@
           <div class="agent-empty-messages">No messages</div>
         {/if}
       </section>
+    {:else if session.conversationView === "liveThread"}
+      <section class="agent-history-detail" aria-label="Active Codex conversation">
+        <header>
+          <button class="agent-history-back-button" type="button" onclick={() => void closeHistoryThread()}>
+            &lt;
+          </button>
+          <div>
+            <span>{liveConversationTitle(session)}</span>
+            <small>{liveConversationSubtitle(session)}</small>
+          </div>
+        </header>
+        {#if session.protocol.chatMessages.length > 0}
+          <div class="agent-history-chat-log">
+            {#each session.protocol.chatMessages as message (message.messageId)}
+              <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"} class:failed={message.status === "failed"}>
+                <header>
+                  <span>{message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "System"}</span>
+                  {#if message.status === "streaming"}
+                    <small>running</small>
+                  {:else if message.status === "failed"}
+                    <small>failed</small>
+                  {/if}
+                </header>
+                <p>{message.text}</p>
+              </article>
+            {/each}
+          </div>
+        {:else}
+          <div class="agent-empty-messages">No messages</div>
+        {/if}
+      </section>
     {:else}
       <section class="agent-history-list" aria-label="Remote Codex history">
         <header>
@@ -195,25 +330,25 @@
             <small>{session.protocol.remoteHistory.message}</small>
           {/if}
         </header>
-        {#if visibleHistoryThreads.length > 0}
+        {#if visibleConversationItems.length > 0}
           <div class="agent-history-items">
-            {#each visibleHistoryThreads as thread (thread.id)}
+            {#each visibleConversationItems as item (item.itemId)}
               <button
                 class="agent-history-item"
-                class:selected={isSelectedHistoryThread(thread)}
+                class:selected={isSelectedConversation(item)}
                 type="button"
-                title={`${threadTitle(thread)}\n${threadMeta(thread)}`}
-                disabled={isLoadingSelectedHistoryThread(thread)}
+                title={`${conversationTitle(item)}\n${conversationMeta(item)}`}
+                disabled={isLoadingConversation(item)}
                 onclick={() => {
-                  void readHistoryThread(thread);
+                  void openConversation(item);
                 }}
               >
-                <strong>{threadTitle(thread)}</strong>
-                <small>{threadAge(thread)}</small>
+                <strong>{conversationTitle(item)}</strong>
+                <small>{conversationAge(item)}</small>
               </button>
             {/each}
           </div>
-          {#if historyThreads.length > HISTORY_PREVIEW_LIMIT || session.protocol.remoteHistory.nextCursor}
+          {#if conversationItems.length > HISTORY_PREVIEW_LIMIT || session.protocol.remoteHistory.nextCursor}
             <div class="agent-history-dropdown-anchor">
               <button
                 class="agent-history-view-button"
@@ -225,20 +360,20 @@
               </button>
               {#if historyDropdownOpen}
                 <div class="agent-history-dropdown" role="menu" aria-label="All loaded Codex chats">
-                  {#each historyThreads as thread (thread.id)}
+                  {#each conversationItems as item (item.itemId)}
                     <button
                       class="agent-history-dropdown-item"
-                      class:selected={isSelectedHistoryThread(thread)}
+                      class:selected={isSelectedConversation(item)}
                       type="button"
                       role="menuitem"
-                      title={`${threadTitle(thread)}\n${threadMeta(thread)}`}
-                      disabled={isLoadingSelectedHistoryThread(thread)}
+                      title={`${conversationTitle(item)}\n${conversationMeta(item)}`}
+                      disabled={isLoadingConversation(item)}
                       onclick={() => {
-                        void readHistoryThread(thread);
+                        void openConversation(item);
                       }}
                     >
-                      <strong>{threadTitle(thread)}</strong>
-                      <small>{threadAge(thread)}</small>
+                      <strong>{conversationTitle(item)}</strong>
+                      <small>{conversationAge(item)}</small>
                     </button>
                   {/each}
                 </div>
@@ -251,23 +386,6 @@
           <div class="agent-empty-messages">History loads after Codex is ready</div>
         {/if}
       </section>
-      {#if session.protocol.chatMessages.length > 0}
-        <section class="agent-chat-log" aria-label="Codex conversation">
-          {#each session.protocol.chatMessages as message (message.messageId)}
-            <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"} class:failed={message.status === "failed"}>
-              <header>
-                <span>{message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "System"}</span>
-                {#if message.status === "streaming"}
-                  <small>running</small>
-                {:else if message.status === "failed"}
-                  <small>failed</small>
-                {/if}
-              </header>
-              <p>{message.text}</p>
-            </article>
-          {/each}
-        </section>
-      {/if}
     {/if}
   {:else}
     <div class="agent-empty-messages">No Codex session</div>

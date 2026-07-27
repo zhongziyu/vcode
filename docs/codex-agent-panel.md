@@ -140,6 +140,10 @@ Current UI notes:
 - The main Codex panel opens on remote history first.
 - The history list shows three recent chats by default; `View all` opens a
   scrollable dropdown for the loaded page.
+- New local chats use the same two-level navigation model as history: a new
+  live conversation opens in the detail view, and `<` returns to the chat list
+  where that live conversation appears as a local row until it is represented by
+  remote history.
 - Protocol logs, raw app-server output, host/cwd, and token/debug fields live in
   a hidden Diagnostics window opened from the toolbar.
 

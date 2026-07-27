@@ -349,11 +349,11 @@
     beginAgentRemoteHistoryTurnsList,
     beginAgentSessionStart,
     beginAgentTurn,
-    clearAgentRemoteHistorySelection,
     createAgentWorkspaceSession,
     createAgentWorkspaceState,
     hideAgentWorkspace,
     markAgentProtocolThreadStarting,
+    openAgentLiveConversation,
     resetAgentWorkspace,
     reserveAgentProtocolRequestId,
     resolveAgentProtocolFailure,
@@ -364,6 +364,7 @@
     resolveAgentSessionStarted,
     resolveAgentSessionStopped,
     shouldDetectAgentProvider,
+    showAgentHistoryList,
     showAgentWorkspace,
     type AgentWorkspaceState,
   } from "./lib/agent/agentWorkspaceModel";
@@ -1626,10 +1627,10 @@
   }
 
   function createNewCodexSession() {
-    void openCodexAt(currentPath || ".");
+    void openCodexAt(currentPath || ".", true);
   }
 
-  async function openCodexAt(path: string) {
+  async function openCodexAt(path: string, openLiveConversation = false) {
     if (!connectionId) {
       status = "Not connected";
       return;
@@ -1640,7 +1641,9 @@
       agentConnectionSnapshot(),
       path || ".",
     );
-    agentWorkspace = result.state;
+    agentWorkspace = openLiveConversation
+      ? openAgentLiveConversation(result.state, result.session.sessionId)
+      : result.state;
     status = `Codex session: ${result.session.cwd}`;
     if (await detectCodexIfNeeded()) {
       await startCodexAppServer(result.session.sessionId);
@@ -1922,7 +1925,11 @@
   }
 
   function closeCodexHistoryThread(sessionId: string) {
-    agentWorkspace = clearAgentRemoteHistorySelection(agentWorkspace, sessionId);
+    agentWorkspace = showAgentHistoryList(agentWorkspace, sessionId);
+  }
+
+  function openCodexLiveConversation(sessionId: string) {
+    agentWorkspace = openAgentLiveConversation(agentWorkspace, sessionId);
   }
 
   function activateCodexSession(sessionId: string) {
@@ -4304,6 +4311,7 @@
         onSend={sendCodexPrompt}
         onRefreshHistory={refreshCodexHistory}
         onReadHistoryThread={readCodexHistoryThread}
+        onOpenLiveConversation={openCodexLiveConversation}
         onCloseHistoryThread={closeCodexHistoryThread}
       />
     {/if}
