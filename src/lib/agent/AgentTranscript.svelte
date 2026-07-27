@@ -1,14 +1,52 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { AlertCircle, CheckCircle2, LoaderCircle, MessageSquare } from "lucide-svelte";
   import type { AgentDiscoveryState, AgentWorkspaceSession } from "./agentWorkspaceModel";
 
   export let discovery: AgentDiscoveryState;
   export let session: AgentWorkspaceSession | null = null;
 
+  let transcriptElement: HTMLDivElement | null = null;
+  let lastAutoScrollKey = "";
+  let diagnosticsOpenBySession: Record<string, boolean> = {};
+
   $: statusIcon = discovery.status;
+  $: chatScrollKey = session
+    ? `${session.sessionId}:${session.protocol.chatMessages.map((message) => `${message.messageId}:${message.text.length}:${message.status}`).join("|")}`
+    : "";
+  $: scheduleChatScroll(chatScrollKey);
+
+  function scheduleChatScroll(key: string) {
+    if (!key || key === lastAutoScrollKey) {
+      return;
+    }
+
+    lastAutoScrollKey = key;
+    void tick().then(() => {
+      if (!transcriptElement) {
+        return;
+      }
+
+      transcriptElement.scrollTop = transcriptElement.scrollHeight;
+    });
+  }
+
+  function diagnosticsOpen(session: AgentWorkspaceSession) {
+    return session.protocol.status === "failed"
+      || diagnosticsOpenBySession[session.sessionId] === true;
+  }
+
+  function handleDiagnosticsToggle(session: AgentWorkspaceSession, event: Event) {
+    diagnosticsOpenBySession = {
+      ...diagnosticsOpenBySession,
+      [session.sessionId]: event.currentTarget instanceof HTMLDetailsElement
+        ? event.currentTarget.open
+        : false,
+    };
+  }
 </script>
 
-<div class="agent-transcript">
+<div class="agent-transcript" bind:this={transcriptElement}>
   <div class="agent-discovery-row" class:ready={discovery.status === "ready"} class:warning={discovery.status === "unavailable" || discovery.status === "failed"}>
     {#if statusIcon === "detecting"}
       <LoaderCircle class="spin" size={15} />
@@ -61,21 +99,31 @@
         {/each}
       </section>
     {/if}
-    {#if session.protocol.messages.length > 0}
-      <section class="agent-protocol-log" aria-label="Codex protocol messages">
-        {#each session.protocol.messages as message (message.entryId)}
-          <div class="agent-protocol-row" class:outbound={message.direction === "outbound"} class:invalid={message.kind === "invalid"}>
-            <span>{message.direction === "outbound" ? ">" : "<"}</span>
-            <strong>{message.summary}</strong>
-          </div>
-        {/each}
-      </section>
-    {/if}
-    {#if session.outputs.length > 0}
-      <pre class="agent-raw-output" aria-label="Codex app-server output">{#each session.outputs as output (output.serial)}
-<span class:error={output.stream === "stderr"}>{output.data}</span>{/each}</pre>
-    {:else}
+    {#if session.protocol.chatMessages.length === 0}
       <div class="agent-empty-messages">No messages</div>
+    {/if}
+    {#if session.protocol.messages.length > 0 || session.outputs.length > 0}
+      <details
+        class="agent-diagnostics"
+        open={diagnosticsOpen(session)}
+        ontoggle={(event) => handleDiagnosticsToggle(session, event)}
+      >
+        <summary>Diagnostics</summary>
+        {#if session.protocol.messages.length > 0}
+          <section class="agent-protocol-log" aria-label="Codex protocol messages">
+            {#each session.protocol.messages as message (message.entryId)}
+              <div class="agent-protocol-row" class:outbound={message.direction === "outbound"} class:invalid={message.kind === "invalid"}>
+                <span>{message.direction === "outbound" ? ">" : "<"}</span>
+                <strong>{message.summary}</strong>
+              </div>
+            {/each}
+          </section>
+        {/if}
+        {#if session.outputs.length > 0}
+          <pre class="agent-raw-output" aria-label="Codex app-server output">{#each session.outputs as output (output.serial)}
+<span class:error={output.stream === "stderr"}>{output.data}</span>{/each}</pre>
+        {/if}
+      </details>
     {/if}
   {:else}
     <div class="agent-empty-messages">No Codex session</div>

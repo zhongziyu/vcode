@@ -11,6 +11,15 @@
 
     await onSubmit();
   }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) {
+      return;
+    }
+
+    event.preventDefault();
+    void submit();
+  }
 </script>
 
 <form
@@ -26,6 +35,7 @@
     rows="3"
     disabled={disabled}
     oninput={(event) => onChange(event.currentTarget.value)}
+    onkeydown={handleKeydown}
   ></textarea>
   <button type="submit" disabled={disabled || !value.trim()}>Send</button>
 </form>
