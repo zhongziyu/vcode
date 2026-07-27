@@ -4,6 +4,7 @@ import {
   codexErrorMessageFromMessage,
   codexThreadActivityFromMessage,
   codexThreadIdFromMessage,
+  codexThreadListFromMessage,
   codexTokenUsageFromMessage,
   codexTurnIdFromMessage,
   isCodexTurnCompletedMessage,
@@ -12,6 +13,7 @@ import {
   summarizeCodexOutboundMessage,
   type CodexRpcOutboundMessage,
   type CodexRpcParsedMessage,
+  type CodexThreadSummary,
   type CodexTokenUsage,
 } from "./codexAppServerProtocol";
 
@@ -105,6 +107,16 @@ export type AgentThreadActivity = {
   activeFlags: string[];
 };
 
+export type AgentRemoteHistoryStatus = "idle" | "loading" | "ready" | "failed";
+
+export type AgentRemoteHistoryState = {
+  status: AgentRemoteHistoryStatus;
+  message: string;
+  listRequestId: number;
+  threads: CodexThreadSummary[];
+  nextCursor: string | null;
+};
+
 export type AgentProtocolState = {
   status: AgentProtocolStatus;
   message: string;
@@ -122,6 +134,7 @@ export type AgentProtocolState = {
   messages: AgentProtocolMessage[];
   chatMessages: AgentChatMessage[];
   assistantMessagesByItemId: Record<string, string>;
+  remoteHistory: AgentRemoteHistoryState;
 };
 
 export type AgentDiscoveryState = {
@@ -225,6 +238,17 @@ export function createAgentProtocolState(): AgentProtocolState {
     messages: [],
     chatMessages: [],
     assistantMessagesByItemId: {},
+    remoteHistory: createAgentRemoteHistoryState(),
+  };
+}
+
+export function createAgentRemoteHistoryState(): AgentRemoteHistoryState {
+  return {
+    status: "idle",
+    message: "Remote history not loaded",
+    listRequestId: 0,
+    threads: [],
+    nextCursor: null,
   };
 }
 
@@ -505,6 +529,25 @@ export function beginAgentTurn(
   }));
 }
 
+export function beginAgentRemoteHistoryList(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  listRequestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    protocol: {
+      ...session.protocol,
+      remoteHistory: {
+        ...session.protocol.remoteHistory,
+        status: "loading",
+        message: "Loading remote history",
+        listRequestId,
+      },
+    },
+  }));
+}
+
 export function appendAgentSessionOutput(
   state: AgentWorkspaceState,
   output: AgentBackendOutput,
@@ -764,10 +807,46 @@ function applyParsedProtocolMessage(
 ): AgentProtocolState {
   const errorMessage = codexErrorMessageFromMessage(message);
   if (errorMessage) {
+    if (isRemoteHistoryListResponse(protocol, message)) {
+      return {
+        ...protocol,
+        remoteHistory: {
+          ...protocol.remoteHistory,
+          status: "failed",
+          message: errorMessage,
+        },
+      };
+    }
+
     return {
       ...protocol,
       status: "failed",
       message: errorMessage,
+    };
+  }
+
+  if (isRemoteHistoryListResponse(protocol, message)) {
+    const list = codexThreadListFromMessage(message);
+    if (!list) {
+      return {
+        ...protocol,
+        remoteHistory: {
+          ...protocol.remoteHistory,
+          status: "failed",
+          message: "Remote history response was not recognized",
+        },
+      };
+    }
+
+    return {
+      ...protocol,
+      remoteHistory: {
+        ...protocol.remoteHistory,
+        status: "ready",
+        message: `${list.data.length} remote thread${list.data.length === 1 ? "" : "s"}`,
+        threads: list.data,
+        nextCursor: list.nextCursor,
+      },
     };
   }
 
@@ -1017,6 +1096,17 @@ function isThreadReadyMessage(
     message.kind === "response"
     && protocol.threadStartRequestId > 0
     && String(message.id) === String(protocol.threadStartRequestId)
+  );
+}
+
+function isRemoteHistoryListResponse(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+): boolean {
+  return (
+    message.kind === "response"
+    && protocol.remoteHistory.listRequestId > 0
+    && String(message.id) === String(protocol.remoteHistory.listRequestId)
   );
 }
 

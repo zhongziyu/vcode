@@ -27,6 +27,33 @@ export type CodexRpcParseResult = {
   pending: string;
 };
 
+export type CodexThreadListRequestOptions = {
+  cursor?: string | null;
+  limit?: number;
+  sortKey?: "created_at" | "updated_at" | "recency_at";
+  sortDirection?: "asc" | "desc";
+  archived?: boolean;
+  searchTerm?: string;
+};
+
+export type CodexThreadSummary = {
+  id: string;
+  name: string | null;
+  preview: string;
+  cwd: string | null;
+  modelProvider: string | null;
+  createdAt: number | null;
+  updatedAt: number | null;
+  recencyAt: number | null;
+  ephemeral: boolean;
+  statusType: string;
+};
+
+export type CodexThreadListResult = {
+  data: CodexThreadSummary[];
+  nextCursor: string | null;
+};
+
 export function createCodexInitializeRequest(
   id: CodexRpcId,
   version: string,
@@ -74,6 +101,24 @@ export function createCodexThreadStartRequest(
     id,
     method: "thread/start",
     params,
+  };
+}
+
+export function createCodexThreadListRequest(
+  id: CodexRpcId,
+  options: CodexThreadListRequestOptions = {},
+): CodexRpcRequest {
+  return {
+    id,
+    method: "thread/list",
+    params: {
+      cursor: options.cursor ?? null,
+      limit: options.limit ?? 25,
+      sortKey: options.sortKey ?? "recency_at",
+      sortDirection: options.sortDirection ?? "desc",
+      archived: options.archived ?? false,
+      ...(options.searchTerm ? { searchTerm: options.searchTerm } : {}),
+    },
   };
 }
 
@@ -159,6 +204,26 @@ export function codexErrorMessageFromMessage(message: CodexRpcParsedMessage): st
 
   const error = message.value.error;
   return typeof error.message === "string" ? error.message : "Codex app-server request failed";
+}
+
+export function codexThreadListFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexThreadListResult | null {
+  if (message.kind !== "response" || !isRecord(message.value) || !isRecord(message.value.result)) {
+    return null;
+  }
+
+  const result = message.value.result;
+  if (!Array.isArray(result.data)) {
+    return null;
+  }
+
+  return {
+    data: result.data
+      .map(threadSummaryFromValue)
+      .filter((thread): thread is CodexThreadSummary => Boolean(thread)),
+    nextCursor: typeof result.nextCursor === "string" ? result.nextCursor : null,
+  };
 }
 
 export type CodexThreadActivity = {
@@ -414,6 +479,26 @@ function threadIdFromContainer(value: unknown): string {
   }
 
   return typeof value.threadId === "string" ? value.threadId : "";
+}
+
+function threadSummaryFromValue(value: unknown): CodexThreadSummary | null {
+  if (!isRecord(value) || typeof value.id !== "string") {
+    return null;
+  }
+
+  const status = isRecord(value.status) ? value.status : {};
+  return {
+    id: value.id,
+    name: typeof value.name === "string" ? value.name : null,
+    preview: typeof value.preview === "string" ? value.preview : "",
+    cwd: typeof value.cwd === "string" ? value.cwd : null,
+    modelProvider: typeof value.modelProvider === "string" ? value.modelProvider : null,
+    createdAt: numberOrNull(value.createdAt),
+    updatedAt: numberOrNull(value.updatedAt),
+    recencyAt: numberOrNull(value.recencyAt),
+    ephemeral: value.ephemeral === true,
+    statusType: typeof status.type === "string" ? status.type : "",
+  };
 }
 
 function threadActivityFromThreadContainer(value: unknown): CodexThreadActivity | null {

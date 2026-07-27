@@ -345,6 +345,7 @@
     appendAgentSessionOutput,
     beginAgentDiscovery,
     beginAgentProtocolBootstrap,
+    beginAgentRemoteHistoryList,
     beginAgentSessionStart,
     beginAgentTurn,
     createAgentWorkspaceSession,
@@ -367,6 +368,7 @@
   import {
     createCodexInitializedNotification,
     createCodexInitializeRequest,
+    createCodexThreadListRequest,
     createCodexThreadStartRequest,
     createCodexTurnStartRequest,
     encodeCodexRpcMessage,
@@ -1832,6 +1834,31 @@
       sessionId,
       session.backendAgentId,
       createCodexTurnStartRequest(turnStartId, session.protocol.threadId, text),
+    );
+  }
+
+  async function refreshCodexHistory(sessionId: string) {
+    const session = agentWorkspace.sessionsById[sessionId];
+    if (!session || !session.backendAgentId) {
+      status = "Codex app-server is not ready";
+      return;
+    }
+    if (!session.protocol.threadId) {
+      status = "Codex thread is not ready";
+      return;
+    }
+
+    const listRequestId = reserveCodexRequestId(sessionId);
+    if (!listRequestId) {
+      return;
+    }
+
+    agentWorkspace = beginAgentRemoteHistoryList(agentWorkspace, sessionId, listRequestId);
+    status = "Loading remote Codex history";
+    await sendCodexRpcMessage(
+      sessionId,
+      session.backendAgentId,
+      createCodexThreadListRequest(listRequestId),
     );
   }
 
@@ -4208,6 +4235,7 @@
         onStop={stopCodexSession}
         onActivate={activateCodexSession}
         onSend={sendCodexPrompt}
+        onRefreshHistory={refreshCodexHistory}
       />
     {/if}
   </section>

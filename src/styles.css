@@ -984,6 +984,77 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.agent-history-list {
+  min-width: 0;
+  margin: 10px 0 0;
+  border-top: 1px solid #2d2d30;
+  padding-top: 8px;
+}
+
+.agent-history-list header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 6px;
+  color: #969696;
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+}
+
+.agent-history-list header span,
+.agent-history-list header small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-history-list header small {
+  flex: 0 1 auto;
+  font-weight: 500;
+  text-transform: none;
+}
+
+.agent-history-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.agent-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 6px 7px;
+  border: 1px solid #2d2d30;
+  border-radius: 5px;
+  background: #202020;
+  color: #cccccc;
+}
+
+.agent-history-item strong,
+.agent-history-item small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-history-item strong {
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.agent-history-item small {
+  color: #969696;
+  font-size: 10px;
+}
+
 .agent-diagnostics {
   min-width: 0;
   margin: 10px 0 0;

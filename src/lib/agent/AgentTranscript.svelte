@@ -67,6 +67,26 @@
       : "";
     return `${total} total - ${output} out${reasoning}`;
   }
+
+  function formatThreadTime(seconds: number | null) {
+    if (!seconds) {
+      return "";
+    }
+
+    return new Date(seconds * 1000).toLocaleString();
+  }
+
+  function threadTitle(thread: AgentWorkspaceSession["protocol"]["remoteHistory"]["threads"][number]) {
+    return thread.name || thread.preview || thread.id;
+  }
+
+  function threadMeta(thread: AgentWorkspaceSession["protocol"]["remoteHistory"]["threads"][number]) {
+    return [
+      formatThreadTime(thread.recencyAt ?? thread.updatedAt ?? thread.createdAt),
+      thread.cwd,
+      thread.statusType,
+    ].filter(Boolean).join(" - ");
+  }
 </script>
 
 <div class="agent-transcript" bind:this={transcriptElement}>
@@ -132,6 +152,26 @@
     {/if}
     {#if session.protocol.chatMessages.length === 0}
       <div class="agent-empty-messages">No messages</div>
+    {/if}
+    {#if session.protocol.remoteHistory.status !== "idle"}
+      <section class="agent-history-list" aria-label="Remote Codex history">
+        <header>
+          <span>Remote History</span>
+          <small>{session.protocol.remoteHistory.message}</small>
+        </header>
+        {#if session.protocol.remoteHistory.threads.length > 0}
+          <div class="agent-history-items">
+            {#each session.protocol.remoteHistory.threads as thread (thread.id)}
+              <article class="agent-history-item" title={thread.id}>
+                <strong>{threadTitle(thread)}</strong>
+                <small>{threadMeta(thread)}</small>
+              </article>
+            {/each}
+          </div>
+        {:else if session.protocol.remoteHistory.status === "ready"}
+          <div class="agent-empty-messages">No remote history</div>
+        {/if}
+      </section>
     {/if}
     {#if session.protocol.messages.length > 0 || session.outputs.length > 0}
       <details

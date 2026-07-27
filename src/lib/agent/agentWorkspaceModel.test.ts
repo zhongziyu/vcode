@@ -7,6 +7,7 @@ import {
   appendAgentSessionOutput,
   beginAgentDiscovery,
   beginAgentProtocolBootstrap,
+  beginAgentRemoteHistoryList,
   beginAgentSessionStart,
   beginAgentTurn,
   createAgentWorkspaceSession,
@@ -329,6 +330,54 @@ describe("agentWorkspaceModel", () => {
         status: "complete",
       },
     ]);
+  });
+
+  it("loads remote Codex history lists without changing the active thread", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-current\"}}}\n",
+    });
+    state = beginAgentRemoteHistoryList(state, "agent-1", 4);
+
+    expect(state.sessionsById["agent-1"].protocol.remoteHistory).toMatchObject({
+      status: "loading",
+      listRequestId: 4,
+    });
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: "{\"id\":4,\"result\":{\"data\":[{\"id\":\"thread-old\",\"preview\":\"old work\",\"cwd\":\"/work\",\"createdAt\":1,\"updatedAt\":2,\"recencyAt\":3,\"ephemeral\":false,\"status\":{\"type\":\"idle\"}}],\"nextCursor\":null}}\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "threadReady",
+      threadId: "thread-current",
+      remoteHistory: {
+        status: "ready",
+        message: "1 remote thread",
+        nextCursor: null,
+      },
+    });
+    expect(state.sessionsById["agent-1"].protocol.remoteHistory.threads[0]).toMatchObject({
+      id: "thread-old",
+      preview: "old work",
+      cwd: "/work",
+      statusType: "idle",
+    });
   });
 
   it("records app-server start failures", () => {

@@ -5,10 +5,12 @@ import {
   codexErrorMessageFromMessage,
   codexThreadActivityFromMessage,
   codexThreadIdFromMessage,
+  codexThreadListFromMessage,
   codexTokenUsageFromMessage,
   codexTurnIdFromMessage,
   createCodexInitializedNotification,
   createCodexInitializeRequest,
+  createCodexThreadListRequest,
   createCodexThreadStartRequest,
   createCodexTurnStartRequest,
   encodeCodexRpcMessage,
@@ -54,6 +56,20 @@ describe("codexAppServerProtocol", () => {
         sandbox: "read-only",
         personality: "pragmatic",
         serviceName: "vcode",
+      },
+    });
+  });
+
+  it("builds remote Codex history list requests", () => {
+    expect(createCodexThreadListRequest(3)).toEqual({
+      id: 3,
+      method: "thread/list",
+      params: {
+        cursor: null,
+        limit: 25,
+        sortKey: "recency_at",
+        sortDirection: "desc",
+        archived: false,
       },
     });
   });
@@ -155,6 +171,31 @@ describe("codexAppServerProtocol", () => {
       outputTokens: 14,
       reasoningOutputTokens: 0,
       modelContextWindow: 258400,
+    });
+  });
+
+  it("extracts remote Codex thread history summaries", () => {
+    const message = parseCodexRpcStream(
+      "",
+      "{\"id\":4,\"result\":{\"data\":[{\"id\":\"thread-1\",\"name\":\"Fix bug\",\"preview\":\"hello\",\"cwd\":\"/work\",\"modelProvider\":\"tabcode\",\"createdAt\":10,\"updatedAt\":20,\"recencyAt\":30,\"ephemeral\":false,\"status\":{\"type\":\"idle\"}}],\"nextCursor\":\"cursor-2\"}}\n",
+    ).messages[0];
+
+    expect(codexThreadListFromMessage(message)).toEqual({
+      data: [
+        {
+          id: "thread-1",
+          name: "Fix bug",
+          preview: "hello",
+          cwd: "/work",
+          modelProvider: "tabcode",
+          createdAt: 10,
+          updatedAt: 20,
+          recencyAt: 30,
+          ephemeral: false,
+          statusType: "idle",
+        },
+      ],
+      nextCursor: "cursor-2",
     });
   });
 

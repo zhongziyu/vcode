@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bot, Plus, RefreshCw, Square, X } from "lucide-svelte";
+  import { Bot, History, Plus, RefreshCw, Square, X } from "lucide-svelte";
   import AgentComposer from "./AgentComposer.svelte";
   import AgentTranscript from "./AgentTranscript.svelte";
   import {
@@ -18,12 +18,14 @@
   export let onStop: (sessionId: string) => void | Promise<void> = () => {};
   export let onActivate: (sessionId: string) => void | Promise<void> = () => {};
   export let onSend: (sessionId: string, text: string) => void | Promise<void> = () => {};
+  export let onRefreshHistory: (sessionId: string) => void | Promise<void> = () => {};
 
   let sessions: AgentWorkspaceSession[] = [];
   let activeSession: AgentWorkspaceSession | null = null;
   let composerText = "";
   let canStop = false;
   let canSend = false;
+  let canRefreshHistory = false;
 
   $: sessions = agentWorkspaceSessions(workspace);
   $: activeSession = activeAgentWorkspaceSession(workspace);
@@ -33,6 +35,12 @@
     && activeSession.status === "running"
     && activeSession.protocol.status === "threadReady"
     && activeSession.protocol.threadId,
+  );
+  $: canRefreshHistory = Boolean(
+    activeSession
+    && activeSession.status === "running"
+    && activeSession.protocol.threadId
+    && activeSession.protocol.remoteHistory.status !== "loading",
   );
 
   async function submitComposer() {
@@ -74,6 +82,19 @@
       >
         <Plus size={14} />
         <span>New Chat</span>
+      </button>
+      <button
+        class="agent-icon-button"
+        type="button"
+        title="Remote History"
+        disabled={!canRefreshHistory}
+        onclick={() => {
+          if (activeSession) {
+            void onRefreshHistory(activeSession.sessionId);
+          }
+        }}
+      >
+        <History size={14} />
       </button>
       <button
         class="agent-icon-button"
