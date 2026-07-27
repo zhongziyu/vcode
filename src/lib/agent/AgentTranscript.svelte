@@ -17,22 +17,20 @@
 
   let transcriptElement: HTMLDivElement | null = null;
   let lastAutoScrollKey = "";
-  let historyExpandedBySession: Record<string, boolean> = {};
+  let historyDropdownOpenBySession: Record<string, boolean> = {};
   let historyThreads: HistoryThread[] = [];
   let visibleHistoryThreads: HistoryThread[] = [];
-  let historyExpanded = false;
+  let historyDropdownOpen = false;
 
   $: chatScrollKey = session
     ? `${session.sessionId}:${session.protocol.chatMessages.map((message) => `${message.messageId}:${message.text.length}:${message.status}`).join("|")}`
     : "";
   $: scheduleChatScroll(chatScrollKey);
   $: historyThreads = session?.protocol.remoteHistory.threads ?? [];
-  $: historyExpanded = session
-    ? historyExpandedBySession[session.sessionId] === true
+  $: historyDropdownOpen = session
+    ? historyDropdownOpenBySession[session.sessionId] === true
     : false;
-  $: visibleHistoryThreads = historyExpanded
-    ? historyThreads
-    : historyThreads.slice(0, HISTORY_PREVIEW_LIMIT);
+  $: visibleHistoryThreads = historyThreads.slice(0, HISTORY_PREVIEW_LIMIT);
 
   function scheduleChatScroll(key: string) {
     if (!key || key === lastAutoScrollKey) {
@@ -128,17 +126,21 @@
       return;
     }
 
+    historyDropdownOpenBySession = {
+      ...historyDropdownOpenBySession,
+      [session.sessionId]: false,
+    };
     await onReadHistoryThread(session.sessionId, thread.id);
   }
 
-  function toggleHistoryExpanded() {
+  function toggleHistoryDropdown() {
     if (!session) {
       return;
     }
 
-    historyExpandedBySession = {
-      ...historyExpandedBySession,
-      [session.sessionId]: !historyExpanded,
+    historyDropdownOpenBySession = {
+      ...historyDropdownOpenBySession,
+      [session.sessionId]: !historyDropdownOpen,
     };
   }
 
@@ -212,9 +214,36 @@
             {/each}
           </div>
           {#if historyThreads.length > HISTORY_PREVIEW_LIMIT || session.protocol.remoteHistory.nextCursor}
-            <button class="agent-history-view-button" type="button" onclick={toggleHistoryExpanded}>
-              {historyExpanded ? "Show less" : `View all (${historyCountLabel(session)})`}
-            </button>
+            <div class="agent-history-dropdown-anchor">
+              <button
+                class="agent-history-view-button"
+                type="button"
+                aria-expanded={historyDropdownOpen}
+                onclick={toggleHistoryDropdown}
+              >
+                View all ({historyCountLabel(session)})
+              </button>
+              {#if historyDropdownOpen}
+                <div class="agent-history-dropdown" role="menu" aria-label="All loaded Codex chats">
+                  {#each historyThreads as thread (thread.id)}
+                    <button
+                      class="agent-history-dropdown-item"
+                      class:selected={isSelectedHistoryThread(thread)}
+                      type="button"
+                      role="menuitem"
+                      title={`${threadTitle(thread)}\n${threadMeta(thread)}`}
+                      disabled={isLoadingSelectedHistoryThread(thread)}
+                      onclick={() => {
+                        void readHistoryThread(thread);
+                      }}
+                    >
+                      <strong>{threadTitle(thread)}</strong>
+                      <small>{threadAge(thread)}</small>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
           {/if}
         {:else if session.protocol.remoteHistory.status === "ready"}
           <div class="agent-empty-messages">No remote history</div>

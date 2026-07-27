@@ -138,8 +138,8 @@ The first UI should include:
 Current UI notes:
 
 - The main Codex panel opens on remote history first.
-- The history list shows three recent chats by default; `View all` expands the
-  loaded page.
+- The history list shows three recent chats by default; `View all` opens a
+  scrollable dropdown for the loaded page.
 - Protocol logs, raw app-server output, host/cwd, and token/debug fields live in
   a hidden Diagnostics window opened from the toolbar.
 
