@@ -1080,12 +1080,18 @@ textarea {
 }
 
 .agent-history-detail > header {
+  position: sticky;
+  top: 0;
+  z-index: 6;
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr);
   gap: 6px;
   align-items: start;
   min-width: 0;
-  margin-bottom: 10px;
+  margin: -14px -18px 10px;
+  padding: 12px 18px 9px;
+  border-bottom: 1px solid #2d2d30;
+  background: #252526;
 }
 
 .agent-history-detail > header div {
