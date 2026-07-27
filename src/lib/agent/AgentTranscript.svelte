@@ -44,6 +44,23 @@
         <strong>{session.protocol.message}</strong>
       </div>
     </section>
+    {#if session.protocol.chatMessages.length > 0}
+      <section class="agent-chat-log" aria-label="Codex conversation">
+        {#each session.protocol.chatMessages as message (message.messageId)}
+          <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"} class:failed={message.status === "failed"}>
+            <header>
+              <span>{message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "System"}</span>
+              {#if message.status === "streaming"}
+                <small>running</small>
+              {:else if message.status === "failed"}
+                <small>failed</small>
+              {/if}
+            </header>
+            <p>{message.text}</p>
+          </article>
+        {/each}
+      </section>
+    {/if}
     {#if session.protocol.messages.length > 0}
       <section class="agent-protocol-log" aria-label="Codex protocol messages">
         {#each session.protocol.messages as message (message.entryId)}

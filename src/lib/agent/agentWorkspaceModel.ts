@@ -1,6 +1,11 @@
 import {
+  codexAgentFinalTextFromMessage,
+  codexAgentTextDeltaFromMessage,
   codexErrorMessageFromMessage,
   codexThreadIdFromMessage,
+  codexTurnIdFromMessage,
+  isCodexTurnCompletedMessage,
+  isCodexTurnFailedMessage,
   parseCodexRpcStream,
   summarizeCodexOutboundMessage,
   type CodexRpcOutboundMessage,
@@ -68,6 +73,7 @@ export type AgentProtocolStatus =
   | "initialized"
   | "startingThread"
   | "threadReady"
+  | "turnRunning"
   | "failed";
 
 export type AgentProtocolMessage = {
@@ -81,16 +87,31 @@ export type AgentProtocolMessage = {
   raw: string;
 };
 
+export type AgentChatRole = "user" | "assistant" | "system";
+export type AgentChatMessageStatus = "complete" | "streaming" | "failed";
+
+export type AgentChatMessage = {
+  messageId: string;
+  role: AgentChatRole;
+  text: string;
+  status: AgentChatMessageStatus;
+};
+
 export type AgentProtocolState = {
   status: AgentProtocolStatus;
   message: string;
   threadId: string;
+  activeTurnId: string;
+  activeTurnRequestId: number;
   initializeRequestId: number;
   threadStartRequestId: number;
   nextRequestId: number;
   nextMessageSerial: number;
+  nextChatMessageSerial: number;
   stdoutBuffer: string;
   messages: AgentProtocolMessage[];
+  chatMessages: AgentChatMessage[];
+  assistantMessagesByItemId: Record<string, string>;
 };
 
 export type AgentDiscoveryState = {
@@ -145,6 +166,7 @@ export type AgentWorkspaceCreateResult = {
 
 const MAX_AGENT_TRANSCRIPT_OUTPUTS = 300;
 const MAX_AGENT_PROTOCOL_MESSAGES = 200;
+const MAX_AGENT_CHAT_MESSAGES = 80;
 
 export function createAgentWorkspaceState(): AgentWorkspaceState {
   return {
@@ -177,12 +199,17 @@ export function createAgentProtocolState(): AgentProtocolState {
     status: "idle",
     message: "Not initialized",
     threadId: "",
+    activeTurnId: "",
+    activeTurnRequestId: 0,
     initializeRequestId: 0,
     threadStartRequestId: 0,
     nextRequestId: 1,
     nextMessageSerial: 1,
+    nextChatMessageSerial: 1,
     stdoutBuffer: "",
     messages: [],
+    chatMessages: [],
+    assistantMessagesByItemId: {},
   };
 }
 
@@ -432,6 +459,29 @@ export function appendAgentProtocolOutbound(
       session.protocol,
       "outbound",
       summarizeCodexOutboundMessage(message),
+    ),
+  }));
+}
+
+export function beginAgentTurn(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  text: string,
+  turnRequestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    protocol: appendChatMessage(
+      {
+        ...session.protocol,
+        status: "turnRunning",
+        message: "Codex is responding",
+        activeTurnId: "",
+        activeTurnRequestId: turnRequestId,
+      },
+      "user",
+      text,
+      "complete",
     ),
   }));
 }
@@ -702,13 +752,57 @@ function applyParsedProtocolMessage(
     };
   }
 
+  const agentDelta = codexAgentTextDeltaFromMessage(message);
+  if (agentDelta) {
+    return appendAssistantText(protocol, agentDelta.itemId, agentDelta.text, "streaming");
+  }
+
+  const agentFinalText = codexAgentFinalTextFromMessage(message);
+  if (agentFinalText) {
+    return replaceAssistantText(
+      protocol,
+      agentFinalText.itemId,
+      agentFinalText.text,
+      "complete",
+    );
+  }
+
+  if (isCodexTurnFailedMessage(message)) {
+    return {
+      ...completeStreamingAssistantMessages(protocol, "failed"),
+      status: "failed",
+      message: "Codex turn failed",
+      activeTurnId: "",
+    };
+  }
+
+  if (isCodexTurnCompletedMessage(message)) {
+    return {
+      ...completeStreamingAssistantMessages(protocol, "complete"),
+      status: "threadReady",
+      message: "Codex thread ready",
+      activeTurnId: "",
+      activeTurnRequestId: 0,
+    };
+  }
+
   const threadId = codexThreadIdFromMessage(message);
-  if (threadId) {
+  if (threadId && isThreadReadyMessage(protocol, message)) {
     return {
       ...protocol,
       status: "threadReady",
       message: "Codex thread ready",
       threadId,
+    };
+  }
+
+  const turnId = codexTurnIdFromMessage(message);
+  if (turnId && protocol.activeTurnRequestId > 0) {
+    return {
+      ...protocol,
+      status: "turnRunning",
+      message: "Codex is responding",
+      activeTurnId: turnId,
     };
   }
 
@@ -734,6 +828,123 @@ function trimProtocolMessages(messages: AgentProtocolMessage[]): AgentProtocolMe
   }
 
   return messages.slice(messages.length - MAX_AGENT_PROTOCOL_MESSAGES);
+}
+
+function appendChatMessage(
+  protocol: AgentProtocolState,
+  role: AgentChatRole,
+  text: string,
+  status: AgentChatMessageStatus,
+): AgentProtocolState {
+  const serial = protocol.nextChatMessageSerial;
+  const message: AgentChatMessage = {
+    messageId: `chat-${serial}`,
+    role,
+    text,
+    status,
+  };
+
+  return {
+    ...protocol,
+    nextChatMessageSerial: serial + 1,
+    chatMessages: trimChatMessages([...protocol.chatMessages, message]),
+  };
+}
+
+function appendAssistantText(
+  protocol: AgentProtocolState,
+  itemId: string,
+  text: string,
+  status: AgentChatMessageStatus,
+): AgentProtocolState {
+  const messageId = itemId ? protocol.assistantMessagesByItemId[itemId] : "";
+  if (!messageId) {
+    const nextProtocol = appendChatMessage(protocol, "assistant", text, status);
+    const createdMessage = nextProtocol.chatMessages[nextProtocol.chatMessages.length - 1];
+    return itemId && createdMessage
+      ? {
+        ...nextProtocol,
+        assistantMessagesByItemId: {
+          ...nextProtocol.assistantMessagesByItemId,
+          [itemId]: createdMessage.messageId,
+        },
+      }
+      : nextProtocol;
+  }
+
+  return updateChatMessage(protocol, messageId, (message) => ({
+    ...message,
+    text: `${message.text}${text}`,
+    status,
+  }));
+}
+
+function replaceAssistantText(
+  protocol: AgentProtocolState,
+  itemId: string,
+  text: string,
+  status: AgentChatMessageStatus,
+): AgentProtocolState {
+  const messageId = itemId ? protocol.assistantMessagesByItemId[itemId] : "";
+  if (!messageId) {
+    return appendAssistantText(protocol, itemId, text, status);
+  }
+
+  return updateChatMessage(protocol, messageId, (message) => ({
+    ...message,
+    text,
+    status,
+  }));
+}
+
+function updateChatMessage(
+  protocol: AgentProtocolState,
+  messageId: string,
+  updater: (message: AgentChatMessage) => AgentChatMessage,
+): AgentProtocolState {
+  return {
+    ...protocol,
+    chatMessages: protocol.chatMessages.map((message) => (
+      message.messageId === messageId ? updater(message) : message
+    )),
+  };
+}
+
+function completeStreamingAssistantMessages(
+  protocol: AgentProtocolState,
+  status: AgentChatMessageStatus,
+): AgentProtocolState {
+  return {
+    ...protocol,
+    chatMessages: protocol.chatMessages.map((message) => (
+      message.role === "assistant" && message.status === "streaming"
+        ? { ...message, status }
+        : message
+    )),
+  };
+}
+
+function trimChatMessages(messages: AgentChatMessage[]): AgentChatMessage[] {
+  if (messages.length <= MAX_AGENT_CHAT_MESSAGES) {
+    return messages;
+  }
+
+  return messages.slice(messages.length - MAX_AGENT_CHAT_MESSAGES);
+}
+
+function isThreadReadyMessage(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+): boolean {
+  if (message.kind === "notification" && message.method === "thread/started") {
+    return true;
+  }
+
+  return (
+    message.kind === "response"
+    && protocol.threadStartRequestId > 0
+    && String(message.id) === String(protocol.threadStartRequestId)
+  );
 }
 
 function agentStatusFromBackendPhase(phase: AgentBackendPhase): AgentSessionStatus {

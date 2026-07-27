@@ -346,6 +346,7 @@
     beginAgentDiscovery,
     beginAgentProtocolBootstrap,
     beginAgentSessionStart,
+    beginAgentTurn,
     createAgentWorkspaceSession,
     createAgentWorkspaceState,
     hideAgentWorkspace,
@@ -366,6 +367,7 @@
     createCodexInitializedNotification,
     createCodexInitializeRequest,
     createCodexThreadStartRequest,
+    createCodexTurnStartRequest,
     encodeCodexRpcMessage,
     type CodexRpcOutboundMessage,
   } from "./lib/agent/codexAppServerProtocol";
@@ -1801,6 +1803,31 @@
     }
   }
 
+  async function sendCodexPrompt(sessionId: string, text: string) {
+    const session = agentWorkspace.sessionsById[sessionId];
+    if (!session || !session.backendAgentId || !session.protocol.threadId) {
+      status = "Codex thread is not ready";
+      return;
+    }
+    if (session.protocol.status !== "threadReady") {
+      status = session.protocol.message;
+      return;
+    }
+
+    const turnStartId = reserveCodexRequestId(sessionId);
+    if (!turnStartId) {
+      return;
+    }
+
+    agentWorkspace = beginAgentTurn(agentWorkspace, sessionId, text, turnStartId);
+    status = "Codex is responding";
+    await sendCodexRpcMessage(
+      sessionId,
+      session.backendAgentId,
+      createCodexTurnStartRequest(turnStartId, session.protocol.threadId, text),
+    );
+  }
+
   function activateCodexSession(sessionId: string) {
     agentWorkspace = activateAgentWorkspaceSession(agentWorkspace, sessionId);
   }
@@ -1868,7 +1895,11 @@
       status = session.protocol.message;
       return;
     }
-    if (session?.protocol.status === "threadReady" || session?.protocol.status === "failed") {
+    if (
+      session?.protocol.status === "threadReady"
+      || session?.protocol.status === "turnRunning"
+      || session?.protocol.status === "failed"
+    ) {
       status = session.protocol.message;
     }
   }
@@ -4169,6 +4200,7 @@
         onNewSession={createNewCodexSession}
         onStop={stopCodexSession}
         onActivate={activateCodexSession}
+        onSend={sendCodexPrompt}
       />
     {/if}
   </section>

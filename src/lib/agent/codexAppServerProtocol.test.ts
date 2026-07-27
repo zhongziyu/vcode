@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  codexAgentFinalTextFromMessage,
+  codexAgentTextDeltaFromMessage,
   codexErrorMessageFromMessage,
   codexThreadIdFromMessage,
+  codexTurnIdFromMessage,
   createCodexInitializedNotification,
   createCodexInitializeRequest,
   createCodexThreadStartRequest,
+  createCodexTurnStartRequest,
   encodeCodexRpcMessage,
+  isCodexTurnCompletedMessage,
   parseCodexRpcStream,
   summarizeCodexOutboundMessage,
 } from "./codexAppServerProtocol";
@@ -51,6 +56,22 @@ describe("codexAppServerProtocol", () => {
     });
   });
 
+  it("starts turns with text input on an existing thread", () => {
+    expect(createCodexTurnStartRequest(3, "thread-1", "hello")).toEqual({
+      id: 3,
+      method: "turn/start",
+      params: {
+        threadId: "thread-1",
+        input: [
+          {
+            type: "text",
+            text: "hello",
+          },
+        ],
+      },
+    });
+  });
+
   it("parses newline delimited JSON-RPC across chunks", () => {
     const first = parseCodexRpcStream("", "{\"id\":1,\"result\":{\"userAgent\":\"codex\"}}\n{\"id\":");
     const second = parseCodexRpcStream(first.pending, "2,\"result\":{\"thread\":{\"id\":\"t-1\"}}}\n");
@@ -80,6 +101,36 @@ describe("codexAppServerProtocol", () => {
     expect(outbound.summary).toBe("thread/start #abc");
     expect(inbound.summary).toBe("response #abc: bad cwd");
     expect(codexErrorMessageFromMessage(inbound)).toBe("bad cwd");
+  });
+
+  it("extracts turn ids and assistant text events", () => {
+    const messages = parseCodexRpcStream(
+      "",
+      [
+        "{\"id\":3,\"result\":{\"turn\":{\"id\":\"turn-1\"}}}",
+        "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"turn-1\"}}}",
+        "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"item-1\",\"delta\":\"hel\"}}",
+        "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"item-1\",\"delta\":\"lo\"}}",
+        "{\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"item-1\",\"type\":\"agentMessage\",\"text\":\"hello\"}}}",
+        "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"turn-1\"}}}",
+      ].join("\n") + "\n",
+    ).messages;
+
+    expect(codexTurnIdFromMessage(messages[0])).toBe("turn-1");
+    expect(codexTurnIdFromMessage(messages[1])).toBe("turn-1");
+    expect(codexAgentTextDeltaFromMessage(messages[2])).toEqual({
+      itemId: "item-1",
+      text: "hel",
+    });
+    expect(codexAgentTextDeltaFromMessage(messages[3])).toEqual({
+      itemId: "item-1",
+      text: "lo",
+    });
+    expect(codexAgentFinalTextFromMessage(messages[4])).toEqual({
+      itemId: "item-1",
+      text: "hello",
+    });
+    expect(isCodexTurnCompletedMessage(messages[5])).toBe(true);
   });
 
   it("keeps invalid lines visible for diagnostics", () => {

@@ -77,6 +77,26 @@ export function createCodexThreadStartRequest(
   };
 }
 
+export function createCodexTurnStartRequest(
+  id: CodexRpcId,
+  threadId: string,
+  text: string,
+): CodexRpcRequest {
+  return {
+    id,
+    method: "turn/start",
+    params: {
+      threadId,
+      input: [
+        {
+          type: "text",
+          text,
+        },
+      ],
+    },
+  };
+}
+
 export function encodeCodexRpcMessage(message: CodexRpcOutboundMessage): string {
   return `${JSON.stringify(message)}\n`;
 }
@@ -139,6 +159,95 @@ export function codexErrorMessageFromMessage(message: CodexRpcParsedMessage): st
 
   const error = message.value.error;
   return typeof error.message === "string" ? error.message : "Codex app-server request failed";
+}
+
+export function codexTurnIdFromMessage(message: CodexRpcParsedMessage): string {
+  if (message.kind !== "response" && message.kind !== "notification") {
+    return "";
+  }
+
+  const value = message.value;
+  const result = isRecord(value) ? value.result : undefined;
+  const params = isRecord(value) ? value.params : undefined;
+  const turnFromResult = turnIdFromContainer(result);
+  if (turnFromResult) {
+    return turnFromResult;
+  }
+
+  return turnIdFromContainer(params);
+}
+
+export function isCodexTurnCompletedMessage(message: CodexRpcParsedMessage): boolean {
+  return message.kind === "notification"
+    && (message.method === "turn/completed" || message.method === "turn/finished");
+}
+
+export function isCodexTurnFailedMessage(message: CodexRpcParsedMessage): boolean {
+  return message.kind === "notification"
+    && (message.method === "turn/failed" || message.method === "turn/error");
+}
+
+export type CodexAgentTextDelta = {
+  itemId: string;
+  text: string;
+};
+
+export function codexAgentTextDeltaFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexAgentTextDelta | null {
+  if (
+    message.kind !== "notification"
+    || (
+      message.method !== "item/agentMessage/delta"
+      && message.method !== "item/assistantMessage/delta"
+    )
+  ) {
+    return null;
+  }
+
+  const params = messageParams(message);
+  const text = firstStringField(params, ["delta", "text", "content"]);
+  if (!text) {
+    return null;
+  }
+
+  return {
+    itemId: agentItemIdFromContainer(params),
+    text,
+  };
+}
+
+export type CodexAgentFinalText = {
+  itemId: string;
+  text: string;
+};
+
+export function codexAgentFinalTextFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexAgentFinalText | null {
+  if (
+    message.kind !== "notification"
+    || message.method !== "item/completed"
+  ) {
+    return null;
+  }
+
+  const params = messageParams(message);
+  const item = isRecord(params.item) ? params.item : params;
+  const type = typeof item.type === "string" ? item.type : "";
+  if (type && type !== "agentMessage" && type !== "assistantMessage") {
+    return null;
+  }
+
+  const text = textFromMessageContainer(item);
+  if (!text) {
+    return null;
+  }
+
+  return {
+    itemId: agentItemIdFromContainer(params),
+    text,
+  };
 }
 
 function parseCodexRpcLine(line: string): CodexRpcParsedMessage {
@@ -249,6 +358,71 @@ function threadIdFromContainer(value: unknown): string {
   }
 
   return typeof value.threadId === "string" ? value.threadId : "";
+}
+
+function turnIdFromContainer(value: unknown): string {
+  if (!isRecord(value)) {
+    return "";
+  }
+
+  const turn = value.turn;
+  if (isRecord(turn) && typeof turn.id === "string") {
+    return turn.id;
+  }
+
+  return typeof value.turnId === "string" ? value.turnId : "";
+}
+
+function agentItemIdFromContainer(value: Record<string, unknown>): string {
+  if (typeof value.itemId === "string") {
+    return value.itemId;
+  }
+
+  const item = value.item;
+  if (isRecord(item) && typeof item.id === "string") {
+    return item.id;
+  }
+
+  return "";
+}
+
+function messageParams(message: CodexRpcParsedMessage): Record<string, unknown> {
+  if (!isRecord(message.value) || !isRecord(message.value.params)) {
+    return {};
+  }
+
+  return message.value.params;
+}
+
+function firstStringField(
+  value: Record<string, unknown>,
+  keys: string[],
+): string {
+  for (const key of keys) {
+    const fieldValue = value[key];
+    if (typeof fieldValue === "string") {
+      return fieldValue;
+    }
+  }
+
+  return "";
+}
+
+function textFromMessageContainer(value: Record<string, unknown>): string {
+  const direct = firstStringField(value, ["text", "message", "content"]);
+  if (direct) {
+    return direct;
+  }
+
+  const content = value.content;
+  if (!Array.isArray(content)) {
+    return "";
+  }
+
+  return content
+    .map((part) => isRecord(part) ? firstStringField(part, ["text", "content"]) : "")
+    .filter(Boolean)
+    .join("");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

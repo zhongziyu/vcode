@@ -17,15 +17,33 @@
   export let onNewSession: () => void | Promise<void> = () => {};
   export let onStop: (sessionId: string) => void | Promise<void> = () => {};
   export let onActivate: (sessionId: string) => void | Promise<void> = () => {};
+  export let onSend: (sessionId: string, text: string) => void | Promise<void> = () => {};
 
   let sessions: AgentWorkspaceSession[] = [];
   let activeSession: AgentWorkspaceSession | null = null;
   let composerText = "";
   let canStop = false;
+  let canSend = false;
 
   $: sessions = agentWorkspaceSessions(workspace);
   $: activeSession = activeAgentWorkspaceSession(workspace);
   $: canStop = Boolean(activeSession && activeSession.status === "running");
+  $: canSend = Boolean(
+    activeSession
+    && activeSession.status === "running"
+    && activeSession.protocol.status === "threadReady"
+    && activeSession.protocol.threadId,
+  );
+
+  async function submitComposer() {
+    if (!activeSession || !canSend || !composerText.trim()) {
+      return;
+    }
+
+    const text = composerText.trim();
+    composerText = "";
+    await onSend(activeSession.sessionId, text);
+  }
 </script>
 
 <aside class="agent-panel" aria-label="Codex">
@@ -86,10 +104,11 @@
       <AgentTranscript discovery={workspace.discovery} session={activeSession} />
       <AgentComposer
         value={composerText}
-        disabled={true}
+        disabled={!canSend}
         onChange={(value) => {
           composerText = value;
         }}
+        onSubmit={submitComposer}
       />
     </div>
     {#if sessions.length > 1}

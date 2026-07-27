@@ -8,6 +8,7 @@ import {
   beginAgentDiscovery,
   beginAgentProtocolBootstrap,
   beginAgentSessionStart,
+  beginAgentTurn,
   createAgentWorkspaceSession,
   createAgentWorkspaceState,
   hideAgentWorkspace,
@@ -241,6 +242,74 @@ describe("agentWorkspaceModel", () => {
       status: "failed",
       message: "bad init",
     });
+  });
+
+  it("tracks read only Codex turns and assistant message deltas", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n",
+    });
+
+    state = beginAgentTurn(state, "agent-1", "hello", 3);
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "turnRunning",
+      message: "Codex is responding",
+      activeTurnRequestId: 3,
+    });
+    expect(state.sessionsById["agent-1"].protocol.chatMessages).toEqual([
+      {
+        messageId: "chat-1",
+        role: "user",
+        text: "hello",
+        status: "complete",
+      },
+    ]);
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: [
+        "{\"id\":3,\"result\":{\"turn\":{\"id\":\"turn-1\"}}}",
+        "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"turn-1\"}}}",
+        "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"item-1\",\"delta\":\"he\"}}",
+        "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"item-1\",\"delta\":\"llo\"}}",
+        "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"turn-1\"}}}",
+      ].join("\n") + "\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "threadReady",
+      message: "Codex thread ready",
+      activeTurnId: "",
+      activeTurnRequestId: 0,
+    });
+    expect(state.sessionsById["agent-1"].protocol.chatMessages).toEqual([
+      {
+        messageId: "chat-1",
+        role: "user",
+        text: "hello",
+        status: "complete",
+      },
+      {
+        messageId: "chat-2",
+        role: "assistant",
+        text: "hello",
+        status: "complete",
+      },
+    ]);
   });
 
   it("records app-server start failures", () => {

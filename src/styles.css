@@ -919,6 +919,71 @@ textarea {
   font-size: 12px;
 }
 
+.agent-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 10px 0 0;
+}
+
+.agent-chat-message {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #2d2d30;
+  border-radius: 5px;
+  background: #1f1f1f;
+  color: #d4d4d4;
+}
+
+.agent-chat-message.user {
+  background: #252a30;
+  border-color: #33424d;
+}
+
+.agent-chat-message.assistant {
+  background: #202020;
+}
+
+.agent-chat-message.failed {
+  border-color: #6f3a32;
+}
+
+.agent-chat-message header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 5px;
+  color: #9cdcfe;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.agent-chat-message header span,
+.agent-chat-message header small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-chat-message header small {
+  flex: 0 0 auto;
+  color: #969696;
+  font-weight: 500;
+}
+
+.agent-chat-message p {
+  margin: 0;
+  color: #d4d4d4;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .agent-protocol-log {
   display: flex;
   flex-direction: column;
