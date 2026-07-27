@@ -44,6 +44,29 @@
         : false,
     };
   }
+
+  function formatThreadActivity(session: AgentWorkspaceSession) {
+    const activity = session.protocol.threadActivity;
+    if (!activity.activeFlags.length) {
+      return activity.type;
+    }
+
+    return `${activity.type} (${activity.activeFlags.join(", ")})`;
+  }
+
+  function formatTokenUsage(session: AgentWorkspaceSession) {
+    const usage = session.protocol.tokenUsage;
+    if (!usage) {
+      return "No usage";
+    }
+
+    const total = usage.totalTokens.toLocaleString();
+    const output = usage.outputTokens.toLocaleString();
+    const reasoning = usage.reasoningOutputTokens > 0
+      ? ` - ${usage.reasoningOutputTokens.toLocaleString()} reasoning`
+      : "";
+    return `${total} total - ${output} out${reasoning}`;
+  }
 </script>
 
 <div class="agent-transcript" bind:this={transcriptElement}>
@@ -80,6 +103,14 @@
       <div>
         <span>Protocol</span>
         <strong>{session.protocol.message}</strong>
+      </div>
+      <div>
+        <span>Thread</span>
+        <strong>{formatThreadActivity(session)}</strong>
+      </div>
+      <div>
+        <span>Tokens</span>
+        <strong>{formatTokenUsage(session)}</strong>
       </div>
     </section>
     {#if session.protocol.chatMessages.length > 0}

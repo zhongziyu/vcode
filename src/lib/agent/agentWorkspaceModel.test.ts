@@ -266,6 +266,10 @@ describe("agentWorkspaceModel", () => {
     expect(state.sessionsById["agent-1"].protocol).toMatchObject({
       status: "turnRunning",
       message: "Codex is responding",
+      threadActivity: {
+        type: "active",
+        activeFlags: [],
+      },
       activeTurnRequestId: 3,
     });
     expect(state.sessionsById["agent-1"].protocol.chatMessages).toEqual([
@@ -284,8 +288,11 @@ describe("agentWorkspaceModel", () => {
       data: [
         "{\"id\":3,\"result\":{\"turn\":{\"id\":\"turn-1\"}}}",
         "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"turn-1\"}}}",
+        "{\"method\":\"thread/status/changed\",\"params\":{\"threadId\":\"thread-1\",\"status\":{\"type\":\"active\",\"activeFlags\":[\"thinking\"]}}}",
         "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"item-1\",\"delta\":\"he\"}}",
         "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"item-1\",\"delta\":\"llo\"}}",
+        "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"tokenUsage\":{\"total\":{\"totalTokens\":123,\"inputTokens\":100,\"cachedInputTokens\":80,\"outputTokens\":23,\"reasoningOutputTokens\":5},\"modelContextWindow\":1000}}}",
+        "{\"method\":\"thread/status/changed\",\"params\":{\"threadId\":\"thread-1\",\"status\":{\"type\":\"idle\"}}}",
         "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"turn-1\"}}}",
       ].join("\n") + "\n",
     });
@@ -293,6 +300,18 @@ describe("agentWorkspaceModel", () => {
     expect(state.sessionsById["agent-1"].protocol).toMatchObject({
       status: "threadReady",
       message: "Codex thread ready",
+      threadActivity: {
+        type: "idle",
+        activeFlags: [],
+      },
+      tokenUsage: {
+        totalTokens: 123,
+        inputTokens: 100,
+        cachedInputTokens: 80,
+        outputTokens: 23,
+        reasoningOutputTokens: 5,
+        modelContextWindow: 1000,
+      },
       activeTurnId: "",
       activeTurnRequestId: 0,
     });

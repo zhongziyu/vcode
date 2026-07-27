@@ -2,7 +2,9 @@ import {
   codexAgentFinalTextFromMessage,
   codexAgentTextDeltaFromMessage,
   codexErrorMessageFromMessage,
+  codexThreadActivityFromMessage,
   codexThreadIdFromMessage,
+  codexTokenUsageFromMessage,
   codexTurnIdFromMessage,
   isCodexTurnCompletedMessage,
   isCodexTurnFailedMessage,
@@ -10,6 +12,7 @@ import {
   summarizeCodexOutboundMessage,
   type CodexRpcOutboundMessage,
   type CodexRpcParsedMessage,
+  type CodexTokenUsage,
 } from "./codexAppServerProtocol";
 
 export type AgentProvider = "codex";
@@ -97,10 +100,17 @@ export type AgentChatMessage = {
   status: AgentChatMessageStatus;
 };
 
+export type AgentThreadActivity = {
+  type: string;
+  activeFlags: string[];
+};
+
 export type AgentProtocolState = {
   status: AgentProtocolStatus;
   message: string;
   threadId: string;
+  threadActivity: AgentThreadActivity;
+  tokenUsage: CodexTokenUsage | null;
   activeTurnId: string;
   activeTurnRequestId: number;
   initializeRequestId: number;
@@ -199,6 +209,11 @@ export function createAgentProtocolState(): AgentProtocolState {
     status: "idle",
     message: "Not initialized",
     threadId: "",
+    threadActivity: {
+      type: "idle",
+      activeFlags: [],
+    },
+    tokenUsage: null,
     activeTurnId: "",
     activeTurnRequestId: 0,
     initializeRequestId: 0,
@@ -476,6 +491,10 @@ export function beginAgentTurn(
         ...session.protocol,
         status: "turnRunning",
         message: "Codex is responding",
+        threadActivity: {
+          type: "active",
+          activeFlags: [],
+        },
         activeTurnId: "",
         activeTurnRequestId: turnRequestId,
       },
@@ -752,6 +771,14 @@ function applyParsedProtocolMessage(
     };
   }
 
+  const tokenUsage = codexTokenUsageFromMessage(message);
+  if (tokenUsage) {
+    return {
+      ...protocol,
+      tokenUsage,
+    };
+  }
+
   const agentDelta = codexAgentTextDeltaFromMessage(message);
   if (agentDelta) {
     return appendAssistantText(protocol, agentDelta.itemId, agentDelta.text, "streaming");
@@ -772,6 +799,10 @@ function applyParsedProtocolMessage(
       ...completeStreamingAssistantMessages(protocol, "failed"),
       status: "failed",
       message: "Codex turn failed",
+      threadActivity: {
+        type: "idle",
+        activeFlags: [],
+      },
       activeTurnId: "",
     };
   }
@@ -781,6 +812,10 @@ function applyParsedProtocolMessage(
       ...completeStreamingAssistantMessages(protocol, "complete"),
       status: "threadReady",
       message: "Codex thread ready",
+      threadActivity: {
+        type: "idle",
+        activeFlags: [],
+      },
       activeTurnId: "",
       activeTurnRequestId: 0,
     };
@@ -794,6 +829,11 @@ function applyParsedProtocolMessage(
       message: "Codex thread ready",
       threadId,
     };
+  }
+
+  const threadActivity = codexThreadActivityFromMessage(message);
+  if (threadActivity) {
+    return applyThreadActivity(protocol, threadActivity);
   }
 
   const turnId = codexTurnIdFromMessage(message);
@@ -828,6 +868,39 @@ function trimProtocolMessages(messages: AgentProtocolMessage[]): AgentProtocolMe
   }
 
   return messages.slice(messages.length - MAX_AGENT_PROTOCOL_MESSAGES);
+}
+
+function applyThreadActivity(
+  protocol: AgentProtocolState,
+  threadActivity: AgentThreadActivity,
+): AgentProtocolState {
+  const nextProtocol = {
+    ...protocol,
+    threadActivity,
+  };
+  if (protocol.status === "failed") {
+    return nextProtocol;
+  }
+
+  if (threadActivity.type === "active") {
+    return {
+      ...nextProtocol,
+      status: "turnRunning",
+      message: protocol.activeTurnRequestId > 0
+        ? "Codex is responding"
+        : "Codex is active",
+    };
+  }
+
+  if (threadActivity.type === "idle" && protocol.activeTurnRequestId === 0 && protocol.threadId) {
+    return {
+      ...nextProtocol,
+      status: "threadReady",
+      message: "Codex thread ready",
+    };
+  }
+
+  return nextProtocol;
 }
 
 function appendChatMessage(

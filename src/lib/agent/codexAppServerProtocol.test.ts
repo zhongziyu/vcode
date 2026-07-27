@@ -3,7 +3,9 @@ import {
   codexAgentFinalTextFromMessage,
   codexAgentTextDeltaFromMessage,
   codexErrorMessageFromMessage,
+  codexThreadActivityFromMessage,
   codexThreadIdFromMessage,
+  codexTokenUsageFromMessage,
   codexTurnIdFromMessage,
   createCodexInitializedNotification,
   createCodexInitializeRequest,
@@ -131,6 +133,29 @@ describe("codexAppServerProtocol", () => {
       text: "hello",
     });
     expect(isCodexTurnCompletedMessage(messages[5])).toBe(true);
+  });
+
+  it("extracts thread activity and token usage events", () => {
+    const messages = parseCodexRpcStream(
+      "",
+      [
+        "{\"method\":\"thread/status/changed\",\"params\":{\"threadId\":\"thread-1\",\"status\":{\"type\":\"active\",\"activeFlags\":[\"thinking\"]}}}",
+        "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"thread-1\",\"tokenUsage\":{\"total\":{\"totalTokens\":9951,\"inputTokens\":9937,\"cachedInputTokens\":7552,\"outputTokens\":14,\"reasoningOutputTokens\":0},\"last\":{\"totalTokens\":9951},\"modelContextWindow\":258400}}}",
+      ].join("\n") + "\n",
+    ).messages;
+
+    expect(codexThreadActivityFromMessage(messages[0])).toEqual({
+      type: "active",
+      activeFlags: ["thinking"],
+    });
+    expect(codexTokenUsageFromMessage(messages[1])).toEqual({
+      totalTokens: 9951,
+      inputTokens: 9937,
+      cachedInputTokens: 7552,
+      outputTokens: 14,
+      reasoningOutputTokens: 0,
+      modelContextWindow: 258400,
+    });
   });
 
   it("keeps invalid lines visible for diagnostics", () => {

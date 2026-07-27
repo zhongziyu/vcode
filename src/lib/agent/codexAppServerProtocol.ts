@@ -161,6 +161,62 @@ export function codexErrorMessageFromMessage(message: CodexRpcParsedMessage): st
   return typeof error.message === "string" ? error.message : "Codex app-server request failed";
 }
 
+export type CodexThreadActivity = {
+  type: string;
+  activeFlags: string[];
+};
+
+export function codexThreadActivityFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexThreadActivity | null {
+  if (message.kind === "notification" && message.method === "thread/status/changed") {
+    return threadActivityFromStatusContainer(messageParams(message));
+  }
+
+  if (message.kind !== "response" && message.method !== "thread/started") {
+    return null;
+  }
+
+  const value = message.value;
+  const result = isRecord(value) ? value.result : undefined;
+  const params = isRecord(value) ? value.params : undefined;
+  return threadActivityFromThreadContainer(result)
+    ?? threadActivityFromThreadContainer(params);
+}
+
+export type CodexTokenUsage = {
+  totalTokens: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+  modelContextWindow: number | null;
+};
+
+export function codexTokenUsageFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexTokenUsage | null {
+  if (message.kind !== "notification" || message.method !== "thread/tokenUsage/updated") {
+    return null;
+  }
+
+  const params = messageParams(message);
+  const tokenUsage = isRecord(params.tokenUsage) ? params.tokenUsage : null;
+  const total = tokenUsage && isRecord(tokenUsage.total) ? tokenUsage.total : null;
+  if (!total) {
+    return null;
+  }
+
+  return {
+    totalTokens: numberField(total, "totalTokens"),
+    inputTokens: numberField(total, "inputTokens"),
+    cachedInputTokens: numberField(total, "cachedInputTokens"),
+    outputTokens: numberField(total, "outputTokens"),
+    reasoningOutputTokens: numberField(total, "reasoningOutputTokens"),
+    modelContextWindow: numberOrNull(tokenUsage.modelContextWindow),
+  };
+}
+
 export function codexTurnIdFromMessage(message: CodexRpcParsedMessage): string {
   if (message.kind !== "response" && message.kind !== "notification") {
     return "";
@@ -360,6 +416,32 @@ function threadIdFromContainer(value: unknown): string {
   return typeof value.threadId === "string" ? value.threadId : "";
 }
 
+function threadActivityFromThreadContainer(value: unknown): CodexThreadActivity | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const thread = isRecord(value.thread) ? value.thread : value;
+  return threadActivityFromStatusContainer(thread);
+}
+
+function threadActivityFromStatusContainer(value: unknown): CodexThreadActivity | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const status = isRecord(value.status) ? value.status : value;
+  const type = typeof status.type === "string" ? status.type : "";
+  if (!type) {
+    return null;
+  }
+
+  return {
+    type,
+    activeFlags: stringArray(status.activeFlags),
+  };
+}
+
 function turnIdFromContainer(value: unknown): string {
   if (!isRecord(value)) {
     return "";
@@ -423,6 +505,22 @@ function textFromMessageContainer(value: Record<string, unknown>): string {
     .map((part) => isRecord(part) ? firstStringField(part, ["text", "content"]) : "")
     .filter(Boolean)
     .join("");
+}
+
+function stringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value.filter((entry): entry is string => typeof entry === "string");
+}
+
+function numberField(value: Record<string, unknown>, key: string): number {
+  return numberOrNull(value[key]) ?? 0;
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
