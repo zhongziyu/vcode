@@ -28,6 +28,30 @@
     return `${total} total - ${output} out${reasoning}`;
   }
 
+  function formatThreadSettings(session: AgentWorkspaceSession) {
+    const settings = session.protocol.effectiveThreadSettings;
+    if (settings) {
+      const network = settings.networkAccess === null
+        ? "network unknown"
+        : `network ${settings.networkAccess ? "on" : "off"}`;
+      return [
+        settings.model || "model unknown",
+        settings.reasoningEffort || "effort unknown",
+        settings.sandbox || "sandbox unknown",
+        network,
+        settings.approvalsReviewer || settings.approvalPolicy || "",
+      ].filter(Boolean).join(" - ");
+    }
+
+    const requested = session.protocol.requestedThreadSettings;
+    return [
+      requested.approvalProfile,
+      requested.sandbox,
+      `network ${requested.networkAccess ? "on" : "off"}`,
+      requested.approvalsReviewer,
+    ].join(" - ");
+  }
+
   function closeFromBackdrop(event: MouseEvent) {
     if (event.target === event.currentTarget) {
       void onClose();
@@ -73,6 +97,10 @@
           <div>
             <span>Tokens</span>
             <strong>{formatTokenUsage(session)}</strong>
+          </div>
+          <div>
+            <span>Settings</span>
+            <strong>{formatThreadSettings(session)}</strong>
           </div>
         </section>
 

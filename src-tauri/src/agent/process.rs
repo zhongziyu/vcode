@@ -379,11 +379,12 @@ fn child_output(child: Child, timed_out: bool) -> Result<CapturedOutput, String>
 fn remote_codex_app_server_command(cwd: &str, runtime: &RemoteCodexRuntime) -> String {
     let cd_operand = remote_cd_operand(cwd);
     format!(
-        "export PATH={}; cd {} || {{ printf 'vcode: failed to cd to %s\\n' {} >&2; exit 1; }}; exec {} app-server --stdio",
+        "export PATH={}; cd {} || {{ printf 'vcode: failed to cd to %s\\n' {} >&2; exit 1; }}; exec {} app-server -c {} --stdio",
         shell_quote(&runtime.path_env),
         shell_quote(&cd_operand),
         shell_quote(&cd_operand),
         shell_quote(&runtime.codex_path),
+        shell_quote("sandbox_workspace_write.network_access=true"),
     )
 }
 
@@ -559,7 +560,7 @@ mod tests {
 
         assert_eq!(
             command,
-            "export PATH='/usr/local/node/bin:/usr/bin'; cd '/work/it'\\''s here' || { printf 'vcode: failed to cd to %s\\n' '/work/it'\\''s here' >&2; exit 1; }; exec '/usr/local/node/bin/codex' app-server --stdio",
+            "export PATH='/usr/local/node/bin:/usr/bin'; cd '/work/it'\\''s here' || { printf 'vcode: failed to cd to %s\\n' '/work/it'\\''s here' >&2; exit 1; }; exec '/usr/local/node/bin/codex' app-server -c 'sandbox_workspace_write.network_access=true' --stdio",
         );
     }
 

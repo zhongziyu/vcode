@@ -7,9 +7,11 @@ import {
   codexThreadIdFromMessage,
   codexThreadListFromMessage,
   codexThreadReadFromMessage,
+  codexThreadRuntimeSettingsFromMessage,
   codexThreadTurnsListFromMessage,
   codexTokenUsageFromMessage,
   codexTurnIdFromMessage,
+  codexThreadStartSettingsForProfile,
   createCodexInitializedNotification,
   createCodexInitializeRequest,
   createCodexThreadListRequest,
@@ -33,7 +35,7 @@ describe("codexAppServerProtocol", () => {
     );
   });
 
-  it("starts temporary read only threads in the requested cwd", () => {
+  it("starts persistent workspace-write threads in the requested cwd", () => {
     const request = createCodexThreadStartRequest(2, "/work/project");
 
     expect(request).toEqual({
@@ -41,13 +43,36 @@ describe("codexAppServerProtocol", () => {
       method: "thread/start",
       params: {
         cwd: "/work/project",
-        ephemeral: true,
-        approvalPolicy: "never",
-        sandbox: "read-only",
+        ephemeral: false,
+        approvalPolicy: "on-request",
+        approvalsReviewer: "auto_review",
+        sandbox: "workspace-write",
         personality: "pragmatic",
         serviceName: "vcode",
       },
     });
+  });
+
+  it("maps approval profiles to Codex app-server thread settings", () => {
+    expect(createCodexThreadStartRequest(2, "/work", codexThreadStartSettingsForProfile("ask")))
+      .toMatchObject({
+        params: {
+          approvalPolicy: "untrusted",
+          approvalsReviewer: "user",
+          sandbox: "workspace-write",
+          ephemeral: false,
+        },
+      });
+
+    expect(createCodexThreadStartRequest(3, "/work", codexThreadStartSettingsForProfile("full")))
+      .toMatchObject({
+        params: {
+          approvalPolicy: "never",
+          approvalsReviewer: "user",
+          sandbox: "danger-full-access",
+          ephemeral: false,
+        },
+      });
   });
 
   it("omits dot cwd because the remote process is already started there", () => {
@@ -55,9 +80,10 @@ describe("codexAppServerProtocol", () => {
       id: 2,
       method: "thread/start",
       params: {
-        ephemeral: true,
-        approvalPolicy: "never",
-        sandbox: "read-only",
+        ephemeral: false,
+        approvalPolicy: "on-request",
+        approvalsReviewer: "auto_review",
+        sandbox: "workspace-write",
         personality: "pragmatic",
         serviceName: "vcode",
       },
@@ -201,6 +227,42 @@ describe("codexAppServerProtocol", () => {
       outputTokens: 14,
       reasoningOutputTokens: 0,
       modelContextWindow: 258400,
+    });
+  });
+
+  it("extracts effective thread runtime settings from thread start responses", () => {
+    const message = parseCodexRpcStream(
+      "",
+      JSON.stringify({
+        id: 2,
+        result: {
+          thread: { id: "thread-1" },
+          model: "gpt-5.5",
+          modelProvider: "tabcode",
+          serviceTier: null,
+          approvalPolicy: "on-request",
+          approvalsReviewer: "auto_review",
+          sandbox: {
+            type: "workspaceWrite",
+            writableRoots: ["/work"],
+            networkAccess: true,
+            excludeTmpdirEnvVar: false,
+            excludeSlashTmp: false,
+          },
+          reasoningEffort: "high",
+        },
+      }) + "\n",
+    ).messages[0];
+
+    expect(codexThreadRuntimeSettingsFromMessage(message)).toEqual({
+      model: "gpt-5.5",
+      modelProvider: "tabcode",
+      serviceTier: null,
+      approvalPolicy: "on-request",
+      approvalsReviewer: "auto_review",
+      sandbox: "workspace-write",
+      networkAccess: true,
+      reasoningEffort: "high",
     });
   });
 

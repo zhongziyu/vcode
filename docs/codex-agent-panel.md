@@ -87,6 +87,8 @@ Implemented path:
 
 Current boundary:
 
+- New vcode chats are persistent app-server threads, so completed chats can
+  flow back into the remote Codex history list.
 - History viewing does not replace or resume the active live thread.
 - A history list/read failure is contained inside the history UI state and does
   not mark the active chat as failed.
@@ -102,6 +104,13 @@ Current boundary:
 - Keep Codex credentials on the remote host.
 - Never read remote `~/.codex` auth files.
 - Never auto-edit remote Codex config.
+- Start remote app-server with workspace-write network access enabled through
+  Codex's `sandbox_workspace_write.network_access=true` config override.
+- Start normal vcode threads with `sandbox: "workspace-write"` and persistent
+  history. The approval profile selector currently maps to:
+  - Ask for approval: `approvalPolicy: "untrusted"`, reviewer `user`
+  - Approve for me: `approvalPolicy: "on-request"`, reviewer `auto_review`
+  - Full access: `approvalPolicy: "never"`, sandbox `danger-full-access`
 - Treat agent file writes as external remote changes.
 - Reuse existing save-conflict and dirty-buffer checks before saving.
 - Show git status/diff after an agent turn when the cwd is inside a git repo.

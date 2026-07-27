@@ -6,6 +6,8 @@ import {
   codexThreadIdFromMessage,
   codexThreadListFromMessage,
   codexThreadReadFromMessage,
+  codexThreadRuntimeSettingsFromMessage,
+  codexThreadStartSettingsForProfile,
   codexThreadTurnsListFromMessage,
   codexTokenUsageFromMessage,
   codexTurnIdFromMessage,
@@ -16,6 +18,8 @@ import {
   type CodexRpcOutboundMessage,
   type CodexRpcParsedMessage,
   type CodexThreadHistoryMessage,
+  type CodexThreadRuntimeSettings,
+  type CodexThreadStartSettings,
   type CodexThreadSummary,
   type CodexTokenUsage,
 } from "./codexAppServerProtocol";
@@ -143,8 +147,11 @@ export type AgentProtocolState = {
   threadId: string;
   threadActivity: AgentThreadActivity;
   tokenUsage: CodexTokenUsage | null;
+  requestedThreadSettings: CodexThreadStartSettings;
+  effectiveThreadSettings: CodexThreadRuntimeSettings | null;
   activeTurnId: string;
   activeTurnRequestId: number;
+  completedTurnCount: number;
   initializeRequestId: number;
   threadStartRequestId: number;
   nextRequestId: number;
@@ -239,7 +246,9 @@ export function createAgentDiscoveryState(): AgentDiscoveryState {
   };
 }
 
-export function createAgentProtocolState(): AgentProtocolState {
+export function createAgentProtocolState(
+  requestedThreadSettings: CodexThreadStartSettings = codexThreadStartSettingsForProfile(),
+): AgentProtocolState {
   return {
     status: "idle",
     message: "Not initialized",
@@ -249,8 +258,11 @@ export function createAgentProtocolState(): AgentProtocolState {
       activeFlags: [],
     },
     tokenUsage: null,
+    requestedThreadSettings,
+    effectiveThreadSettings: null,
     activeTurnId: "",
     activeTurnRequestId: 0,
+    completedTurnCount: 0,
     initializeRequestId: 0,
     threadStartRequestId: 0,
     nextRequestId: 1,
@@ -335,6 +347,7 @@ export function createAgentWorkspaceSession(
   state: AgentWorkspaceState,
   connection: AgentConnectionSnapshot,
   cwd: string,
+  threadSettings: CodexThreadStartSettings = codexThreadStartSettingsForProfile(),
 ): AgentWorkspaceCreateResult {
   const ordinal = state.nextOrdinal;
   const sessionId = `agent-${ordinal}`;
@@ -351,7 +364,7 @@ export function createAgentWorkspaceSession(
     message: "Ready",
     conversationView: "historyList",
     hasLiveThreadEntry: false,
-    protocol: createAgentProtocolState(),
+    protocol: createAgentProtocolState(threadSettings),
     outputs: [],
     lastOutputSerial: 0,
   };
@@ -395,7 +408,7 @@ export function beginAgentSessionStart(
     ...session,
     status: "starting",
     message: "Starting Codex app-server",
-    protocol: createAgentProtocolState(),
+    protocol: createAgentProtocolState(session.protocol.requestedThreadSettings),
     outputs: [],
     lastOutputSerial: 0,
   }));
@@ -483,7 +496,7 @@ export function markAgentProtocolThreadStarting(
     protocol: {
       ...session.protocol,
       status: "startingThread",
-      message: "Starting read-only Codex thread",
+      message: "Starting Codex thread",
       threadId: "",
       threadStartRequestId,
     },
@@ -1155,16 +1168,21 @@ function applyParsedProtocolMessage(
       },
       activeTurnId: "",
       activeTurnRequestId: 0,
+      completedTurnCount: protocol.completedTurnCount + 1,
     };
   }
 
   const threadId = codexThreadIdFromMessage(message);
   if (threadId && isThreadReadyMessage(protocol, message)) {
+    const effectiveThreadSettings = codexThreadRuntimeSettingsFromMessage(message)
+      ?? protocol.effectiveThreadSettings;
+
     return {
       ...protocol,
       status: "threadReady",
       message: "Codex thread ready",
       threadId,
+      effectiveThreadSettings,
     };
   }
 

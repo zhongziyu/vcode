@@ -27,6 +27,60 @@ export type CodexRpcParseResult = {
   pending: string;
 };
 
+export type CodexApprovalProfile = "ask" | "approve" | "full";
+export type CodexApprovalPolicy = "untrusted" | "on-request" | "never";
+export type CodexApprovalsReviewer = "user" | "auto_review";
+export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
+
+export type CodexThreadStartSettings = {
+  approvalProfile: CodexApprovalProfile;
+  approvalPolicy: CodexApprovalPolicy;
+  approvalsReviewer: CodexApprovalsReviewer;
+  sandbox: CodexSandboxMode;
+  networkAccess: boolean;
+  ephemeral: boolean;
+};
+
+export type CodexThreadRuntimeSettings = {
+  model: string;
+  modelProvider: string;
+  serviceTier: string | null;
+  approvalPolicy: string;
+  approvalsReviewer: string;
+  sandbox: string;
+  networkAccess: boolean | null;
+  reasoningEffort: string | null;
+};
+
+export const DEFAULT_CODEX_APPROVAL_PROFILE: CodexApprovalProfile = "approve";
+
+const CODEX_APPROVAL_PROFILE_SETTINGS: Record<CodexApprovalProfile, CodexThreadStartSettings> = {
+  ask: {
+    approvalProfile: "ask",
+    approvalPolicy: "untrusted",
+    approvalsReviewer: "user",
+    sandbox: "workspace-write",
+    networkAccess: true,
+    ephemeral: false,
+  },
+  approve: {
+    approvalProfile: "approve",
+    approvalPolicy: "on-request",
+    approvalsReviewer: "auto_review",
+    sandbox: "workspace-write",
+    networkAccess: true,
+    ephemeral: false,
+  },
+  full: {
+    approvalProfile: "full",
+    approvalPolicy: "never",
+    approvalsReviewer: "user",
+    sandbox: "danger-full-access",
+    networkAccess: true,
+    ephemeral: false,
+  },
+};
+
 export type CodexThreadListRequestOptions = {
   cursor?: string | null;
   limit?: number;
@@ -113,14 +167,24 @@ export function createCodexInitializedNotification(): CodexRpcNotification {
   };
 }
 
+export function codexThreadStartSettingsForProfile(
+  profile: CodexApprovalProfile = DEFAULT_CODEX_APPROVAL_PROFILE,
+): CodexThreadStartSettings {
+  return {
+    ...CODEX_APPROVAL_PROFILE_SETTINGS[profile],
+  };
+}
+
 export function createCodexThreadStartRequest(
   id: CodexRpcId,
   cwd: string,
+  settings: CodexThreadStartSettings = codexThreadStartSettingsForProfile(),
 ): CodexRpcRequest {
   const params: Record<string, unknown> = {
-    ephemeral: true,
-    approvalPolicy: "never",
-    sandbox: "read-only",
+    ephemeral: settings.ephemeral,
+    approvalPolicy: settings.approvalPolicy,
+    approvalsReviewer: settings.approvalsReviewer,
+    sandbox: settings.sandbox,
     personality: "pragmatic",
     serviceName: "vcode",
   };
@@ -397,6 +461,39 @@ export function codexTokenUsageFromMessage(
   };
 }
 
+export function codexThreadRuntimeSettingsFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexThreadRuntimeSettings | null {
+  if (message.kind !== "response" && message.kind !== "notification") {
+    return null;
+  }
+
+  const container = messageResultOrParams(message);
+  if (!isRecord(container)) {
+    return null;
+  }
+
+  const sandbox = sandboxModeFromValue(container.sandbox);
+  const hasSettings = Boolean(
+    firstStringField(container, ["model", "modelProvider", "approvalPolicy", "approvalsReviewer"])
+      || sandbox,
+  );
+  if (!hasSettings) {
+    return null;
+  }
+
+  return {
+    model: stringField(container, "model"),
+    modelProvider: stringField(container, "modelProvider"),
+    serviceTier: stringOrNull(container.serviceTier),
+    approvalPolicy: approvalPolicyLabel(container.approvalPolicy),
+    approvalsReviewer: stringField(container, "approvalsReviewer"),
+    sandbox,
+    networkAccess: sandboxNetworkAccessFromValue(container.sandbox),
+    reasoningEffort: stringOrNull(container.reasoningEffort),
+  };
+}
+
 export function codexTurnIdFromMessage(message: CodexRpcParsedMessage): string {
   if (message.kind !== "response" && message.kind !== "notification") {
     return "";
@@ -531,6 +628,23 @@ function parsedMessageFromValue(value: unknown, raw: string): CodexRpcParsedMess
     raw,
     value,
   };
+}
+
+function messageResultOrParams(message: CodexRpcParsedMessage): unknown {
+  const value = message.value;
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  if (isRecord(value.result)) {
+    return value.result;
+  }
+
+  if (isRecord(value.params)) {
+    return value.params;
+  }
+
+  return null;
 }
 
 function invalidMessage(
@@ -770,6 +884,61 @@ function firstStringField(
   }
 
   return "";
+}
+
+function stringField(value: Record<string, unknown>, key: string): string {
+  return typeof value[key] === "string" ? value[key] : "";
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function approvalPolicyLabel(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+
+  if (isRecord(value) && isRecord(value.granular)) {
+    return "granular";
+  }
+
+  return "";
+}
+
+function sandboxModeFromValue(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+
+  if (!isRecord(value) || typeof value.type !== "string") {
+    return "";
+  }
+
+  switch (value.type) {
+    case "readOnly":
+      return "read-only";
+    case "workspaceWrite":
+      return "workspace-write";
+    case "dangerFullAccess":
+      return "danger-full-access";
+    case "externalSandbox":
+      return "external-sandbox";
+    default:
+      return value.type;
+  }
+}
+
+function sandboxNetworkAccessFromValue(value: unknown): boolean | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  if (typeof value.networkAccess === "boolean") {
+    return value.networkAccess;
+  }
+
+  return value.type === "dangerFullAccess" ? true : null;
 }
 
 function textFromMessageContainer(value: Record<string, unknown>): string {

@@ -28,6 +28,7 @@ import {
   showAgentHistoryList,
   shouldDetectAgentProvider,
 } from "./agentWorkspaceModel";
+import { codexThreadStartSettingsForProfile } from "./codexAppServerProtocol";
 
 const connection = {
   connectionId: "conn-1",
@@ -65,8 +66,34 @@ describe("agentWorkspaceModel", () => {
       conversationView: "historyList",
       hasLiveThreadEntry: false,
     });
+    expect(created.session.protocol.requestedThreadSettings).toMatchObject({
+      approvalProfile: "approve",
+      approvalPolicy: "on-request",
+      approvalsReviewer: "auto_review",
+      sandbox: "workspace-write",
+      networkAccess: true,
+      ephemeral: false,
+    });
     expect(agentWorkspaceSessions(created.state)).toEqual([created.session]);
     expect(activeAgentWorkspaceSession(created.state)).toEqual(created.session);
+  });
+
+  it("preserves requested Codex thread settings across app-server start", () => {
+    let state = createAgentWorkspaceSession(
+      createAgentWorkspaceState(),
+      connection,
+      "/work/project",
+      codexThreadStartSettingsForProfile("full"),
+    ).state;
+
+    state = beginAgentSessionStart(state, "agent-1");
+
+    expect(state.sessionsById["agent-1"].protocol.requestedThreadSettings).toMatchObject({
+      approvalProfile: "full",
+      approvalPolicy: "never",
+      sandbox: "danger-full-access",
+      ephemeral: false,
+    });
   });
 
   it("tracks app-server start success and output by backend id", () => {
@@ -251,7 +278,7 @@ describe("agentWorkspaceModel", () => {
     });
   });
 
-  it("tracks read only Codex turns and assistant message deltas", () => {
+  it("tracks Codex turns and assistant message deltas", () => {
     let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
     state = resolveAgentSessionStarted(state, "agent-1", {
       agentId: "backend-1",
@@ -325,6 +352,7 @@ describe("agentWorkspaceModel", () => {
       },
       activeTurnId: "",
       activeTurnRequestId: 0,
+      completedTurnCount: 1,
     });
     expect(state.sessionsById["agent-1"].protocol.chatMessages).toEqual([
       {
@@ -340,6 +368,58 @@ describe("agentWorkspaceModel", () => {
         status: "complete",
       },
     ]);
+  });
+
+  it("records effective Codex thread settings from app-server responses", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: JSON.stringify({
+        id: 2,
+        result: {
+          thread: { id: "thread-1" },
+          model: "gpt-5.5",
+          modelProvider: "tabcode",
+          serviceTier: null,
+          approvalPolicy: "on-request",
+          approvalsReviewer: "auto_review",
+          sandbox: {
+            type: "workspaceWrite",
+            writableRoots: ["/work"],
+            networkAccess: true,
+            excludeTmpdirEnvVar: false,
+            excludeSlashTmp: false,
+          },
+          reasoningEffort: "high",
+        },
+      }) + "\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "threadReady",
+      threadId: "thread-1",
+      effectiveThreadSettings: {
+        model: "gpt-5.5",
+        modelProvider: "tabcode",
+        approvalPolicy: "on-request",
+        approvalsReviewer: "auto_review",
+        sandbox: "workspace-write",
+        networkAccess: true,
+        reasoningEffort: "high",
+      },
+    });
   });
 
   it("opens and closes live Codex conversations without dropping their list entry", () => {

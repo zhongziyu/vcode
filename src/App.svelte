@@ -369,13 +369,16 @@
     type AgentWorkspaceState,
   } from "./lib/agent/agentWorkspaceModel";
   import {
+    codexThreadStartSettingsForProfile,
     createCodexInitializedNotification,
     createCodexInitializeRequest,
     createCodexThreadListRequest,
     createCodexThreadStartRequest,
     createCodexThreadTurnsListRequest,
     createCodexTurnStartRequest,
+    DEFAULT_CODEX_APPROVAL_PROFILE,
     encodeCodexRpcMessage,
+    type CodexApprovalProfile,
     type CodexRpcOutboundMessage,
   } from "./lib/agent/codexAppServerProtocol";
 
@@ -409,6 +412,7 @@
   let openFileWorkflow: OpenFileWorkflowState = createOpenFileWorkflowState();
   let terminalWorkspace: TerminalWorkspaceState = createTerminalWorkspaceState();
   let agentWorkspace: AgentWorkspaceState = createAgentWorkspaceState();
+  let codexApprovalProfile: CodexApprovalProfile = DEFAULT_CODEX_APPROVAL_PROFILE;
   const terminalController = createTerminalWorkspaceController({
     getWorkspace: () => terminalWorkspace,
     setWorkspace: (nextWorkspace) => {
@@ -1630,6 +1634,11 @@
     void openCodexAt(currentPath || ".", true);
   }
 
+  function updateCodexApprovalProfile(profile: CodexApprovalProfile) {
+    codexApprovalProfile = profile;
+    status = `Codex approval: ${profile}`;
+  }
+
   async function openCodexAt(path: string, openLiveConversation = false) {
     if (!connectionId) {
       status = "Not connected";
@@ -1640,6 +1649,7 @@
       agentWorkspace,
       agentConnectionSnapshot(),
       path || ".",
+      codexThreadStartSettingsForProfile(codexApprovalProfile),
     );
     agentWorkspace = openLiveConversation
       ? openAgentLiveConversation(result.state, result.session.sessionId)
@@ -1786,6 +1796,8 @@
       createCodexThreadStartRequest(
         threadStartId,
         agentWorkspace.sessionsById[sessionId]?.cwd ?? ".",
+        agentWorkspace.sessionsById[sessionId]?.protocol.requestedThreadSettings
+          ?? codexThreadStartSettingsForProfile(codexApprovalProfile),
       ),
     )) {
       return false;
@@ -1989,6 +2001,9 @@
 
   function applyAgentOutput(output: AgentOutput) {
     const sessionId = agentWorkspaceSessionIdForBackend(agentWorkspace, output.agentId);
+    const previousCompletedTurnCount = sessionId
+      ? agentWorkspace.sessionsById[sessionId]?.protocol.completedTurnCount ?? 0
+      : 0;
     agentWorkspace = appendAgentSessionOutput(agentWorkspace, output);
     if (!sessionId || sessionId !== agentWorkspace.activeSessionId) {
       return;
@@ -2007,7 +2022,14 @@
     ) {
       status = session.protocol.message;
       if (session.protocol.status === "threadReady") {
-        refreshCodexHistoryIfIdle(sessionId);
+        if (
+          session.protocol.completedTurnCount > previousCompletedTurnCount
+          && session.protocol.remoteHistory.status !== "loading"
+        ) {
+          void refreshCodexHistory(sessionId);
+        } else {
+          refreshCodexHistoryIfIdle(sessionId);
+        }
       }
     }
   }
@@ -4309,6 +4331,8 @@
         onStop={stopCodexSession}
         onActivate={activateCodexSession}
         onSend={sendCodexPrompt}
+        approvalProfile={codexApprovalProfile}
+        onApprovalProfileChange={updateCodexApprovalProfile}
         onRefreshHistory={refreshCodexHistory}
         onReadHistoryThread={readCodexHistoryThread}
         onOpenLiveConversation={openCodexLiveConversation}
