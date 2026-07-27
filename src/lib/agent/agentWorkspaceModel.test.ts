@@ -11,6 +11,7 @@ import {
   beginAgentRemoteHistoryTurnsList,
   beginAgentSessionStart,
   beginAgentTurn,
+  clearAgentRemoteHistorySelection,
   createAgentWorkspaceSession,
   createAgentWorkspaceState,
   hideAgentWorkspace,
@@ -505,6 +506,34 @@ describe("agentWorkspaceModel", () => {
           threadId: "thread-old",
         },
       },
+    });
+  });
+
+  it("clears remote Codex history selection while preserving the loaded list", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = beginAgentRemoteHistoryList(state, "agent-1", 4);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":4,\"result\":{\"data\":[{\"id\":\"thread-old\",\"preview\":\"old work\",\"cwd\":\"/work\",\"createdAt\":1,\"updatedAt\":2,\"recencyAt\":3,\"ephemeral\":false,\"status\":{\"type\":\"idle\"}}],\"nextCursor\":null}}\n",
+    });
+    state = beginAgentRemoteHistoryTurnsList(state, "agent-1", "thread-old", 5);
+    state = clearAgentRemoteHistorySelection(state, "agent-1");
+
+    expect(state.sessionsById["agent-1"].protocol.remoteHistory.threads).toHaveLength(1);
+    expect(state.sessionsById["agent-1"].protocol.remoteHistory.selected).toMatchObject({
+      status: "idle",
+      threadId: "",
+      messages: [],
     });
   });
 

@@ -349,6 +349,7 @@
     beginAgentRemoteHistoryTurnsList,
     beginAgentSessionStart,
     beginAgentTurn,
+    clearAgentRemoteHistorySelection,
     createAgentWorkspaceSession,
     createAgentWorkspaceState,
     hideAgentWorkspace,
@@ -1612,6 +1613,7 @@
     if (agentWorkspace.sessionOrder.length > 0) {
       agentWorkspace = showAgentWorkspace(agentWorkspace);
       status = "Codex shown";
+      refreshActiveCodexHistoryIfIdle();
       return;
     }
 
@@ -1864,6 +1866,29 @@
     );
   }
 
+  function refreshCodexHistoryIfIdle(sessionId: string) {
+    const session = agentWorkspace.sessionsById[sessionId];
+    if (
+      !session
+      || session.status !== "running"
+      || !session.backendAgentId
+      || !session.protocol.threadId
+      || session.protocol.remoteHistory.status !== "idle"
+    ) {
+      return;
+    }
+
+    void refreshCodexHistory(sessionId);
+  }
+
+  function refreshActiveCodexHistoryIfIdle() {
+    if (!agentWorkspace.activeSessionId) {
+      return;
+    }
+
+    refreshCodexHistoryIfIdle(agentWorkspace.activeSessionId);
+  }
+
   async function readCodexHistoryThread(sessionId: string, threadId: string) {
     const session = agentWorkspace.sessionsById[sessionId];
     if (!session || !session.backendAgentId) {
@@ -1896,8 +1921,13 @@
     );
   }
 
+  function closeCodexHistoryThread(sessionId: string) {
+    agentWorkspace = clearAgentRemoteHistorySelection(agentWorkspace, sessionId);
+  }
+
   function activateCodexSession(sessionId: string) {
     agentWorkspace = activateAgentWorkspaceSession(agentWorkspace, sessionId);
+    refreshCodexHistoryIfIdle(sessionId);
   }
 
   async function stopCodexSession(sessionId: string) {
@@ -1969,6 +1999,9 @@
       || session?.protocol.status === "failed"
     ) {
       status = session.protocol.message;
+      if (session.protocol.status === "threadReady") {
+        refreshCodexHistoryIfIdle(sessionId);
+      }
     }
   }
 
@@ -4271,6 +4304,7 @@
         onSend={sendCodexPrompt}
         onRefreshHistory={refreshCodexHistory}
         onReadHistoryThread={readCodexHistoryThread}
+        onCloseHistoryThread={closeCodexHistoryThread}
       />
     {/if}
   </section>

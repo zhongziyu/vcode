@@ -135,6 +135,14 @@ The first UI should include:
 - Attach Selection
 - Attach Current Directory
 
+Current UI notes:
+
+- The main Codex panel opens on remote history first.
+- The history list shows three recent chats by default; `View all` expands the
+  loaded page.
+- Protocol logs, raw app-server output, host/cwd, and token/debug fields live in
+  a hidden Diagnostics window opened from the toolbar.
+
 The file tree can later add:
 
 - `Open Codex Here` on folders

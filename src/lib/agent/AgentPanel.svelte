@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { Bot, History, Plus, RefreshCw, Square, X } from "lucide-svelte";
+  import { Bot, Bug, History, Plus, RefreshCw, Square, X } from "lucide-svelte";
   import AgentComposer from "./AgentComposer.svelte";
+  import AgentDiagnosticsDialog from "./AgentDiagnosticsDialog.svelte";
   import AgentTranscript from "./AgentTranscript.svelte";
   import {
     activeAgentWorkspaceSession,
@@ -23,6 +24,7 @@
     sessionId: string,
     threadId: string,
   ) => void | Promise<void> = () => {};
+  export let onCloseHistoryThread: (sessionId: string) => void | Promise<void> = () => {};
 
   let sessions: AgentWorkspaceSession[] = [];
   let activeSession: AgentWorkspaceSession | null = null;
@@ -30,6 +32,7 @@
   let canStop = false;
   let canSend = false;
   let canRefreshHistory = false;
+  let diagnosticsOpen = false;
 
   $: sessions = agentWorkspaceSessions(workspace);
   $: activeSession = activeAgentWorkspaceSession(workspace);
@@ -90,7 +93,7 @@
       <button
         class="agent-icon-button"
         type="button"
-        title="Remote History"
+        title="Refresh History"
         disabled={!canRefreshHistory}
         onclick={() => {
           if (activeSession) {
@@ -99,6 +102,17 @@
         }}
       >
         <History size={14} />
+      </button>
+      <button
+        class="agent-icon-button"
+        type="button"
+        title="Diagnostics"
+        disabled={!activeSession}
+        onclick={() => {
+          diagnosticsOpen = true;
+        }}
+      >
+        <Bug size={14} />
       </button>
       <button
         class="agent-icon-button"
@@ -127,9 +141,9 @@
   <div class="agent-body" class:agent-body-with-sidebar={sessions.length > 1}>
     <div class="agent-main">
       <AgentTranscript
-        discovery={workspace.discovery}
         session={activeSession}
         onReadHistoryThread={onReadHistoryThread}
+        onCloseHistoryThread={onCloseHistoryThread}
       />
       <AgentComposer
         value={composerText}
@@ -157,4 +171,12 @@
       </aside>
     {/if}
   </div>
+  {#if diagnosticsOpen}
+    <AgentDiagnosticsDialog
+      session={activeSession}
+      onClose={() => {
+        diagnosticsOpen = false;
+      }}
+    />
+  {/if}
 </aside>

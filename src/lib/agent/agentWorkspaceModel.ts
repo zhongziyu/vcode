@@ -652,6 +652,22 @@ export function beginAgentRemoteHistoryTurnsList(
   });
 }
 
+export function clearAgentRemoteHistorySelection(
+  state: AgentWorkspaceState,
+  sessionId: string,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    protocol: {
+      ...session.protocol,
+      remoteHistory: {
+        ...session.protocol.remoteHistory,
+        selected: createAgentRemoteHistorySelectionState(),
+      },
+    },
+  }));
+}
+
 export function appendAgentSessionOutput(
   state: AgentWorkspaceState,
   output: AgentBackendOutput,

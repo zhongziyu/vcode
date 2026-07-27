@@ -719,6 +719,7 @@ textarea {
 }
 
 .agent-panel {
+  position: relative;
   display: grid;
   grid-template-rows: 34px minmax(0, 1fr);
   min-width: 0;
@@ -834,7 +835,7 @@ textarea {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 8px;
+  padding: 14px 18px 8px;
 }
 
 .agent-discovery-row {
@@ -986,9 +987,7 @@ textarea {
 
 .agent-history-list {
   min-width: 0;
-  margin: 10px 0 0;
-  border-top: 1px solid #2d2d30;
-  padding-top: 8px;
+  margin: 0;
 }
 
 .agent-history-list header {
@@ -997,11 +996,10 @@ textarea {
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  margin-bottom: 6px;
-  color: #969696;
-  font-size: 11px;
-  font-weight: 650;
-  text-transform: uppercase;
+  margin-bottom: 12px;
+  color: #bdbdbd;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .agent-history-list header span,
@@ -1021,35 +1019,34 @@ textarea {
 .agent-history-items {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
 }
 
 .agent-history-item {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  align-items: stretch;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
   width: 100%;
   min-width: 0;
-  padding: 6px 7px;
-  border: 1px solid #2d2d30;
+  min-height: 31px;
+  padding: 4px 2px;
+  border: 0;
   border-radius: 5px;
-  background: #202020;
+  background: transparent;
   color: #cccccc;
   text-align: left;
 }
 
 .agent-history-item:hover:not(:disabled),
 .agent-history-item:focus-visible {
-  border-color: #094771;
-  background: #252a30;
+  background: #2a2d2e;
   outline: none;
 }
 
 .agent-history-item.selected {
-  border-color: #0e639c;
-  background: #24384a;
+  background: #37373d;
 }
 
 .agent-history-item:disabled {
@@ -1066,20 +1063,75 @@ textarea {
 }
 
 .agent-history-item strong {
-  font-size: 12px;
-  font-weight: 550;
+  color: #cfcfcf;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .agent-history-item small {
+  justify-self: end;
   color: #969696;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .agent-history-detail {
   min-width: 0;
-  margin-top: 8px;
-  border-top: 1px solid #2d2d30;
-  padding-top: 8px;
+  margin: 0;
+}
+
+.agent-history-detail > header {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+  min-width: 0;
+  margin-bottom: 10px;
+}
+
+.agent-history-detail > header div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.agent-history-detail > header span,
+.agent-history-detail > header small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-history-detail > header span {
+  color: #d4d4d4;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.agent-history-detail > header small {
+  color: #969696;
+  font-size: 11px;
+}
+
+.agent-history-back-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #969696;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+}
+
+.agent-history-back-button:hover,
+.agent-history-back-button:focus-visible {
+  background: #3f3f46;
+  color: #ffffff;
+  outline: none;
 }
 
 .agent-history-chat-log {
@@ -1089,46 +1141,84 @@ textarea {
   min-width: 0;
 }
 
-.agent-diagnostics {
-  min-width: 0;
-  margin: 10px 0 0;
-  border-top: 1px solid #2d2d30;
-  color: #cccccc;
-}
-
-.agent-diagnostics summary {
-  display: flex;
+.agent-history-view-button {
+  display: inline-flex;
   align-items: center;
-  min-height: 28px;
-  cursor: default;
-  color: #969696;
-  font-size: 11px;
-  font-weight: 650;
-  list-style: none;
-  text-transform: uppercase;
-  user-select: none;
-}
-
-.agent-diagnostics summary::-webkit-details-marker {
-  display: none;
-}
-
-.agent-diagnostics summary::before {
-  content: ">";
-  width: 18px;
+  width: fit-content;
+  height: 28px;
+  margin-top: 6px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
   color: #858585;
-  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 12px;
+  font-size: 13px;
 }
 
-.agent-diagnostics[open] summary::before {
-  content: "v";
-}
-
-.agent-diagnostics summary:hover,
-.agent-diagnostics summary:focus-visible {
+.agent-history-view-button:hover,
+.agent-history-view-button:focus-visible {
   color: #cccccc;
   outline: none;
+}
+
+.agent-dialog-backdrop {
+  position: absolute;
+  inset: 34px 0 0;
+  z-index: 20;
+  display: flex;
+  justify-content: flex-end;
+  background: rgb(0 0 0 / 0.32);
+}
+
+.agent-diagnostics-dialog {
+  display: grid;
+  grid-template-rows: 34px minmax(0, 1fr);
+  width: min(100%, 380px);
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid #3c3c3c;
+  background: #252526;
+  box-shadow: -12px 0 24px rgb(0 0 0 / 0.24);
+}
+
+.agent-diagnostics-dialog > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 8px;
+  border-bottom: 1px solid #3c3c3c;
+}
+
+.agent-diagnostics-dialog > header div {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.agent-diagnostics-dialog > header span,
+.agent-diagnostics-dialog > header small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-diagnostics-dialog > header span {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.agent-diagnostics-dialog > header small {
+  color: #969696;
+  font-size: 10px;
+}
+
+.agent-diagnostics-content {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px;
 }
 
 .agent-protocol-log {

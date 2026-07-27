@@ -1,28 +1,38 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { AlertCircle, CheckCircle2, LoaderCircle, MessageSquare } from "lucide-svelte";
-  import type { AgentDiscoveryState, AgentWorkspaceSession } from "./agentWorkspaceModel";
+  import type { AgentWorkspaceSession } from "./agentWorkspaceModel";
 
-  export let discovery: AgentDiscoveryState;
   export let session: AgentWorkspaceSession | null = null;
   export let onReadHistoryThread: (
     sessionId: string,
     threadId: string,
   ) => void | Promise<void> = () => {};
+  export let onCloseHistoryThread: (sessionId: string) => void | Promise<void> = () => {};
 
   type HistoryThread = AgentWorkspaceSession["protocol"]["remoteHistory"]["threads"][number];
   type HistoryMessage =
     AgentWorkspaceSession["protocol"]["remoteHistory"]["selected"]["messages"][number];
 
+  const HISTORY_PREVIEW_LIMIT = 3;
+
   let transcriptElement: HTMLDivElement | null = null;
   let lastAutoScrollKey = "";
-  let diagnosticsOpenBySession: Record<string, boolean> = {};
+  let historyExpandedBySession: Record<string, boolean> = {};
+  let historyThreads: HistoryThread[] = [];
+  let visibleHistoryThreads: HistoryThread[] = [];
+  let historyExpanded = false;
 
-  $: statusIcon = discovery.status;
   $: chatScrollKey = session
     ? `${session.sessionId}:${session.protocol.chatMessages.map((message) => `${message.messageId}:${message.text.length}:${message.status}`).join("|")}`
     : "";
   $: scheduleChatScroll(chatScrollKey);
+  $: historyThreads = session?.protocol.remoteHistory.threads ?? [];
+  $: historyExpanded = session
+    ? historyExpandedBySession[session.sessionId] === true
+    : false;
+  $: visibleHistoryThreads = historyExpanded
+    ? historyThreads
+    : historyThreads.slice(0, HISTORY_PREVIEW_LIMIT);
 
   function scheduleChatScroll(key: string) {
     if (!key || key === lastAutoScrollKey) {
@@ -39,49 +49,36 @@
     });
   }
 
-  function diagnosticsOpen(session: AgentWorkspaceSession) {
-    return session.protocol.status === "failed"
-      || diagnosticsOpenBySession[session.sessionId] === true;
-  }
-
-  function handleDiagnosticsToggle(session: AgentWorkspaceSession, event: Event) {
-    diagnosticsOpenBySession = {
-      ...diagnosticsOpenBySession,
-      [session.sessionId]: event.currentTarget instanceof HTMLDetailsElement
-        ? event.currentTarget.open
-        : false,
-    };
-  }
-
-  function formatThreadActivity(session: AgentWorkspaceSession) {
-    const activity = session.protocol.threadActivity;
-    if (!activity.activeFlags.length) {
-      return activity.type;
-    }
-
-    return `${activity.type} (${activity.activeFlags.join(", ")})`;
-  }
-
-  function formatTokenUsage(session: AgentWorkspaceSession) {
-    const usage = session.protocol.tokenUsage;
-    if (!usage) {
-      return "No usage";
-    }
-
-    const total = usage.totalTokens.toLocaleString();
-    const output = usage.outputTokens.toLocaleString();
-    const reasoning = usage.reasoningOutputTokens > 0
-      ? ` - ${usage.reasoningOutputTokens.toLocaleString()} reasoning`
-      : "";
-    return `${total} total - ${output} out${reasoning}`;
-  }
-
   function formatThreadTime(seconds: number | null) {
     if (!seconds) {
       return "";
     }
 
     return new Date(seconds * 1000).toLocaleString();
+  }
+
+  function formatThreadAge(seconds: number | null) {
+    if (!seconds) {
+      return "";
+    }
+
+    const elapsedMs = Math.max(0, Date.now() - seconds * 1000);
+    const minuteMs = 60 * 1000;
+    const hourMs = 60 * minuteMs;
+    const dayMs = 24 * hourMs;
+    const weekMs = 7 * dayMs;
+
+    if (elapsedMs < hourMs) {
+      return `${Math.max(1, Math.floor(elapsedMs / minuteMs))}m`;
+    }
+    if (elapsedMs < dayMs) {
+      return `${Math.floor(elapsedMs / hourMs)}h`;
+    }
+    if (elapsedMs < weekMs) {
+      return `${Math.floor(elapsedMs / dayMs)}d`;
+    }
+
+    return `${Math.floor(elapsedMs / weekMs)}w`;
   }
 
   function threadTitle(thread: HistoryThread | null, fallback = "") {
@@ -104,6 +101,15 @@
     ].filter(Boolean).join(" - ");
   }
 
+  function threadAge(thread: HistoryThread) {
+    return formatThreadAge(thread.recencyAt ?? thread.updatedAt ?? thread.createdAt);
+  }
+
+  function historyCountLabel(session: AgentWorkspaceSession) {
+    const count = session.protocol.remoteHistory.threads.length;
+    return session.protocol.remoteHistory.nextCursor ? `${count}+` : String(count);
+  }
+
   function historyMessageAuthor(message: HistoryMessage) {
     return message.role === "user" ? "You" : "Codex";
   }
@@ -124,149 +130,115 @@
 
     await onReadHistoryThread(session.sessionId, thread.id);
   }
+
+  function toggleHistoryExpanded() {
+    if (!session) {
+      return;
+    }
+
+    historyExpandedBySession = {
+      ...historyExpandedBySession,
+      [session.sessionId]: !historyExpanded,
+    };
+  }
+
+  async function closeHistoryThread() {
+    if (!session) {
+      return;
+    }
+
+    await onCloseHistoryThread(session.sessionId);
+  }
 </script>
 
 <div class="agent-transcript" bind:this={transcriptElement}>
-  <div class="agent-discovery-row" class:ready={discovery.status === "ready"} class:warning={discovery.status === "unavailable" || discovery.status === "failed"}>
-    {#if statusIcon === "detecting"}
-      <LoaderCircle class="spin" size={15} />
-    {:else if statusIcon === "ready"}
-      <CheckCircle2 size={15} />
-    {:else if statusIcon === "unavailable" || statusIcon === "failed"}
-      <AlertCircle size={15} />
-    {:else}
-      <MessageSquare size={15} />
-    {/if}
-    <div>
-      <strong>Codex</strong>
-      <span>{discovery.message}</span>
-    </div>
-  </div>
-
   {#if session}
-    <section class="agent-session-summary" aria-label="Active Codex session">
-      <div>
-        <span>Host</span>
-        <strong>{session.hostAlias}</strong>
-      </div>
-      <div>
-        <span>CWD</span>
-        <strong title={session.cwd}>{session.cwd}</strong>
-      </div>
-      <div>
-        <span>Status</span>
-        <strong>{session.message}</strong>
-      </div>
-      <div>
-        <span>Protocol</span>
-        <strong>{session.protocol.message}</strong>
-      </div>
-      <div>
-        <span>Thread</span>
-        <strong>{formatThreadActivity(session)}</strong>
-      </div>
-      <div>
-        <span>Tokens</span>
-        <strong>{formatTokenUsage(session)}</strong>
-      </div>
-    </section>
-    {#if session.protocol.chatMessages.length > 0}
-      <section class="agent-chat-log" aria-label="Codex conversation">
-        {#each session.protocol.chatMessages as message (message.messageId)}
-          <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"} class:failed={message.status === "failed"}>
-            <header>
-              <span>{message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "System"}</span>
-              {#if message.status === "streaming"}
-                <small>running</small>
-              {:else if message.status === "failed"}
-                <small>failed</small>
-              {/if}
-            </header>
-            <p>{message.text}</p>
-          </article>
-        {/each}
+    {#if session.protocol.remoteHistory.selected.status !== "idle"}
+      <section class="agent-history-detail" aria-label="Remote Codex history detail">
+        <header>
+          <button class="agent-history-back-button" type="button" onclick={() => void closeHistoryThread()}>
+            &lt;
+          </button>
+          <div>
+            <span>{threadTitle(session.protocol.remoteHistory.selected.thread, session.protocol.remoteHistory.selected.threadId)}</span>
+            <small>{threadMeta(session.protocol.remoteHistory.selected.thread) || session.protocol.remoteHistory.selected.message}</small>
+          </div>
+        </header>
+        {#if session.protocol.remoteHistory.selected.status === "loading"}
+          <div class="agent-empty-messages">Loading remote thread</div>
+        {:else if session.protocol.remoteHistory.selected.status === "failed"}
+          <div class="agent-empty-messages">{session.protocol.remoteHistory.selected.message}</div>
+        {:else if session.protocol.remoteHistory.selected.messages.length > 0}
+          <div class="agent-history-chat-log">
+            {#each session.protocol.remoteHistory.selected.messages as message (message.messageId)}
+              <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"}>
+                <header>
+                  <span>{historyMessageAuthor(message)}</span>
+                </header>
+                <p>{message.text}</p>
+              </article>
+            {/each}
+          </div>
+        {:else}
+          <div class="agent-empty-messages">No messages</div>
+        {/if}
       </section>
-    {/if}
-    {#if session.protocol.chatMessages.length === 0}
-      <div class="agent-empty-messages">No messages</div>
-    {/if}
-    {#if session.protocol.remoteHistory.status !== "idle"}
+    {:else}
       <section class="agent-history-list" aria-label="Remote Codex history">
         <header>
-          <span>Remote History</span>
-          <small>{session.protocol.remoteHistory.message}</small>
+          <span>Chats</span>
+          {#if session.protocol.remoteHistory.status === "loading"}
+            <small>Loading</small>
+          {:else if session.protocol.remoteHistory.status === "failed"}
+            <small>{session.protocol.remoteHistory.message}</small>
+          {/if}
         </header>
-        {#if session.protocol.remoteHistory.threads.length > 0}
+        {#if visibleHistoryThreads.length > 0}
           <div class="agent-history-items">
-            {#each session.protocol.remoteHistory.threads as thread (thread.id)}
+            {#each visibleHistoryThreads as thread (thread.id)}
               <button
                 class="agent-history-item"
                 class:selected={isSelectedHistoryThread(thread)}
                 type="button"
-                title={thread.id}
+                title={`${threadTitle(thread)}\n${threadMeta(thread)}`}
                 disabled={isLoadingSelectedHistoryThread(thread)}
                 onclick={() => {
                   void readHistoryThread(thread);
                 }}
               >
                 <strong>{threadTitle(thread)}</strong>
-                <small>{threadMeta(thread)}</small>
+                <small>{threadAge(thread)}</small>
               </button>
             {/each}
           </div>
+          {#if historyThreads.length > HISTORY_PREVIEW_LIMIT || session.protocol.remoteHistory.nextCursor}
+            <button class="agent-history-view-button" type="button" onclick={toggleHistoryExpanded}>
+              {historyExpanded ? "Show less" : `View all (${historyCountLabel(session)})`}
+            </button>
+          {/if}
         {:else if session.protocol.remoteHistory.status === "ready"}
           <div class="agent-empty-messages">No remote history</div>
-        {/if}
-        {#if session.protocol.remoteHistory.selected.status !== "idle"}
-          <section class="agent-history-detail" aria-label="Remote Codex history detail">
-            <header>
-              <span>{threadTitle(session.protocol.remoteHistory.selected.thread, session.protocol.remoteHistory.selected.threadId)}</span>
-              <small>{session.protocol.remoteHistory.selected.message}</small>
-            </header>
-            {#if session.protocol.remoteHistory.selected.status === "loading"}
-              <div class="agent-empty-messages">Loading remote thread</div>
-            {:else if session.protocol.remoteHistory.selected.status === "failed"}
-              <div class="agent-empty-messages">{session.protocol.remoteHistory.selected.message}</div>
-            {:else if session.protocol.remoteHistory.selected.messages.length > 0}
-              <div class="agent-history-chat-log">
-                {#each session.protocol.remoteHistory.selected.messages as message (message.messageId)}
-                  <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"}>
-                    <header>
-                      <span>{historyMessageAuthor(message)}</span>
-                    </header>
-                    <p>{message.text}</p>
-                  </article>
-                {/each}
-              </div>
-            {:else}
-              <div class="agent-empty-messages">No messages</div>
-            {/if}
-          </section>
+        {:else if session.protocol.remoteHistory.status === "idle"}
+          <div class="agent-empty-messages">History loads after Codex is ready</div>
         {/if}
       </section>
-    {/if}
-    {#if session.protocol.messages.length > 0 || session.outputs.length > 0}
-      <details
-        class="agent-diagnostics"
-        open={diagnosticsOpen(session)}
-        ontoggle={(event) => handleDiagnosticsToggle(session, event)}
-      >
-        <summary>Diagnostics</summary>
-        {#if session.protocol.messages.length > 0}
-          <section class="agent-protocol-log" aria-label="Codex protocol messages">
-            {#each session.protocol.messages as message (message.entryId)}
-              <div class="agent-protocol-row" class:outbound={message.direction === "outbound"} class:invalid={message.kind === "invalid"}>
-                <span>{message.direction === "outbound" ? ">" : "<"}</span>
-                <strong>{message.summary}</strong>
-              </div>
-            {/each}
-          </section>
-        {/if}
-        {#if session.outputs.length > 0}
-          <pre class="agent-raw-output" aria-label="Codex app-server output">{#each session.outputs as output (output.serial)}
-<span class:error={output.stream === "stderr"}>{output.data}</span>{/each}</pre>
-        {/if}
-      </details>
+      {#if session.protocol.chatMessages.length > 0}
+        <section class="agent-chat-log" aria-label="Codex conversation">
+          {#each session.protocol.chatMessages as message (message.messageId)}
+            <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"} class:failed={message.status === "failed"}>
+              <header>
+                <span>{message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "System"}</span>
+                {#if message.status === "streaming"}
+                  <small>running</small>
+                {:else if message.status === "failed"}
+                  <small>failed</small>
+                {/if}
+              </header>
+              <p>{message.text}</p>
+            </article>
+          {/each}
+        </section>
+      {/if}
     {/if}
   {:else}
     <div class="agent-empty-messages">No Codex session</div>
