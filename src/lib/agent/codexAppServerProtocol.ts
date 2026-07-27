@@ -31,6 +31,7 @@ export type CodexApprovalProfile = "ask" | "approve" | "full";
 export type CodexApprovalPolicy = "untrusted" | "on-request" | "never";
 export type CodexApprovalsReviewer = "user" | "auto_review";
 export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
+export type CodexReasoningEffort = "low" | "medium" | "high" | "ultra";
 
 export type CodexThreadStartSettings = {
   approvalProfile: CodexApprovalProfile;
@@ -38,6 +39,8 @@ export type CodexThreadStartSettings = {
   approvalsReviewer: CodexApprovalsReviewer;
   sandbox: CodexSandboxMode;
   networkAccess: boolean;
+  model: string;
+  reasoningEffort: CodexReasoningEffort;
   ephemeral: boolean;
 };
 
@@ -53,6 +56,13 @@ export type CodexThreadRuntimeSettings = {
 };
 
 export const DEFAULT_CODEX_APPROVAL_PROFILE: CodexApprovalProfile = "approve";
+export const DEFAULT_CODEX_MODEL = "gpt-5.5";
+export const DEFAULT_CODEX_REASONING_EFFORT: CodexReasoningEffort = "high";
+
+export type CodexThreadStartSettingOverrides = {
+  model?: string;
+  reasoningEffort?: CodexReasoningEffort;
+};
 
 const CODEX_APPROVAL_PROFILE_SETTINGS: Record<CodexApprovalProfile, CodexThreadStartSettings> = {
   ask: {
@@ -61,6 +71,8 @@ const CODEX_APPROVAL_PROFILE_SETTINGS: Record<CodexApprovalProfile, CodexThreadS
     approvalsReviewer: "user",
     sandbox: "workspace-write",
     networkAccess: true,
+    model: DEFAULT_CODEX_MODEL,
+    reasoningEffort: DEFAULT_CODEX_REASONING_EFFORT,
     ephemeral: false,
   },
   approve: {
@@ -69,6 +81,8 @@ const CODEX_APPROVAL_PROFILE_SETTINGS: Record<CodexApprovalProfile, CodexThreadS
     approvalsReviewer: "auto_review",
     sandbox: "workspace-write",
     networkAccess: true,
+    model: DEFAULT_CODEX_MODEL,
+    reasoningEffort: DEFAULT_CODEX_REASONING_EFFORT,
     ephemeral: false,
   },
   full: {
@@ -77,6 +91,8 @@ const CODEX_APPROVAL_PROFILE_SETTINGS: Record<CodexApprovalProfile, CodexThreadS
     approvalsReviewer: "user",
     sandbox: "danger-full-access",
     networkAccess: true,
+    model: DEFAULT_CODEX_MODEL,
+    reasoningEffort: DEFAULT_CODEX_REASONING_EFFORT,
     ephemeral: false,
   },
 };
@@ -169,9 +185,12 @@ export function createCodexInitializedNotification(): CodexRpcNotification {
 
 export function codexThreadStartSettingsForProfile(
   profile: CodexApprovalProfile = DEFAULT_CODEX_APPROVAL_PROFILE,
+  overrides: CodexThreadStartSettingOverrides = {},
 ): CodexThreadStartSettings {
   return {
     ...CODEX_APPROVAL_PROFILE_SETTINGS[profile],
+    model: overrides.model ?? DEFAULT_CODEX_MODEL,
+    reasoningEffort: overrides.reasoningEffort ?? DEFAULT_CODEX_REASONING_EFFORT,
   };
 }
 
@@ -187,7 +206,13 @@ export function createCodexThreadStartRequest(
     sandbox: settings.sandbox,
     personality: "pragmatic",
     serviceName: "vcode",
+    config: {
+      model_reasoning_effort: settings.reasoningEffort,
+    },
   };
+  if (settings.model) {
+    params.model = settings.model;
+  }
 
   if (cwd && cwd !== ".") {
     params.cwd = cwd;
@@ -258,19 +283,31 @@ export function createCodexTurnStartRequest(
   id: CodexRpcId,
   threadId: string,
   text: string,
+  settings?: CodexThreadStartSettings,
 ): CodexRpcRequest {
+  const params: Record<string, unknown> = {
+    threadId,
+    input: [
+      {
+        type: "text",
+        text,
+      },
+    ],
+  };
+
+  if (settings) {
+    params.approvalPolicy = settings.approvalPolicy;
+    params.approvalsReviewer = settings.approvalsReviewer;
+    params.effort = settings.reasoningEffort;
+    if (settings.model) {
+      params.model = settings.model;
+    }
+  }
+
   return {
     id,
     method: "turn/start",
-    params: {
-      threadId,
-      input: [
-        {
-          type: "text",
-          text,
-        },
-      ],
-    },
+    params,
   };
 }
 

@@ -377,8 +377,12 @@
     createCodexThreadTurnsListRequest,
     createCodexTurnStartRequest,
     DEFAULT_CODEX_APPROVAL_PROFILE,
+    DEFAULT_CODEX_MODEL,
+    DEFAULT_CODEX_REASONING_EFFORT,
     encodeCodexRpcMessage,
     type CodexApprovalProfile,
+    type CodexReasoningEffort,
+    type CodexThreadStartSettings,
     type CodexRpcOutboundMessage,
   } from "./lib/agent/codexAppServerProtocol";
 
@@ -413,6 +417,8 @@
   let terminalWorkspace: TerminalWorkspaceState = createTerminalWorkspaceState();
   let agentWorkspace: AgentWorkspaceState = createAgentWorkspaceState();
   let codexApprovalProfile: CodexApprovalProfile = DEFAULT_CODEX_APPROVAL_PROFILE;
+  let codexReasoningEffort: CodexReasoningEffort = DEFAULT_CODEX_REASONING_EFFORT;
+  let codexModel = DEFAULT_CODEX_MODEL;
   const terminalController = createTerminalWorkspaceController({
     getWorkspace: () => terminalWorkspace,
     setWorkspace: (nextWorkspace) => {
@@ -1634,9 +1640,26 @@
     void openCodexAt(currentPath || ".", true);
   }
 
+  function currentCodexThreadSettings(): CodexThreadStartSettings {
+    return codexThreadStartSettingsForProfile(codexApprovalProfile, {
+      model: codexModel,
+      reasoningEffort: codexReasoningEffort,
+    });
+  }
+
   function updateCodexApprovalProfile(profile: CodexApprovalProfile) {
     codexApprovalProfile = profile;
     status = `Codex approval: ${profile}`;
+  }
+
+  function updateCodexReasoningEffort(effort: CodexReasoningEffort) {
+    codexReasoningEffort = effort;
+    status = `Codex reasoning: ${effort}`;
+  }
+
+  function updateCodexModel(model: string) {
+    codexModel = model;
+    status = `Codex model: ${model || "default"}`;
   }
 
   async function openCodexAt(path: string, openLiveConversation = false) {
@@ -1649,7 +1672,7 @@
       agentWorkspace,
       agentConnectionSnapshot(),
       path || ".",
-      codexThreadStartSettingsForProfile(codexApprovalProfile),
+      currentCodexThreadSettings(),
     );
     agentWorkspace = openLiveConversation
       ? openAgentLiveConversation(result.state, result.session.sessionId)
@@ -1797,7 +1820,7 @@
         threadStartId,
         agentWorkspace.sessionsById[sessionId]?.cwd ?? ".",
         agentWorkspace.sessionsById[sessionId]?.protocol.requestedThreadSettings
-          ?? codexThreadStartSettingsForProfile(codexApprovalProfile),
+          ?? currentCodexThreadSettings(),
       ),
     )) {
       return false;
@@ -1852,7 +1875,12 @@
     await sendCodexRpcMessage(
       sessionId,
       session.backendAgentId,
-      createCodexTurnStartRequest(turnStartId, session.protocol.threadId, text),
+      createCodexTurnStartRequest(
+        turnStartId,
+        session.protocol.threadId,
+        text,
+        currentCodexThreadSettings(),
+      ),
     );
   }
 
@@ -4332,7 +4360,11 @@
         onActivate={activateCodexSession}
         onSend={sendCodexPrompt}
         approvalProfile={codexApprovalProfile}
+        reasoningEffort={codexReasoningEffort}
+        model={codexModel}
         onApprovalProfileChange={updateCodexApprovalProfile}
+        onReasoningEffortChange={updateCodexReasoningEffort}
+        onModelChange={updateCodexModel}
         onRefreshHistory={refreshCodexHistory}
         onReadHistoryThread={readCodexHistoryThread}
         onOpenLiveConversation={openCodexLiveConversation}

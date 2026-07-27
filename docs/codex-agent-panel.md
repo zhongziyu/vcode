@@ -111,6 +111,9 @@ Current boundary:
   - Ask for approval: `approvalPolicy: "untrusted"`, reviewer `user`
   - Approve for me: `approvalPolicy: "on-request"`, reviewer `auto_review`
   - Full access: `approvalPolicy: "never"`, sandbox `danger-full-access`
+- The composer settings menu controls approval profile, model, and reasoning
+  effort for new threads and sends model/reasoning/approval overrides with new
+  turns.
 - Treat agent file writes as external remote changes.
 - Reuse existing save-conflict and dirty-buffer checks before saving.
 - Show git status/diff after an agent turn when the cwd is inside a git repo.

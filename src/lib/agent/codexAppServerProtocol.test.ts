@@ -47,6 +47,10 @@ describe("codexAppServerProtocol", () => {
         approvalPolicy: "on-request",
         approvalsReviewer: "auto_review",
         sandbox: "workspace-write",
+        model: "gpt-5.5",
+        config: {
+          model_reasoning_effort: "high",
+        },
         personality: "pragmatic",
         serviceName: "vcode",
       },
@@ -60,6 +64,10 @@ describe("codexAppServerProtocol", () => {
           approvalPolicy: "untrusted",
           approvalsReviewer: "user",
           sandbox: "workspace-write",
+          model: "gpt-5.5",
+          config: {
+            model_reasoning_effort: "high",
+          },
           ephemeral: false,
         },
       });
@@ -70,9 +78,41 @@ describe("codexAppServerProtocol", () => {
           approvalPolicy: "never",
           approvalsReviewer: "user",
           sandbox: "danger-full-access",
+          model: "gpt-5.5",
+          config: {
+            model_reasoning_effort: "high",
+          },
           ephemeral: false,
         },
       });
+  });
+
+  it("allows overriding Codex model and reasoning effort", () => {
+    expect(
+      createCodexThreadStartRequest(
+        7,
+        "/work",
+        codexThreadStartSettingsForProfile("approve", {
+          model: "",
+          reasoningEffort: "ultra",
+        }),
+      ),
+    ).toEqual({
+      id: 7,
+      method: "thread/start",
+      params: {
+        cwd: "/work",
+        ephemeral: false,
+        approvalPolicy: "on-request",
+        approvalsReviewer: "auto_review",
+        sandbox: "workspace-write",
+        personality: "pragmatic",
+        serviceName: "vcode",
+        config: {
+          model_reasoning_effort: "ultra",
+        },
+      },
+    });
   });
 
   it("omits dot cwd because the remote process is already started there", () => {
@@ -84,6 +124,10 @@ describe("codexAppServerProtocol", () => {
         approvalPolicy: "on-request",
         approvalsReviewer: "auto_review",
         sandbox: "workspace-write",
+        model: "gpt-5.5",
+        config: {
+          model_reasoning_effort: "high",
+        },
         personality: "pragmatic",
         serviceName: "vcode",
       },
@@ -131,11 +175,25 @@ describe("codexAppServerProtocol", () => {
   });
 
   it("starts turns with text input on an existing thread", () => {
-    expect(createCodexTurnStartRequest(3, "thread-1", "hello")).toEqual({
+    expect(
+      createCodexTurnStartRequest(
+        3,
+        "thread-1",
+        "hello",
+        codexThreadStartSettingsForProfile("approve", {
+          model: "gpt-5.5",
+          reasoningEffort: "medium",
+        }),
+      ),
+    ).toEqual({
       id: 3,
       method: "turn/start",
       params: {
         threadId: "thread-1",
+        approvalPolicy: "on-request",
+        approvalsReviewer: "auto_review",
+        model: "gpt-5.5",
+        effort: "medium",
         input: [
           {
             type: "text",

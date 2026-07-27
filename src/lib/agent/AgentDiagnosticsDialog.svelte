@@ -46,6 +46,8 @@
     const requested = session.protocol.requestedThreadSettings;
     return [
       requested.approvalProfile,
+      requested.model || "default model",
+      requested.reasoningEffort,
       requested.sandbox,
       `network ${requested.networkAccess ? "on" : "off"}`,
       requested.approvalsReviewer,

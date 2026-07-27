@@ -72,6 +72,8 @@ describe("agentWorkspaceModel", () => {
       approvalsReviewer: "auto_review",
       sandbox: "workspace-write",
       networkAccess: true,
+      model: "gpt-5.5",
+      reasoningEffort: "high",
       ephemeral: false,
     });
     expect(agentWorkspaceSessions(created.state)).toEqual([created.session]);
@@ -92,6 +94,8 @@ describe("agentWorkspaceModel", () => {
       approvalProfile: "full",
       approvalPolicy: "never",
       sandbox: "danger-full-access",
+      model: "gpt-5.5",
+      reasoningEffort: "high",
       ephemeral: false,
     });
   });

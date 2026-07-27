@@ -10,11 +10,13 @@
     type AgentWorkspaceSession,
     type AgentWorkspaceState,
   } from "./agentWorkspaceModel";
-  import type { CodexApprovalProfile } from "./codexAppServerProtocol";
+  import type { CodexApprovalProfile, CodexReasoningEffort } from "./codexAppServerProtocol";
 
   export let workspace: AgentWorkspaceState;
   export let connected = false;
   export let approvalProfile: CodexApprovalProfile = "approve";
+  export let reasoningEffort: CodexReasoningEffort = "high";
+  export let model = "gpt-5.5";
   export let onHide: () => void | Promise<void> = () => {};
   export let onDetect: () => void | Promise<void> = () => {};
   export let onNewSession: () => void | Promise<void> = () => {};
@@ -22,6 +24,8 @@
   export let onActivate: (sessionId: string) => void | Promise<void> = () => {};
   export let onSend: (sessionId: string, text: string) => void | Promise<void> = () => {};
   export let onApprovalProfileChange: (profile: CodexApprovalProfile) => void = () => {};
+  export let onReasoningEffortChange: (effort: CodexReasoningEffort) => void = () => {};
+  export let onModelChange: (model: string) => void = () => {};
   export let onRefreshHistory: (sessionId: string) => void | Promise<void> = () => {};
   export let onReadHistoryThread: (
     sessionId: string,
@@ -154,9 +158,13 @@
         value={composerText}
         disabled={!canSend}
         approvalProfile={approvalProfile}
+        reasoningEffort={reasoningEffort}
+        model={model}
         requestedSettings={activeSession?.protocol.requestedThreadSettings ?? null}
         effectiveSettings={activeSession?.protocol.effectiveThreadSettings ?? null}
         onApprovalProfileChange={onApprovalProfileChange}
+        onReasoningEffortChange={onReasoningEffortChange}
+        onModelChange={onModelChange}
         onChange={(value) => {
           composerText = value;
         }}
