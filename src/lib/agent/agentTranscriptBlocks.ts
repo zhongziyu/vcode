@@ -2,7 +2,10 @@ import type {
   AgentChatMessageStatus,
   AgentChatTool,
 } from "./agentWorkspaceModel";
-import type { CodexToolEvent } from "./codexAppServerProtocol";
+import type {
+  CodexToolEvent,
+  CodexToolFileChange,
+} from "./codexAppServerProtocol";
 
 export type AgentTranscriptTool = AgentChatTool | CodexToolEvent;
 
@@ -39,14 +42,29 @@ export type AgentTranscriptBlock<TMessage extends AgentTranscriptBlockMessage> =
 export type AgentTranscriptBlockOptions<TMessage extends AgentTranscriptBlockMessage> = {
   getToolStatus?: (message: TMessage) => AgentChatMessageStatus;
   getTurnId?: (message: TMessage) => string;
+  includeSyntheticMergedDiff?: boolean;
 };
 
 type ChangeGroup = {
   key: string;
   turnId: string;
-  firstIndex: number;
   renderAfterMessageId: string;
   tools: AgentTranscriptTool[];
+  status: AgentChatMessageStatus;
+};
+
+type TurnSummary = {
+  turnId: string;
+  lastMessageId: string;
+  hasRealDiff: boolean;
+  realDiffs: DeferredTool[];
+  fileChangeTools: AgentTranscriptTool[];
+  status: AgentChatMessageStatus;
+};
+
+type DeferredTool = {
+  blockId: string;
+  tool: AgentTranscriptTool;
   status: AgentChatMessageStatus;
 };
 
@@ -56,60 +74,88 @@ export function buildAgentTranscriptBlocks<TMessage extends AgentTranscriptBlock
 ): AgentTranscriptBlock<TMessage>[] {
   const getToolStatus = options.getToolStatus ?? defaultMessageStatus;
   const getTurnId = options.getTurnId ?? defaultTurnId;
-  const changeGroupsByKey = new Map<string, ChangeGroup>();
-  const lastMessageIdByTurn = new Map<string, string>();
+  const includeSyntheticMergedDiff = options.includeSyntheticMergedDiff ?? true;
+  const changeGroupsByMessageId = new Map<string, ChangeGroup>();
+  const turnSummariesById = new Map<string, TurnSummary>();
 
-  messages.forEach((message, index) => {
+  for (const message of messages) {
     const turnId = getTurnId(message);
     if (turnId) {
-      lastMessageIdByTurn.set(turnId, message.messageId);
+      const summary = turnSummariesById.get(turnId) ?? {
+        turnId,
+        lastMessageId: message.messageId,
+        hasRealDiff: false,
+        realDiffs: [],
+        fileChangeTools: [],
+        status: "complete" as AgentChatMessageStatus,
+      };
+      summary.lastMessageId = message.messageId;
+      if (isMergedDiffTool(message.tool)) {
+        summary.hasRealDiff = true;
+        summary.realDiffs = [
+          {
+            blockId: `tool:${message.messageId}`,
+            tool: message.tool,
+            status: getToolStatus(message),
+          },
+        ];
+      }
+      if (isCompactChangeTool(message.tool)) {
+        summary.fileChangeTools.push(message.tool);
+        summary.status = mergeStatus(summary.status, getToolStatus(message));
+      }
+      turnSummariesById.set(turnId, summary);
     }
 
-    if (!isChangeTool(message.tool)) {
-      return;
-    }
-
-    const groupKey = turnId || `message:${message.messageId}`;
-    const group = changeGroupsByKey.get(groupKey);
-    if (group) {
-      appendChangeTool(group, message.tool, getToolStatus(message));
-      group.renderAfterMessageId = turnId
-        ? lastMessageIdByTurn.get(turnId) ?? message.messageId
-        : message.messageId;
-      return;
-    }
-
-    changeGroupsByKey.set(groupKey, {
-      key: groupKey,
-      turnId,
-      firstIndex: index,
-      renderAfterMessageId: turnId
-        ? lastMessageIdByTurn.get(turnId) ?? message.messageId
-        : message.messageId,
-      tools: [message.tool],
-      status: getToolStatus(message),
-    });
-  });
-
-  for (const group of changeGroupsByKey.values()) {
-    if (group.turnId) {
-      group.renderAfterMessageId = lastMessageIdByTurn.get(group.turnId) ?? group.renderAfterMessageId;
+    if (isCompactChangeTool(message.tool)) {
+      changeGroupsByMessageId.set(message.messageId, {
+        key: `message:${message.messageId}`,
+        turnId,
+        renderAfterMessageId: message.messageId,
+        tools: [message.tool],
+        status: getToolStatus(message),
+      });
     }
   }
 
   const groupsByRenderMessageId = new Map<string, ChangeGroup[]>();
-  for (const group of changeGroupsByKey.values()) {
+  for (const group of changeGroupsByMessageId.values()) {
     const groups = groupsByRenderMessageId.get(group.renderAfterMessageId) ?? [];
     groups.push(group);
     groupsByRenderMessageId.set(group.renderAfterMessageId, groups);
   }
-  for (const groups of groupsByRenderMessageId.values()) {
-    groups.sort((left, right) => left.firstIndex - right.firstIndex);
+
+  const mergedDiffsByRenderMessageId = new Map<string, DeferredTool[]>();
+  for (const summary of turnSummariesById.values()) {
+    if (summary.hasRealDiff) {
+      mergedDiffsByRenderMessageId.set(summary.lastMessageId, summary.realDiffs);
+      continue;
+    }
+    if (
+      !includeSyntheticMergedDiff
+      || summary.fileChangeTools.length === 0
+      || summary.status !== "complete"
+    ) {
+      continue;
+    }
+
+    const tool = createMergedDiffTool(summary);
+    const tools = mergedDiffsByRenderMessageId.get(summary.lastMessageId) ?? [];
+    tools.push({
+      blockId: `tool:${tool.itemId}`,
+      tool,
+      status: "complete",
+    });
+    mergedDiffsByRenderMessageId.set(summary.lastMessageId, tools);
   }
 
   const blocks: AgentTranscriptBlock<TMessage>[] = [];
   for (const message of messages) {
-    if (message.tool && !isChangeTool(message.tool)) {
+    if (
+      message.tool
+      && !isCompactChangeTool(message.tool)
+      && !isDeferredMergedDiff(message, getTurnId)
+    ) {
       blocks.push({
         kind: "tool",
         blockId: `tool:${message.messageId}`,
@@ -134,36 +180,84 @@ export function buildAgentTranscriptBlocks<TMessage extends AgentTranscriptBlock
         status: group.status,
       });
     }
+
+    for (const deferred of mergedDiffsByRenderMessageId.get(message.messageId) ?? []) {
+      blocks.push({
+        kind: "tool",
+        blockId: deferred.blockId,
+        message,
+        tool: deferred.tool,
+        status: deferred.status,
+      });
+    }
   }
 
   return blocks;
 }
 
-export function isChangeTool(tool: AgentTranscriptTool | undefined): tool is AgentTranscriptTool {
+export function isCompactChangeTool(tool: AgentTranscriptTool | undefined): tool is AgentTranscriptTool {
   return Boolean(
     tool
-      && (tool.kind === "fileChange" || tool.kind === "diff")
+      && tool.kind === "fileChange"
       && tool.changes.length > 0,
   );
 }
 
-function appendChangeTool(
-  group: ChangeGroup,
-  tool: AgentTranscriptTool,
-  status: AgentChatMessageStatus,
+function isMergedDiffTool(tool: AgentTranscriptTool | undefined): tool is AgentTranscriptTool {
+  return Boolean(tool && tool.kind === "diff" && tool.changes.length > 0);
+}
+
+function isDeferredMergedDiff<TMessage extends AgentTranscriptBlockMessage>(
+  message: TMessage,
+  getTurnId: (message: TMessage) => string,
 ) {
-  const hasFileChange = group.tools.some((entry) => entry.kind === "fileChange");
-  if (hasFileChange && tool.kind !== "fileChange") {
-    return;
-  }
-  if (!hasFileChange && tool.kind === "fileChange") {
-    group.tools = [tool];
-    group.status = status;
-    return;
+  return Boolean(getTurnId(message) && isMergedDiffTool(message.tool));
+}
+
+function createMergedDiffTool(summary: TurnSummary): CodexToolEvent {
+  const changes = mergeFileChanges(summary.fileChangeTools);
+  const additions = changes.reduce((total, change) => total + change.additions, 0);
+  const deletions = changes.reduce((total, change) => total + change.deletions, 0);
+  const fileLabel = changes.length === 1 ? "file" : "files";
+
+  return {
+    itemId: `merged-diff:${summary.turnId}`,
+    turnId: summary.turnId,
+    kind: "diff",
+    title: `Edited ${changes.length} ${fileLabel}`,
+    subtitle: `+${additions} -${deletions}`,
+    status: "complete",
+    body: changes.map((change) => change.diff.trimEnd()).filter(Boolean).join("\n"),
+    language: "diff",
+    mode: "replace",
+    changes,
+  };
+}
+
+function mergeFileChanges(tools: AgentTranscriptTool[]): CodexToolFileChange[] {
+  const changesByPath = new Map<string, CodexToolFileChange>();
+  for (const tool of tools) {
+    for (const change of tool.changes) {
+      const path = change.path || "Unknown file";
+      const previous = changesByPath.get(path);
+      if (previous) {
+        changesByPath.set(path, {
+          ...previous,
+          additions: previous.additions + change.additions,
+          deletions: previous.deletions + change.deletions,
+          diff: [previous.diff.trimEnd(), change.diff.trimEnd()].filter(Boolean).join("\n"),
+        });
+        continue;
+      }
+
+      changesByPath.set(path, {
+        ...change,
+        path,
+      });
+    }
   }
 
-  group.tools = [...group.tools, tool];
-  group.status = mergeStatus(group.status, status);
+  return Array.from(changesByPath.values());
 }
 
 function defaultMessageStatus(message: AgentTranscriptBlockMessage): AgentChatMessageStatus {

@@ -4,8 +4,69 @@ import {
   type AgentTranscriptBlockMessage,
 } from "./agentTranscriptBlocks";
 
+function fileChangeMessage(
+  messageId: string,
+  turnId: string,
+  path: string,
+  status: AgentTranscriptBlockMessage["status"] = "complete",
+): AgentTranscriptBlockMessage {
+  return {
+    messageId,
+    role: "tool",
+    text: "Edited 1 file",
+    status,
+    turnId,
+    tool: {
+      itemId: messageId,
+      turnId,
+      kind: "fileChange",
+      title: "Edited 1 file",
+      subtitle: "+1 -1",
+      body: "@@\n-old\n+new\n",
+      language: "diff",
+      changes: [
+        {
+          path,
+          kind: "update",
+          additions: 1,
+          deletions: 1,
+          diff: "@@\n-old\n+new\n",
+        },
+      ],
+    },
+  };
+}
+
+function diffMessage(messageId: string, turnId: string): AgentTranscriptBlockMessage {
+  return {
+    messageId,
+    role: "tool",
+    text: "Edited 1 file",
+    status: "streaming",
+    turnId,
+    tool: {
+      itemId: `turn-diff:${turnId}`,
+      turnId,
+      kind: "diff",
+      title: "Edited 1 file",
+      subtitle: "+1 -0",
+      body: "diff --git a/src/app.ts b/src/app.ts\n+draft\n",
+      language: "diff",
+      changes: [
+        {
+          path: "src/app.ts",
+          kind: "update",
+          additions: 1,
+          deletions: 0,
+          diff: "diff --git a/src/app.ts b/src/app.ts\n+draft\n",
+        },
+      ],
+    },
+  };
+}
+
 describe("agentTranscriptBlocks", () => {
-  it("groups file changes by turn and renders them after the turn text", () => {
+  it("renders compact file changes in place and a merged diff after the completed turn", () => {
     const messages: AgentTranscriptBlockMessage[] = [
       {
         messageId: "user-1",
@@ -13,30 +74,7 @@ describe("agentTranscriptBlocks", () => {
         text: "change it",
         turnId: "turn-1",
       },
-      {
-        messageId: "patch-1",
-        role: "tool",
-        text: "Edited 1 file",
-        turnId: "turn-1",
-        tool: {
-          itemId: "patch-1",
-          turnId: "turn-1",
-          kind: "fileChange",
-          title: "Edited 1 file",
-          subtitle: "+1 -1",
-          body: "@@\n-old\n+new\n",
-          language: "diff",
-          changes: [
-            {
-              path: "src/app.ts",
-              kind: "update",
-              additions: 1,
-              deletions: 1,
-              diff: "@@\n-old\n+new\n",
-            },
-          ],
-        },
-      },
+      fileChangeMessage("patch-1", "turn-1", "src/app.ts"),
       {
         messageId: "agent-1",
         role: "assistant",
@@ -49,10 +87,11 @@ describe("agentTranscriptBlocks", () => {
 
     expect(blocks.map((block) => block.kind)).toEqual([
       "message",
-      "message",
       "changeGroup",
+      "message",
+      "tool",
     ]);
-    expect(blocks[2]).toMatchObject({
+    expect(blocks[1]).toMatchObject({
       kind: "changeGroup",
       turnId: "turn-1",
       status: "complete",
@@ -63,60 +102,85 @@ describe("agentTranscriptBlocks", () => {
         },
       ],
     });
+    expect(blocks[3]).toMatchObject({
+      kind: "tool",
+      status: "complete",
+      tool: {
+        itemId: "merged-diff:turn-1",
+        kind: "diff",
+        title: "Edited 1 file",
+        subtitle: "+1 -1",
+      },
+    });
   });
 
-  it("combines multiple file change items in the same turn", () => {
+  it("keeps multiple file change items separate while merging them in the final diff", () => {
     const messages: AgentTranscriptBlockMessage[] = [
+      fileChangeMessage("patch-1", "turn-1", "src/a.ts"),
+      fileChangeMessage("patch-2", "turn-1", "src/b.ts"),
       {
-        messageId: "patch-1",
-        role: "tool",
-        text: "Edited 1 file",
-        status: "streaming",
+        messageId: "agent-1",
+        role: "assistant",
+        text: "done",
         turnId: "turn-1",
-        tool: {
-          itemId: "patch-1",
-          turnId: "turn-1",
-          kind: "fileChange",
-          title: "Edited 1 file",
-          subtitle: "+1 -0",
-          body: "+one\n",
-          language: "diff",
-          changes: [
-            {
-              path: "src/a.ts",
-              kind: "update",
-              additions: 1,
-              deletions: 0,
-              diff: "+one\n",
-            },
-          ],
-        },
       },
-      {
-        messageId: "patch-2",
-        role: "tool",
-        text: "Edited 1 file",
-        status: "complete",
-        turnId: "turn-1",
-        tool: {
-          itemId: "patch-2",
-          turnId: "turn-1",
-          kind: "fileChange",
-          title: "Edited 1 file",
-          subtitle: "+0 -1",
-          body: "-two\n",
-          language: "diff",
-          changes: [
-            {
-              path: "src/b.ts",
-              kind: "update",
-              additions: 0,
-              deletions: 1,
-              diff: "-two\n",
-            },
-          ],
-        },
+    ];
+
+    const blocks = buildAgentTranscriptBlocks(messages);
+
+    expect(blocks.map((block) => block.kind)).toEqual([
+      "changeGroup",
+      "changeGroup",
+      "message",
+      "tool",
+    ]);
+    expect(blocks[0]).toMatchObject({
+      kind: "changeGroup",
+      tools: [{ itemId: "patch-1" }],
+    });
+    expect(blocks[1]).toMatchObject({
+      kind: "changeGroup",
+      tools: [{ itemId: "patch-2" }],
+    });
+    expect(blocks[3]).toMatchObject({
+      kind: "tool",
+      tool: {
+        itemId: "merged-diff:turn-1",
+        kind: "diff",
+        title: "Edited 2 files",
+        subtitle: "+2 -2",
+        changes: [
+          { path: "src/a.ts" },
+          { path: "src/b.ts" },
+        ],
       },
+    });
+  });
+
+  it("keeps a real turn diff as the merged diff and avoids a synthetic duplicate", () => {
+    const messages: AgentTranscriptBlockMessage[] = [
+      diffMessage("diff-1", "turn-1"),
+      fileChangeMessage("patch-1", "turn-1", "src/app.ts"),
+    ];
+
+    const blocks = buildAgentTranscriptBlocks(messages);
+
+    expect(blocks.map((block) => block.kind)).toEqual([
+      "changeGroup",
+      "tool",
+    ]);
+    expect(blocks[1]).toMatchObject({
+      kind: "tool",
+      tool: {
+        itemId: "turn-diff:turn-1",
+        kind: "diff",
+      },
+    });
+  });
+
+  it("does not synthesize a merged diff while file changes are still streaming", () => {
+    const messages = [
+      fileChangeMessage("patch-1", "turn-1", "src/app.ts", "streaming"),
     ];
 
     const blocks = buildAgentTranscriptBlocks(messages);
@@ -125,73 +189,6 @@ describe("agentTranscriptBlocks", () => {
     expect(blocks[0]).toMatchObject({
       kind: "changeGroup",
       status: "streaming",
-      tools: [
-        { itemId: "patch-1" },
-        { itemId: "patch-2" },
-      ],
-    });
-  });
-
-  it("drops working diff tools when final fileChange data arrives", () => {
-    const messages: AgentTranscriptBlockMessage[] = [
-      {
-        messageId: "diff-1",
-        role: "tool",
-        text: "Working diff",
-        status: "streaming",
-        turnId: "turn-1",
-        tool: {
-          itemId: "turn-diff:turn-1",
-          turnId: "turn-1",
-          kind: "diff",
-          title: "Working diff",
-          subtitle: "+1 -0",
-          body: "+draft\n",
-          language: "diff",
-          changes: [
-            {
-              path: "src/app.ts",
-              kind: "update",
-              additions: 1,
-              deletions: 0,
-              diff: "+draft\n",
-            },
-          ],
-        },
-      },
-      {
-        messageId: "patch-1",
-        role: "tool",
-        text: "Edited 1 file",
-        status: "complete",
-        turnId: "turn-1",
-        tool: {
-          itemId: "patch-1",
-          turnId: "turn-1",
-          kind: "fileChange",
-          title: "Edited 1 file",
-          subtitle: "+1 -1",
-          body: "@@\n-old\n+new\n",
-          language: "diff",
-          changes: [
-            {
-              path: "src/app.ts",
-              kind: "update",
-              additions: 1,
-              deletions: 1,
-              diff: "@@\n-old\n+new\n",
-            },
-          ],
-        },
-      },
-    ];
-
-    const blocks = buildAgentTranscriptBlocks(messages);
-
-    expect(blocks).toHaveLength(1);
-    expect(blocks[0]).toMatchObject({
-      kind: "changeGroup",
-      status: "complete",
       tools: [
         {
           itemId: "patch-1",

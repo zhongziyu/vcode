@@ -1598,22 +1598,14 @@ function applyToolEvent(
   protocol: AgentProtocolState,
   event: CodexToolEvent,
 ): AgentProtocolState {
-  const chatMessages = event.kind === "fileChange" && event.turnId
-    ? protocol.chatMessages.filter(
-      (message) => !(message.tool?.kind === "diff" && message.tool.turnId === event.turnId),
-    )
-    : protocol.chatMessages;
-  const nextProtocol = chatMessages === protocol.chatMessages
-    ? protocol
-    : { ...protocol, chatMessages };
-  const existingMessage = nextProtocol.chatMessages.find(
+  const existingMessage = protocol.chatMessages.find(
     (message) => message.tool?.itemId === event.itemId,
   );
   if (!existingMessage) {
-    return appendToolMessage(nextProtocol, event);
+    return appendToolMessage(protocol, event);
   }
 
-  return updateChatMessage(nextProtocol, existingMessage.messageId, (message) => {
+  return updateChatMessage(protocol, existingMessage.messageId, (message) => {
     const previousTool = message.tool;
     const nextBody = event.mode === "append"
       ? `${previousTool?.body ?? ""}${event.body}`

@@ -586,6 +586,26 @@ describe("agentWorkspaceModel", () => {
       },
       {
         role: "tool",
+        text: "Edited 1 file",
+        status: "streaming",
+        tool: {
+          itemId: "turn-diff:turn-1",
+          kind: "diff",
+          title: "Edited 1 file",
+          subtitle: "+1 -1",
+          body: "diff --git a/src/a.ts b/src/a.ts\n-old\n+new\n",
+          language: "diff",
+          changes: [
+            {
+              path: "src/a.ts",
+              additions: 1,
+              deletions: 1,
+            },
+          ],
+        },
+      },
+      {
+        role: "tool",
         text: "Edited 2 files",
         status: "complete",
         tool: {
