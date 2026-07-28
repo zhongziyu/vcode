@@ -1078,6 +1078,157 @@ textarea {
   white-space: pre;
 }
 
+.agent-tool-message {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #3c3c3c;
+  border-radius: 6px;
+  background: #202020;
+  color: #d4d4d4;
+}
+
+.agent-tool-message.running {
+  border-color: #3d4b55;
+}
+
+.agent-tool-message.failed {
+  border-color: #6f3a32;
+}
+
+.agent-tool-header {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto 24px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 6px 5px 8px;
+  border-bottom: 1px solid #333333;
+  background: #292929;
+}
+
+.agent-tool-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #9cdcfe;
+}
+
+.agent-tool-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agent-tool-title strong,
+.agent-tool-title small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-tool-title strong {
+  color: #d4d4d4;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.agent-tool-title small {
+  color: #969696;
+  font-size: 11px;
+}
+
+.agent-tool-status {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #333333;
+  color: #bdbdbd;
+  font-size: 10px;
+  text-transform: lowercase;
+  white-space: nowrap;
+}
+
+.agent-tool-message.running .agent-tool-status {
+  background: #203744;
+  color: #9cdcfe;
+}
+
+.agent-tool-message.failed .agent-tool-status {
+  background: #4b2723;
+  color: #f2b8b5;
+}
+
+.agent-tool-copy-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #a8a8a8;
+}
+
+.agent-tool-copy-button:hover:not(:disabled),
+.agent-tool-copy-button:focus-visible {
+  background: #3f3f46;
+  color: #ffffff;
+  outline: none;
+}
+
+.agent-tool-copy-button:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.agent-tool-body {
+  max-width: 100%;
+  max-height: 280px;
+  margin: 0;
+  overflow: auto;
+  padding: 9px 11px;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  tab-size: 2;
+}
+
+.agent-tool-body code {
+  display: block;
+  min-width: max-content;
+}
+
+.agent-tool-body span {
+  display: block;
+  min-height: 1.5em;
+  white-space: pre;
+}
+
+.agent-tool-body.diff span.added {
+  background: #17351f;
+  color: #b7f7c1;
+}
+
+.agent-tool-body.diff span.removed {
+  background: #3d2020;
+  color: #ffb8b8;
+}
+
+.agent-tool-body.diff span.hunk {
+  color: #9cdcfe;
+}
+
+.agent-tool-body.diff span.meta {
+  color: #c586c0;
+}
+
 .agent-history-list {
   min-width: 0;
   margin: 0;

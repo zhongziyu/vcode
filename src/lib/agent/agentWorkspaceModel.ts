@@ -12,6 +12,7 @@ import {
   codexThreadStartSettingsForProfile,
   codexThreadTurnsListFromMessage,
   codexTokenUsageFromMessage,
+  codexToolEventFromMessage,
   codexTurnIdFromMessage,
   isCodexTurnCompletedMessage,
   isCodexTurnFailedMessage,
@@ -25,6 +26,8 @@ import {
   type CodexThreadRuntimeSettings,
   type CodexThreadStartSettings,
   type CodexThreadSummary,
+  type CodexToolEvent,
+  type CodexToolEventKind,
   type CodexTokenUsage,
 } from "./codexAppServerProtocol";
 
@@ -104,14 +107,24 @@ export type AgentProtocolMessage = {
   raw: string;
 };
 
-export type AgentChatRole = "user" | "assistant" | "system";
+export type AgentChatRole = "user" | "assistant" | "system" | "tool";
 export type AgentChatMessageStatus = "complete" | "streaming" | "failed";
+
+export type AgentChatTool = {
+  itemId: string;
+  kind: CodexToolEventKind;
+  title: string;
+  subtitle: string;
+  body: string;
+  language: string;
+};
 
 export type AgentChatMessage = {
   messageId: string;
   role: AgentChatRole;
   text: string;
   status: AgentChatMessageStatus;
+  tool?: AgentChatTool;
 };
 
 export type AgentThreadActivity = {
@@ -1388,6 +1401,11 @@ function applyParsedProtocolMessage(
     };
   }
 
+  const toolEvent = codexToolEventFromMessage(message);
+  if (toolEvent) {
+    return applyToolEvent(protocol, toolEvent);
+  }
+
   const agentDelta = codexAgentTextDeltaFromMessage(message);
   if (agentDelta) {
     return appendAssistantText(protocol, agentDelta.itemId, agentDelta.text, "streaming");
@@ -1541,6 +1559,78 @@ function appendChatMessage(
     nextChatMessageSerial: serial + 1,
     chatMessages: trimChatMessages([...protocol.chatMessages, message]),
   };
+}
+
+function appendToolMessage(
+  protocol: AgentProtocolState,
+  event: CodexToolEvent,
+): AgentProtocolState {
+  const serial = protocol.nextChatMessageSerial;
+  const message: AgentChatMessage = {
+    messageId: `chat-${serial}`,
+    role: "tool",
+    text: event.title,
+    status: chatStatusFromToolStatus(event.status),
+    tool: {
+      itemId: event.itemId,
+      kind: event.kind,
+      title: event.title,
+      subtitle: event.subtitle,
+      body: event.body,
+      language: event.language,
+    },
+  };
+
+  return {
+    ...protocol,
+    nextChatMessageSerial: serial + 1,
+    chatMessages: trimChatMessages([...protocol.chatMessages, message]),
+  };
+}
+
+function applyToolEvent(
+  protocol: AgentProtocolState,
+  event: CodexToolEvent,
+): AgentProtocolState {
+  const existingMessage = protocol.chatMessages.find(
+    (message) => message.tool?.itemId === event.itemId,
+  );
+  if (!existingMessage) {
+    return appendToolMessage(protocol, event);
+  }
+
+  return updateChatMessage(protocol, existingMessage.messageId, (message) => {
+    const previousTool = message.tool;
+    const nextBody = event.mode === "append"
+      ? `${previousTool?.body ?? ""}${event.body}`
+      : event.body || previousTool?.body || "";
+
+    return {
+      ...message,
+      role: "tool",
+      text: event.title,
+      status: chatStatusFromToolStatus(event.status),
+      tool: {
+        itemId: event.itemId,
+        kind: event.kind,
+        title: event.title || previousTool?.title || "Tool",
+        subtitle: event.subtitle || previousTool?.subtitle || "",
+        body: nextBody,
+        language: event.language || previousTool?.language || "text",
+      },
+    };
+  });
+}
+
+function chatStatusFromToolStatus(status: CodexToolEvent["status"]): AgentChatMessageStatus {
+  switch (status) {
+    case "running":
+      return "streaming";
+    case "failed":
+      return "failed";
+    case "complete":
+      return "complete";
+  }
 }
 
 function promoteHistoryThreadToLiveProtocol(

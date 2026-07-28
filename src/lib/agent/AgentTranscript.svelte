@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import AgentMessageContent from "./AgentMessageContent.svelte";
+  import AgentToolMessage from "./AgentToolMessage.svelte";
   import type { AgentWorkspaceSession } from "./agentWorkspaceModel";
 
   export let session: AgentWorkspaceSession | null = null;
@@ -30,7 +31,7 @@
   let detailView = false;
 
   $: chatScrollKey = session
-    ? `${session.sessionId}:${session.protocol.chatMessages.map((message) => `${message.messageId}:${message.text.length}:${message.status}`).join("|")}`
+    ? `${session.sessionId}:${session.protocol.chatMessages.map((message) => `${message.messageId}:${message.text.length}:${message.tool?.body.length ?? 0}:${message.status}`).join("|")}`
     : "";
   $: scheduleChatScroll(chatScrollKey);
   $: historyThreads = session?.protocol.remoteHistory.threads ?? [];
@@ -312,17 +313,21 @@
         {#if session.protocol.chatMessages.length > 0}
           <div class="agent-history-chat-log">
             {#each session.protocol.chatMessages as message (message.messageId)}
-              <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"} class:failed={message.status === "failed"}>
-                <header>
-                  <span>{message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "System"}</span>
-                  {#if message.status === "streaming"}
-                    <small>running</small>
-                  {:else if message.status === "failed"}
-                    <small>failed</small>
-                  {/if}
-                </header>
-                <AgentMessageContent text={message.text} />
-              </article>
+              {#if message.tool}
+                <AgentToolMessage tool={message.tool} status={message.status} />
+              {:else}
+                <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"} class:failed={message.status === "failed"}>
+                  <header>
+                    <span>{message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "System"}</span>
+                    {#if message.status === "streaming"}
+                      <small>running</small>
+                    {:else if message.status === "failed"}
+                      <small>failed</small>
+                    {/if}
+                  </header>
+                  <AgentMessageContent text={message.text} />
+                </article>
+              {/if}
             {/each}
           </div>
         {:else}

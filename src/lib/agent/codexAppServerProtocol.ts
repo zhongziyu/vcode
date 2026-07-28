@@ -790,6 +790,21 @@ export type CodexAgentFinalText = {
   text: string;
 };
 
+export type CodexToolEventKind = "command" | "fileChange" | "diff" | "tool";
+export type CodexToolEventStatus = "running" | "complete" | "failed";
+export type CodexToolEventMode = "start" | "append" | "replace";
+
+export type CodexToolEvent = {
+  itemId: string;
+  kind: CodexToolEventKind;
+  title: string;
+  subtitle: string;
+  status: CodexToolEventStatus;
+  body: string;
+  language: string;
+  mode: CodexToolEventMode;
+};
+
 export function codexAgentFinalTextFromMessage(
   message: CodexRpcParsedMessage,
 ): CodexAgentFinalText | null {
@@ -816,6 +831,217 @@ export function codexAgentFinalTextFromMessage(
     itemId: agentItemIdFromContainer(params),
     text,
   };
+}
+
+export function codexToolEventFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexToolEvent | null {
+  if (message.kind !== "notification") {
+    return null;
+  }
+
+  if (message.method === "item/commandExecution/outputDelta") {
+    const params = messageParams(message);
+    const body = stringField(params, "delta");
+    if (!body) {
+      return null;
+    }
+
+    return {
+      itemId: agentItemIdFromContainer(params) || toolFallbackItemId(message, "command"),
+      kind: "command",
+      title: "Command output",
+      subtitle: "",
+      status: "running",
+      body,
+      language: "text",
+      mode: "append",
+    };
+  }
+
+  if (message.method === "item/fileChange/outputDelta") {
+    const params = messageParams(message);
+    const body = stringField(params, "delta");
+    if (!body) {
+      return null;
+    }
+
+    return {
+      itemId: agentItemIdFromContainer(params) || toolFallbackItemId(message, "fileChange"),
+      kind: "fileChange",
+      title: "File changes",
+      subtitle: "",
+      status: "running",
+      body,
+      language: "diff",
+      mode: "append",
+    };
+  }
+
+  if (message.method === "turn/diff/updated") {
+    const params = messageParams(message);
+    const diff = stringField(params, "diff");
+    if (!diff) {
+      return null;
+    }
+
+    const turnId = stringField(params, "turnId") || "current";
+    return {
+      itemId: `turn-diff:${turnId}`,
+      kind: "diff",
+      title: "Working diff",
+      subtitle: "",
+      status: "running",
+      body: diff,
+      language: "diff",
+      mode: "replace",
+    };
+  }
+
+  if (message.method !== "item/started" && message.method !== "item/completed") {
+    return null;
+  }
+
+  const params = messageParams(message);
+  const item = isRecord(params.item) ? params.item : null;
+  if (!item) {
+    return null;
+  }
+
+  return toolEventFromThreadItem(item, message.method);
+}
+
+function toolEventFromThreadItem(
+  item: Record<string, unknown>,
+  method: string,
+): CodexToolEvent | null {
+  const type = stringField(item, "type");
+  switch (type) {
+    case "commandExecution":
+      return commandToolEventFromItem(item, method);
+    case "fileChange":
+      return fileChangeToolEventFromItem(item, method);
+    case "mcpToolCall":
+      return mcpToolEventFromItem(item, method);
+    case "dynamicToolCall":
+      return dynamicToolEventFromItem(item, method);
+    default:
+      return null;
+  }
+}
+
+function commandToolEventFromItem(
+  item: Record<string, unknown>,
+  method: string,
+): CodexToolEvent | null {
+  const itemId = stringField(item, "id");
+  if (!itemId) {
+    return null;
+  }
+
+  const command = stringField(item, "command");
+  const cwd = stringField(item, "cwd");
+  const status = toolStatusFromValue(item.status, method);
+  const exitCode = numberOrNull(item.exitCode);
+  const durationMs = numberOrNull(item.durationMs);
+  const subtitle = [
+    cwd,
+    exitCode === null ? "" : `exit ${exitCode}`,
+    durationMs === null ? "" : `${durationMs} ms`,
+  ].filter(Boolean).join(" - ");
+
+  return {
+    itemId,
+    kind: "command",
+    title: command || "Command",
+    subtitle,
+    status,
+    body: stringOrNull(item.aggregatedOutput) ?? "",
+    language: "text",
+    mode: method === "item/completed" ? "replace" : "start",
+  };
+}
+
+function fileChangeToolEventFromItem(
+  item: Record<string, unknown>,
+  method: string,
+): CodexToolEvent | null {
+  const itemId = stringField(item, "id");
+  if (!itemId) {
+    return null;
+  }
+
+  const changes = fileChangeSummaries(item.changes);
+  const diff = fileChangeDiff(item.changes);
+  const status = toolStatusFromValue(item.status, method);
+  return {
+    itemId,
+    kind: "fileChange",
+    title: "File changes",
+    subtitle: changes.length === 0
+      ? statusLabel(status)
+      : `${changes.length} file${changes.length === 1 ? "" : "s"}`,
+    status,
+    body: diff || changes.join("\n"),
+    language: diff ? "diff" : "text",
+    mode: method === "item/completed" ? "replace" : "start",
+  };
+}
+
+function mcpToolEventFromItem(
+  item: Record<string, unknown>,
+  method: string,
+): CodexToolEvent | null {
+  const itemId = stringField(item, "id");
+  if (!itemId) {
+    return null;
+  }
+
+  const server = stringField(item, "server");
+  const tool = stringField(item, "tool");
+  const status = toolStatusFromValue(item.status, method);
+  return {
+    itemId,
+    kind: "tool",
+    title: [server, tool].filter(Boolean).join(" / ") || "MCP tool",
+    subtitle: statusLabel(status),
+    status,
+    body: prettyJson(firstPresentValue([item.result, item.error, item.arguments])),
+    language: "json",
+    mode: method === "item/completed" ? "replace" : "start",
+  };
+}
+
+function dynamicToolEventFromItem(
+  item: Record<string, unknown>,
+  method: string,
+): CodexToolEvent | null {
+  const itemId = stringField(item, "id");
+  if (!itemId) {
+    return null;
+  }
+
+  const namespace = stringOrNull(item.namespace) ?? "";
+  const tool = stringField(item, "tool");
+  const status = toolStatusFromValue(item.status, method);
+  return {
+    itemId,
+    kind: "tool",
+    title: [namespace, tool].filter(Boolean).join(" / ") || "Tool call",
+    subtitle: statusLabel(status),
+    status,
+    body: prettyJson(firstPresentValue([item.contentItems, item.arguments])),
+    language: "json",
+    mode: method === "item/completed" ? "replace" : "start",
+  };
+}
+
+function toolFallbackItemId(
+  message: CodexRpcParsedMessage,
+  prefix: string,
+): string {
+  const params = messageParams(message);
+  return `${prefix}:${stringField(params, "turnId") || "current"}`;
 }
 
 function parseCodexRpcLine(line: string): CodexRpcParsedMessage {
@@ -1291,6 +1517,85 @@ function legacyPatchApprovalRequestFromParams(
     canApproveForSession: true,
     params,
   };
+}
+
+function toolStatusFromValue(
+  value: unknown,
+  method: string,
+): CodexToolEventStatus {
+  if (method === "item/started") {
+    return "running";
+  }
+
+  if (value === "failed" || value === "declined") {
+    return "failed";
+  }
+
+  if (value === "completed") {
+    return "complete";
+  }
+
+  return method === "item/completed" ? "complete" : "running";
+}
+
+function statusLabel(status: CodexToolEventStatus) {
+  switch (status) {
+    case "running":
+      return "running";
+    case "failed":
+      return "failed";
+    case "complete":
+      return "completed";
+  }
+}
+
+function fileChangeSummaries(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value
+    .map((change) => {
+      if (!isRecord(change)) {
+        return "";
+      }
+
+      const kind = stringField(change, "kind");
+      const path = stringField(change, "path");
+      return [kind, path].filter(Boolean).join(" ");
+    })
+    .filter(Boolean);
+}
+
+function fileChangeDiff(value: unknown): string {
+  if (!Array.isArray(value)) {
+    return "";
+  }
+
+  return value
+    .map((change) => isRecord(change) ? stringField(change, "diff") : "")
+    .filter(Boolean)
+    .join("\n");
+}
+
+function prettyJson(value: unknown): string {
+  if (value === null || value === undefined) {
+    return "";
+  }
+
+  if (typeof value === "string") {
+    return value;
+  }
+
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+function firstPresentValue(values: unknown[]): unknown {
+  return values.find((value) => value !== null && value !== undefined) ?? null;
 }
 
 function commandActionLabels(value: unknown): string[] {

@@ -379,6 +379,124 @@ describe("agentWorkspaceModel", () => {
     ]);
   });
 
+  it("tracks Codex tool events as structured chat messages", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n",
+    });
+    state = beginAgentTurn(state, "agent-1", "run tests", 3);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: [
+        JSON.stringify({
+          method: "item/started",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            item: {
+              id: "cmd-1",
+              type: "commandExecution",
+              command: "npm test",
+              cwd: "/work",
+              status: "inProgress",
+              aggregatedOutput: null,
+              exitCode: null,
+              durationMs: null,
+            },
+          },
+        }),
+        JSON.stringify({
+          method: "item/commandExecution/outputDelta",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            itemId: "cmd-1",
+            delta: "one\n",
+          },
+        }),
+        JSON.stringify({
+          method: "item/commandExecution/outputDelta",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            itemId: "cmd-1",
+            delta: "two\n",
+          },
+        }),
+        JSON.stringify({
+          method: "item/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            item: {
+              id: "cmd-1",
+              type: "commandExecution",
+              command: "npm test",
+              cwd: "/work",
+              status: "completed",
+              aggregatedOutput: null,
+              exitCode: 0,
+              durationMs: 80,
+            },
+          },
+        }),
+        JSON.stringify({
+          method: "turn/diff/updated",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            diff: "diff --git a/a b/a\n-old\n+new\n",
+          },
+        }),
+      ].join("\n") + "\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol.chatMessages).toMatchObject([
+      {
+        role: "user",
+        text: "run tests",
+      },
+      {
+        role: "tool",
+        text: "npm test",
+        status: "complete",
+        tool: {
+          itemId: "cmd-1",
+          kind: "command",
+          title: "npm test",
+          subtitle: "/work - exit 0 - 80 ms",
+          body: "one\ntwo\n",
+          language: "text",
+        },
+      },
+      {
+        role: "tool",
+        text: "Working diff",
+        status: "streaming",
+        tool: {
+          itemId: "turn-diff:turn-1",
+          kind: "diff",
+          body: "diff --git a/a b/a\n-old\n+new\n",
+          language: "diff",
+        },
+      },
+    ]);
+  });
+
   it("records effective Codex thread settings from app-server responses", () => {
     let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
     state = resolveAgentSessionStarted(state, "agent-1", {
