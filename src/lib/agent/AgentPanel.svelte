@@ -59,7 +59,12 @@
     activeSession
     && activeSession.status === "running"
     && activeSession.protocol.status === "threadReady"
-    && activeSession.protocol.threadId,
+    && activeSession.protocol.threadId
+    && !activeSession.protocol.pendingResumeTurn
+    && (
+      activeSession.protocol.remoteHistory.selected.status === "idle"
+      || activeSession.protocol.remoteHistory.selected.status === "ready"
+    ),
   );
   $: canRefreshHistory = Boolean(
     activeSession

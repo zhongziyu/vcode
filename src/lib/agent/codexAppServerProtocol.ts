@@ -127,6 +127,12 @@ export type CodexThreadTurnsListRequestOptions = {
   itemsView?: "notLoaded" | "summary" | "full";
 };
 
+export type CodexThreadResumeRequestOptions = {
+  initialTurnsLimit?: number;
+  initialTurnsSortDirection?: "asc" | "desc";
+  initialTurnsItemsView?: "notLoaded" | "summary" | "full";
+};
+
 export type CodexThreadSummary = {
   id: string;
   name: string | null;
@@ -330,6 +336,39 @@ export function createCodexThreadTurnsListRequest(
       sortDirection: options.sortDirection ?? "desc",
       itemsView: options.itemsView ?? "summary",
     },
+  };
+}
+
+export function createCodexThreadResumeRequest(
+  id: CodexRpcId,
+  threadId: string,
+  settings: CodexThreadStartSettings = codexThreadStartSettingsForProfile(),
+  options: CodexThreadResumeRequestOptions = {},
+): CodexRpcRequest {
+  const params: Record<string, unknown> = {
+    threadId,
+    excludeTurns: true,
+    approvalPolicy: settings.approvalPolicy,
+    approvalsReviewer: settings.approvalsReviewer,
+    sandbox: settings.sandbox,
+    personality: "pragmatic",
+    config: {
+      model_reasoning_effort: settings.reasoningEffort,
+    },
+    initialTurnsPage: {
+      limit: options.initialTurnsLimit ?? 20,
+      sortDirection: options.initialTurnsSortDirection ?? "desc",
+      itemsView: options.initialTurnsItemsView ?? "summary",
+    },
+  };
+  if (settings.model) {
+    params.model = settings.model;
+  }
+
+  return {
+    id,
+    method: "thread/resume",
+    params,
   };
 }
 

@@ -119,6 +119,15 @@ export type AgentThreadActivity = {
   activeFlags: string[];
 };
 
+export type AgentPendingResumeTurnStatus = "resuming" | "readyToSend";
+
+export type AgentPendingResumeTurn = {
+  status: AgentPendingResumeTurnStatus;
+  threadId: string;
+  text: string;
+  resumeRequestId: number;
+};
+
 export type AgentRemoteHistoryStatus = "idle" | "loading" | "ready" | "failed";
 export type AgentRemoteHistoryReadMode = "none" | "thread" | "turns";
 export type AgentRemoteHistoryTurnSortDirection = "asc" | "desc";
@@ -168,6 +177,7 @@ export type AgentProtocolState = {
   completedTurnCount: number;
   initializeRequestId: number;
   threadStartRequestId: number;
+  threadResumeRequestId: number;
   nextRequestId: number;
   nextMessageSerial: number;
   nextChatMessageSerial: number;
@@ -175,6 +185,7 @@ export type AgentProtocolState = {
   messages: AgentProtocolMessage[];
   chatMessages: AgentChatMessage[];
   assistantMessagesByItemId: Record<string, string>;
+  pendingResumeTurn: AgentPendingResumeTurn | null;
   remoteHistory: AgentRemoteHistoryState;
   modelList: AgentModelListState;
   pendingApprovals: CodexApprovalRequest[];
@@ -281,6 +292,7 @@ export function createAgentProtocolState(
     completedTurnCount: 0,
     initializeRequestId: 0,
     threadStartRequestId: 0,
+    threadResumeRequestId: 0,
     nextRequestId: 1,
     nextMessageSerial: 1,
     nextChatMessageSerial: 1,
@@ -288,6 +300,7 @@ export function createAgentProtocolState(
     messages: [],
     chatMessages: [],
     assistantMessagesByItemId: {},
+    pendingResumeTurn: null,
     remoteHistory: createAgentRemoteHistoryState(),
     modelList: createAgentModelListState(),
     pendingApprovals: [],
@@ -492,6 +505,8 @@ export function resolveAgentSessionStopped(
       status: "idle",
       message: snapshot?.message ?? "Stopped",
       threadId: "",
+      threadResumeRequestId: 0,
+      pendingResumeTurn: null,
       pendingApprovals: [],
     },
   }));
@@ -511,6 +526,8 @@ export function beginAgentProtocolBootstrap(
       threadId: "",
       initializeRequestId,
       threadStartRequestId: 0,
+      threadResumeRequestId: 0,
+      pendingResumeTurn: null,
     },
   }));
 }
@@ -528,6 +545,8 @@ export function markAgentProtocolThreadStarting(
       message: "Starting Codex thread",
       threadId: "",
       threadStartRequestId,
+      threadResumeRequestId: 0,
+      pendingResumeTurn: null,
     },
   }));
 }
@@ -611,6 +630,114 @@ export function beginAgentTurn(
       "complete",
     ),
   }));
+}
+
+export function beginAgentHistoryThreadResume(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  threadId: string,
+  text: string,
+  resumeRequestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => {
+    const protocol = promoteHistoryThreadToLiveProtocol(
+      session.protocol,
+      threadId,
+      text,
+    );
+
+    return {
+      ...session,
+      conversationView: "liveThread",
+      hasLiveThreadEntry: true,
+      protocol: {
+        ...protocol,
+        status: "startingThread",
+        message: "Resuming Codex thread",
+        threadActivity: {
+          type: "idle",
+          activeFlags: [],
+        },
+        activeTurnId: "",
+        activeTurnRequestId: 0,
+        threadResumeRequestId: resumeRequestId,
+        pendingResumeTurn: {
+          status: "resuming",
+          threadId,
+          text,
+          resumeRequestId,
+        },
+      },
+    };
+  });
+}
+
+export function beginAgentHistoryThreadTurn(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  threadId: string,
+  text: string,
+  turnRequestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => {
+    const protocol = promoteHistoryThreadToLiveProtocol(
+      session.protocol,
+      threadId,
+      text,
+    );
+
+    return {
+      ...session,
+      conversationView: "liveThread",
+      hasLiveThreadEntry: true,
+      protocol: {
+        ...protocol,
+        status: "turnRunning",
+        message: "Codex is responding",
+        threadActivity: {
+          type: "active",
+          activeFlags: [],
+        },
+        activeTurnId: "",
+        activeTurnRequestId: turnRequestId,
+        threadResumeRequestId: 0,
+        pendingResumeTurn: null,
+      },
+    };
+  });
+}
+
+export function beginAgentPendingResumeTurn(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  turnRequestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => {
+    const pending = session.protocol.pendingResumeTurn;
+    if (!pending || pending.status !== "readyToSend") {
+      return session;
+    }
+
+    return {
+      ...session,
+      conversationView: "liveThread",
+      hasLiveThreadEntry: true,
+      protocol: {
+        ...session.protocol,
+        status: "turnRunning",
+        message: "Codex is responding",
+        threadId: pending.threadId,
+        threadActivity: {
+          type: "active",
+          activeFlags: [],
+        },
+        activeTurnId: "",
+        activeTurnRequestId: turnRequestId,
+        threadResumeRequestId: 0,
+        pendingResumeTurn: null,
+      },
+    };
+  });
 }
 
 export function openAgentLiveConversation(
@@ -823,6 +950,8 @@ export function resolveAgentSessionExit(
         ...session.protocol,
         status: exit.code === 0 || exit.code === null ? "idle" : "failed",
         message: exit.message,
+        threadResumeRequestId: 0,
+        pendingResumeTurn: null,
         pendingApprovals: [],
       },
   }));
@@ -1097,6 +1226,22 @@ function applyParsedProtocolMessage(
       };
     }
 
+    if (isThreadResumeResponse(protocol, message)) {
+      return {
+        ...protocol,
+        status: "failed",
+        message: errorMessage,
+        threadActivity: {
+          type: "idle",
+          activeFlags: [],
+        },
+        activeTurnId: "",
+        activeTurnRequestId: 0,
+        threadResumeRequestId: 0,
+        pendingResumeTurn: null,
+      };
+    }
+
     return {
       ...protocol,
       status: "failed",
@@ -1290,6 +1435,7 @@ function applyParsedProtocolMessage(
   if (threadId && isThreadReadyMessage(protocol, message)) {
     const effectiveThreadSettings = codexThreadRuntimeSettingsFromMessage(message)
       ?? protocol.effectiveThreadSettings;
+    const resumedPending = readyPendingResumeTurn(protocol, message, threadId);
 
     return {
       ...protocol,
@@ -1297,6 +1443,10 @@ function applyParsedProtocolMessage(
       message: "Codex thread ready",
       threadId,
       effectiveThreadSettings,
+      threadResumeRequestId: isThreadResumeResponse(protocol, message)
+        ? 0
+        : protocol.threadResumeRequestId,
+      pendingResumeTurn: resumedPending ?? protocol.pendingResumeTurn,
     };
   }
 
@@ -1393,6 +1543,49 @@ function appendChatMessage(
   };
 }
 
+function promoteHistoryThreadToLiveProtocol(
+  protocol: AgentProtocolState,
+  threadId: string,
+  text: string,
+): AgentProtocolState {
+  const selected = protocol.remoteHistory.selected;
+  const historyMessages = selected.threadId === threadId
+    ? historyChatMessagesFromRemoteMessages(selected.messages)
+    : [];
+  const userMessage: AgentChatMessage = {
+    messageId: `chat-${protocol.nextChatMessageSerial}`,
+    role: "user",
+    text,
+    status: "complete",
+  };
+
+  return {
+    ...protocol,
+    threadId,
+    activeTurnId: "",
+    activeTurnRequestId: 0,
+    tokenUsage: null,
+    nextChatMessageSerial: protocol.nextChatMessageSerial + 1,
+    chatMessages: trimChatMessages([...historyMessages, userMessage]),
+    assistantMessagesByItemId: {},
+    remoteHistory: {
+      ...protocol.remoteHistory,
+      selected: createAgentRemoteHistorySelectionState(),
+    },
+  };
+}
+
+function historyChatMessagesFromRemoteMessages(
+  messages: CodexThreadHistoryMessage[],
+): AgentChatMessage[] {
+  return messages.map((message, index) => ({
+    messageId: `history:${index + 1}:${message.messageId}`,
+    role: message.role,
+    text: message.text,
+    status: "complete",
+  }));
+}
+
 function appendAssistantText(
   protocol: AgentProtocolState,
   itemId: string,
@@ -1484,8 +1677,48 @@ function isThreadReadyMessage(
 
   return (
     message.kind === "response"
-    && protocol.threadStartRequestId > 0
-    && String(message.id) === String(protocol.threadStartRequestId)
+    && (
+      (
+        protocol.threadStartRequestId > 0
+        && String(message.id) === String(protocol.threadStartRequestId)
+      )
+      || isThreadResumeResponse(protocol, message)
+    )
+  );
+}
+
+function readyPendingResumeTurn(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+  threadId: string,
+): AgentPendingResumeTurn | null {
+  if (!isThreadResumeResponse(protocol, message)) {
+    return null;
+  }
+
+  const pending = protocol.pendingResumeTurn;
+  if (
+    !pending
+    || pending.threadId !== threadId
+    || String(pending.resumeRequestId) !== String(message.id)
+  ) {
+    return null;
+  }
+
+  return {
+    ...pending,
+    status: "readyToSend",
+  };
+}
+
+function isThreadResumeResponse(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+): boolean {
+  return (
+    message.kind === "response"
+    && protocol.threadResumeRequestId > 0
+    && String(message.id) === String(protocol.threadResumeRequestId)
   );
 }
 

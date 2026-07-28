@@ -6,7 +6,10 @@ import {
   appendAgentProtocolOutbound,
   appendAgentSessionOutput,
   beginAgentDiscovery,
+  beginAgentHistoryThreadResume,
+  beginAgentHistoryThreadTurn,
   beginAgentModelList,
+  beginAgentPendingResumeTurn,
   beginAgentProtocolBootstrap,
   beginAgentRemoteHistoryList,
   beginAgentRemoteHistoryTurnsList,
@@ -685,6 +688,242 @@ describe("agentWorkspaceModel", () => {
           ],
         },
       },
+    });
+  });
+
+  it("promotes selected remote history into the live thread before resuming", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-current\"}}}\n",
+    });
+    state = beginAgentRemoteHistoryList(state, "agent-1", 4);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: "{\"id\":4,\"result\":{\"data\":[{\"id\":\"thread-old\",\"preview\":\"old work\",\"cwd\":\"/work\",\"createdAt\":1,\"updatedAt\":2,\"recencyAt\":3,\"ephemeral\":false,\"status\":{\"type\":\"idle\"}}],\"nextCursor\":null}}\n",
+    });
+    state = beginAgentRemoteHistoryTurnsList(state, "agent-1", "thread-old", 5);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 3,
+      stream: "stdout",
+      data: JSON.stringify({
+        id: 5,
+        result: {
+          data: [
+            {
+              id: "turn-new",
+              items: [
+                { id: "item-agent", type: "agentMessage", text: "hello" },
+              ],
+            },
+            {
+              id: "turn-old",
+              items: [
+                { id: "item-user", type: "userMessage", text: "hi" },
+              ],
+            },
+          ],
+          nextCursor: null,
+          backwardsCursor: null,
+        },
+      }) + "\n",
+    });
+
+    state = beginAgentHistoryThreadResume(state, "agent-1", "thread-old", "continue", 6);
+
+    expect(state.sessionsById["agent-1"]).toMatchObject({
+      conversationView: "liveThread",
+      hasLiveThreadEntry: true,
+      protocol: {
+        status: "startingThread",
+        message: "Resuming Codex thread",
+        threadId: "thread-old",
+        threadResumeRequestId: 6,
+        pendingResumeTurn: {
+          status: "resuming",
+          threadId: "thread-old",
+          text: "continue",
+          resumeRequestId: 6,
+        },
+        remoteHistory: {
+          selected: {
+            status: "idle",
+          },
+        },
+        chatMessages: [
+          {
+            role: "user",
+            text: "hi",
+            status: "complete",
+          },
+          {
+            role: "assistant",
+            text: "hello",
+            status: "complete",
+          },
+          {
+            role: "user",
+            text: "continue",
+            status: "complete",
+          },
+        ],
+      },
+    });
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 4,
+      stream: "stdout",
+      data: JSON.stringify({
+        id: 6,
+        result: {
+          thread: { id: "thread-old" },
+          model: "gpt-5.5",
+          modelProvider: "tabcode",
+          approvalPolicy: "on-request",
+          approvalsReviewer: "auto_review",
+          sandbox: "workspace-write",
+          reasoningEffort: "high",
+        },
+      }) + "\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "threadReady",
+      threadId: "thread-old",
+      threadResumeRequestId: 0,
+      pendingResumeTurn: {
+        status: "readyToSend",
+        threadId: "thread-old",
+        text: "continue",
+        resumeRequestId: 6,
+      },
+      effectiveThreadSettings: {
+        model: "gpt-5.5",
+        modelProvider: "tabcode",
+        approvalPolicy: "on-request",
+        approvalsReviewer: "auto_review",
+        sandbox: "workspace-write",
+      },
+    });
+
+    state = beginAgentPendingResumeTurn(state, "agent-1", 7);
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "turnRunning",
+      message: "Codex is responding",
+      threadId: "thread-old",
+      activeTurnRequestId: 7,
+      pendingResumeTurn: null,
+    });
+    expect(state.sessionsById["agent-1"].protocol.chatMessages.map((message) => message.text))
+      .toEqual(["hi", "hello", "continue"]);
+  });
+
+  it("continues selected history directly when it is already the active thread", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-current\"}}}\n",
+    });
+    state = beginAgentRemoteHistoryTurnsList(state, "agent-1", "thread-current", 5);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: JSON.stringify({
+        id: 5,
+        result: {
+          data: [
+            {
+              id: "turn-old",
+              items: [
+                { id: "item-user", type: "userMessage", text: "hi" },
+              ],
+            },
+          ],
+          nextCursor: null,
+          backwardsCursor: null,
+        },
+      }) + "\n",
+    });
+
+    state = beginAgentHistoryThreadTurn(state, "agent-1", "thread-current", "again", 6);
+
+    expect(state.sessionsById["agent-1"]).toMatchObject({
+      conversationView: "liveThread",
+      protocol: {
+        status: "turnRunning",
+        threadId: "thread-current",
+        activeTurnRequestId: 6,
+        threadResumeRequestId: 0,
+        pendingResumeTurn: null,
+        remoteHistory: {
+          selected: {
+            status: "idle",
+          },
+        },
+      },
+    });
+    expect(state.sessionsById["agent-1"].protocol.chatMessages.map((message) => message.text))
+      .toEqual(["hi", "again"]);
+  });
+
+  it("clears pending history resume prompts when resume fails", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-current\"}}}\n",
+    });
+    state = beginAgentHistoryThreadResume(state, "agent-1", "thread-old", "continue", 6);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: "{\"id\":6,\"error\":{\"code\":-32602,\"message\":\"resume failed\"}}\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "failed",
+      message: "resume failed",
+      threadResumeRequestId: 0,
+      pendingResumeTurn: null,
     });
   });
 

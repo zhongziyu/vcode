@@ -344,7 +344,10 @@
     appendAgentProtocolOutbound,
     appendAgentSessionOutput,
     beginAgentDiscovery,
+    beginAgentHistoryThreadResume,
+    beginAgentHistoryThreadTurn,
     beginAgentModelList,
+    beginAgentPendingResumeTurn,
     beginAgentProtocolBootstrap,
     beginAgentRemoteHistoryList,
     beginAgentRemoteHistoryTurnsList,
@@ -377,6 +380,7 @@
     createCodexInitializeRequest,
     createCodexModelListRequest,
     createCodexThreadListRequest,
+    createCodexThreadResumeRequest,
     createCodexThreadStartRequest,
     createCodexThreadTurnsListRequest,
     createCodexTurnStartRequest,
@@ -1870,20 +1874,95 @@
       return;
     }
 
+    const selectedHistory = session.protocol.remoteHistory.selected;
+    const selectedHistoryThreadId = selectedHistory.status === "ready"
+      ? selectedHistory.threadId
+      : "";
+    if (selectedHistory.status !== "idle" && selectedHistory.status !== "ready") {
+      status = selectedHistory.message || "Remote Codex thread is not ready";
+      return;
+    }
+
+    if (selectedHistoryThreadId && selectedHistoryThreadId !== session.protocol.threadId) {
+      const resumeRequestId = reserveCodexRequestId(sessionId);
+      if (!resumeRequestId) {
+        return;
+      }
+
+      agentWorkspace = beginAgentHistoryThreadResume(
+        agentWorkspace,
+        sessionId,
+        selectedHistoryThreadId,
+        text,
+        resumeRequestId,
+      );
+      status = "Resuming Codex thread";
+      await sendCodexRpcMessage(
+        sessionId,
+        session.backendAgentId,
+        createCodexThreadResumeRequest(
+          resumeRequestId,
+          selectedHistoryThreadId,
+          currentCodexThreadSettings(),
+        ),
+      );
+      return;
+    }
+
     const turnStartId = reserveCodexRequestId(sessionId);
     if (!turnStartId) {
       return;
     }
 
-    agentWorkspace = beginAgentTurn(agentWorkspace, sessionId, text, turnStartId);
+    const targetThreadId = selectedHistoryThreadId || session.protocol.threadId;
+    agentWorkspace = selectedHistoryThreadId
+      ? beginAgentHistoryThreadTurn(
+        agentWorkspace,
+        sessionId,
+        selectedHistoryThreadId,
+        text,
+        turnStartId,
+      )
+      : beginAgentTurn(agentWorkspace, sessionId, text, turnStartId);
     status = "Codex is responding";
     await sendCodexRpcMessage(
       sessionId,
       session.backendAgentId,
       createCodexTurnStartRequest(
         turnStartId,
-        session.protocol.threadId,
+        targetThreadId,
         text,
+        currentCodexThreadSettings(),
+      ),
+    );
+  }
+
+  async function sendReadyCodexResumePrompt(sessionId: string) {
+    const session = agentWorkspace.sessionsById[sessionId];
+    const pending = session?.protocol.pendingResumeTurn ?? null;
+    if (
+      !session
+      || !session.backendAgentId
+      || !pending
+      || pending.status !== "readyToSend"
+    ) {
+      return;
+    }
+
+    const turnStartId = reserveCodexRequestId(sessionId);
+    if (!turnStartId) {
+      return;
+    }
+
+    agentWorkspace = beginAgentPendingResumeTurn(agentWorkspace, sessionId, turnStartId);
+    status = "Codex is responding";
+    await sendCodexRpcMessage(
+      sessionId,
+      session.backendAgentId,
+      createCodexTurnStartRequest(
+        turnStartId,
+        pending.threadId,
+        pending.text,
         currentCodexThreadSettings(),
       ),
     );
@@ -2102,6 +2181,9 @@
     agentWorkspace = appendAgentSessionOutput(agentWorkspace, output);
     if (sessionId) {
       const nextSession = agentWorkspace.sessionsById[sessionId];
+      if (nextSession?.protocol.pendingResumeTurn?.status === "readyToSend") {
+        void sendReadyCodexResumePrompt(sessionId);
+      }
       if (nextSession?.protocol.status === "threadReady") {
         refreshCodexModelsIfIdle(sessionId);
       }

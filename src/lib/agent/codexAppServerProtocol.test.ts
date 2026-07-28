@@ -20,6 +20,7 @@ import {
   createCodexModelListRequest,
   createCodexThreadListRequest,
   createCodexThreadReadRequest,
+  createCodexThreadResumeRequest,
   createCodexThreadStartRequest,
   createCodexThreadTurnsListRequest,
   createCodexTurnStartRequest,
@@ -174,6 +175,39 @@ describe("codexAppServerProtocol", () => {
         limit: 20,
         sortDirection: "desc",
         itemsView: "summary",
+      },
+    });
+  });
+
+  it("builds remote Codex thread resume requests", () => {
+    expect(
+      createCodexThreadResumeRequest(
+        6,
+        "thread-1",
+        codexThreadStartSettingsForProfile("ask", {
+          model: "gpt-5.5-codex",
+          reasoningEffort: "medium",
+        }),
+      ),
+    ).toEqual({
+      id: 6,
+      method: "thread/resume",
+      params: {
+        threadId: "thread-1",
+        excludeTurns: true,
+        approvalPolicy: "untrusted",
+        approvalsReviewer: "user",
+        sandbox: "workspace-write",
+        model: "gpt-5.5-codex",
+        personality: "pragmatic",
+        config: {
+          model_reasoning_effort: "medium",
+        },
+        initialTurnsPage: {
+          limit: 20,
+          sortDirection: "desc",
+          itemsView: "summary",
+        },
       },
     });
   });
