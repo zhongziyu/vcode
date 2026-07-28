@@ -1,9 +1,9 @@
 <script lang="ts">
   import { Check, Clipboard } from "lucide-svelte";
   import { onDestroy } from "svelte";
+  import AgentInlineContent from "./AgentInlineContent.svelte";
   import {
     parseAgentMessageContent,
-    type AgentInlineSegment,
     type AgentMessageBlock,
   } from "./agentMessageContent";
 
@@ -72,9 +72,8 @@
   function languageLabel(language: string) {
     return language || "text";
   }
-
-  function textParts(segment: AgentInlineSegment) {
-    return segment.text.split("\n");
+  function tableAlignClass(value: string | null) {
+    return value ? `align-${value}` : "";
   }
 </script>
 
@@ -82,30 +81,24 @@
   {#each blocks as block (block.blockId)}
     {#if block.kind === "paragraph"}
       <p class="agent-message-paragraph">
-        {#each block.segments as segment}
-          {#if segment.kind === "code"}
-            <code class="agent-inline-code">{segment.text}</code>
-          {:else}
-            {#each textParts(segment) as part, index}
-              {#if index > 0}<br />{/if}{part}
-            {/each}
-          {/if}
-        {/each}
+        <AgentInlineContent segments={block.segments} />
       </p>
+    {:else if block.kind === "heading"}
+      <svelte:element this={`h${block.level}`} class="agent-message-heading">
+        <AgentInlineContent segments={block.segments} />
+      </svelte:element>
+    {:else if block.kind === "quote"}
+      <blockquote class="agent-message-quote">
+        {#each block.lines as line}
+          <p><AgentInlineContent segments={line} /></p>
+        {/each}
+      </blockquote>
     {:else if block.kind === "list"}
       {#if block.ordered}
         <ol class="agent-message-list">
           {#each block.items as item}
             <li>
-              {#each item as segment}
-                {#if segment.kind === "code"}
-                  <code class="agent-inline-code">{segment.text}</code>
-                {:else}
-                  {#each textParts(segment) as part, index}
-                    {#if index > 0}<br />{/if}{part}
-                  {/each}
-                {/if}
-              {/each}
+              <AgentInlineContent segments={item} />
             </li>
           {/each}
         </ol>
@@ -113,19 +106,36 @@
         <ul class="agent-message-list">
           {#each block.items as item}
             <li>
-              {#each item as segment}
-                {#if segment.kind === "code"}
-                  <code class="agent-inline-code">{segment.text}</code>
-                {:else}
-                  {#each textParts(segment) as part, index}
-                    {#if index > 0}<br />{/if}{part}
-                  {/each}
-                {/if}
-              {/each}
+              <AgentInlineContent segments={item} />
             </li>
           {/each}
         </ul>
       {/if}
+    {:else if block.kind === "table"}
+      <div class="agent-message-table-wrap">
+        <table class="agent-message-table">
+          <thead>
+            <tr>
+              {#each block.headers as header, index}
+                <th class={tableAlignClass(block.alignments[index])}>
+                  <AgentInlineContent segments={header} />
+                </th>
+              {/each}
+            </tr>
+          </thead>
+          <tbody>
+            {#each block.rows as row}
+              <tr>
+                {#each row as cell, index}
+                  <td class={tableAlignClass(block.alignments[index])}>
+                    <AgentInlineContent segments={cell} />
+                  </td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     {:else}
       <figure class="agent-code-block">
         <figcaption>

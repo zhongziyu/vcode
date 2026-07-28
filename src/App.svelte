@@ -226,6 +226,15 @@
     sidebarWidthFromClientX as sidebarWidthFromClientPoint,
   } from "./lib/layout/sidebarResizeModel";
   import {
+    AGENT_PANEL_WIDTH_STORAGE_KEY,
+    DEFAULT_AGENT_PANEL_WIDTH,
+    agentPanelWidthBounds as createAgentPanelWidthBounds,
+    agentPanelWidthForKey,
+    agentPanelWidthFromClientX as agentPanelWidthFromClientPoint,
+    clampAgentPanelWidth as clampAgentPanelWidthValue,
+    parseStoredAgentPanelWidth,
+  } from "./lib/layout/agentPanelResizeModel";
+  import {
     DEFAULT_TERMINAL_HEIGHT,
     TERMINAL_HEIGHT_STORAGE_KEY,
     clampTerminalHeight as clampTerminalHeightValue,
@@ -552,6 +561,8 @@
   let editorPaneElement: HTMLElement | null = null;
   let sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
   let resizingSidebar = false;
+  let agentPanelWidth = DEFAULT_AGENT_PANEL_WIDTH;
+  let resizingAgentPanel = false;
   let terminalHeight = DEFAULT_TERMINAL_HEIGHT;
   let resizingTerminal = false;
   let deleteTaskProgressText = "";
@@ -568,6 +579,17 @@
   );
   $: activePath = fileSession.path;
   $: activeMetadata = fileSession.metadata;
+  $: if (agentWorkspace.visible) {
+    const nextAgentPanelWidth = clampAgentPanelWidth(agentPanelWidth);
+    if (nextAgentPanelWidth !== agentPanelWidth) {
+      agentPanelWidth = nextAgentPanelWidth;
+    }
+
+    const nextSidebarWidth = clampSidebarWidth(sidebarWidth);
+    if (nextSidebarWidth !== sidebarWidth) {
+      sidebarWidth = nextSidebarWidth;
+    }
+  }
   $: activeMode = fileSession.mode;
   $: dirty = fileSession.dirty;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
@@ -631,6 +653,7 @@
 
   onMount(() => {
     restoreSidebarWidth();
+    restoreAgentPanelWidth();
     restoreTerminalHeight();
 
     const handleKeydown = (event: KeyboardEvent) => {
@@ -789,7 +812,7 @@
   }
 
   function handleSidebarResizeKeydown(event: KeyboardEvent) {
-    const nextWidth = sidebarWidthForKey(event.key, sidebarWidth, workspaceWidth());
+    const nextWidth = sidebarWidthForKey(event.key, sidebarWidth, sidebarResizeSpaceWidth());
 
     if (nextWidth === null) {
       return;
@@ -802,19 +825,105 @@
 
   function sidebarWidthFromClientX(clientX: number) {
     const left = workspaceElement?.getBoundingClientRect().left ?? 0;
-    return sidebarWidthFromClientPoint(clientX, left, workspaceWidth());
+    return sidebarWidthFromClientPoint(clientX, left, sidebarResizeSpaceWidth());
   }
 
   function clampSidebarWidth(width: number) {
-    return clampSidebarWidthValue(width, workspaceWidth());
+    return clampSidebarWidthValue(width, sidebarResizeSpaceWidth());
   }
 
   function sidebarWidthBounds() {
-    return createSidebarWidthBounds(workspaceWidth());
+    return createSidebarWidthBounds(sidebarResizeSpaceWidth());
   }
 
   function workspaceWidth() {
     return workspaceElement?.getBoundingClientRect().width ?? window.innerWidth;
+  }
+
+  function sidebarResizeSpaceWidth() {
+    const agentAllowance = agentWorkspace.visible ? agentPanelWidth + 6 : 0;
+    return Math.max(0, workspaceWidth() - agentAllowance);
+  }
+
+  function agentPanelResizeSpaceWidth() {
+    return Math.max(0, workspaceWidth() - sidebarWidth - 12);
+  }
+
+  function restoreAgentPanelWidth() {
+    try {
+      agentPanelWidth = parseStoredAgentPanelWidth(
+        window.localStorage.getItem(AGENT_PANEL_WIDTH_STORAGE_KEY),
+        agentPanelResizeSpaceWidth(),
+      );
+    } catch {
+      agentPanelWidth = DEFAULT_AGENT_PANEL_WIDTH;
+    }
+  }
+
+  function persistAgentPanelWidth() {
+    try {
+      window.localStorage.setItem(AGENT_PANEL_WIDTH_STORAGE_KEY, String(agentPanelWidth));
+    } catch {
+      // Keeping the resized width for the current session is still useful.
+    }
+  }
+
+  function startAgentPanelResize(event: PointerEvent) {
+    if (event.button !== 0) {
+      return;
+    }
+
+    event.preventDefault();
+    resizingAgentPanel = true;
+    agentPanelWidth = agentPanelWidthFromClientX(event.clientX);
+
+    const target = event.currentTarget as HTMLElement;
+    const pointerId = event.pointerId;
+    target.setPointerCapture(pointerId);
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      agentPanelWidth = agentPanelWidthFromClientX(moveEvent.clientX);
+    };
+    const stopResize = () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", stopResize);
+      window.removeEventListener("pointercancel", stopResize);
+      if (target.hasPointerCapture(pointerId)) {
+        target.releasePointerCapture(pointerId);
+      }
+      resizingAgentPanel = false;
+      persistAgentPanelWidth();
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", stopResize);
+    window.addEventListener("pointercancel", stopResize);
+  }
+
+  function handleAgentPanelResizeKeydown(event: KeyboardEvent) {
+    const nextWidth = agentPanelWidthForKey(event.key, agentPanelWidth, agentPanelResizeSpaceWidth());
+
+    if (nextWidth === null) {
+      return;
+    }
+
+    event.preventDefault();
+    agentPanelWidth = clampAgentPanelWidth(nextWidth);
+    persistAgentPanelWidth();
+  }
+
+  function agentPanelWidthFromClientX(clientX: number) {
+    const rect = workspaceElement?.getBoundingClientRect();
+    const right = rect?.right ?? window.innerWidth;
+    return agentPanelWidthFromClientPoint(clientX, right, agentPanelResizeSpaceWidth());
+  }
+
+  function clampAgentPanelWidth(width: number) {
+    return clampAgentPanelWidthValue(width, agentPanelResizeSpaceWidth());
+  }
+
+  function agentPanelWidthBounds() {
+    return createAgentPanelWidthBounds(agentPanelResizeSpaceWidth());
   }
 
   function restoreTerminalHeight() {
@@ -4373,8 +4482,9 @@
     bind:this={workspaceElement}
     class="workspace"
     class:resizing-sidebar={resizingSidebar}
+    class:resizing-agent={resizingAgentPanel}
     class:agent-visible={agentWorkspace.visible}
-    style={`--sidebar-width: ${sidebarWidth}px;`}
+    style={`--sidebar-width: ${sidebarWidth}px; --agent-panel-width: ${agentPanelWidth}px;`}
   >
     <FileTree
       connected={Boolean(connectionId)}
@@ -4480,6 +4590,19 @@
       />
     </section>
     {#if agentWorkspace.visible}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
+        class="agent-panel-resizer"
+        role="separator"
+        aria-label="Resize Codex panel"
+        aria-orientation="vertical"
+        aria-valuemin={agentPanelWidthBounds().min}
+        aria-valuemax={agentPanelWidthBounds().max}
+        aria-valuenow={agentPanelWidth}
+        tabindex="0"
+        onpointerdown={startAgentPanelResize}
+        onkeydown={handleAgentPanelResizeKeydown}
+      ></div>
       <AgentPanel
         workspace={agentWorkspace}
         connected={Boolean(connectionId)}

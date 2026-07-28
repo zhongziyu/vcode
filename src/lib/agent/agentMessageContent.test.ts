@@ -96,4 +96,83 @@ describe("agentMessageContent", () => {
       { kind: "text", text: "Use `unterminated" },
     ]);
   });
+
+  it("parses bold, emphasis, and safe links", () => {
+    expect(parseAgentInlineSegments(
+      "Use **bold** and *emphasis* with [docs](https://example.com).",
+    )).toEqual([
+      { kind: "text", text: "Use " },
+      { kind: "strong", text: "bold" },
+      { kind: "text", text: " and " },
+      { kind: "emphasis", text: "emphasis" },
+      { kind: "text", text: " with " },
+      { kind: "link", text: "docs", href: "https://example.com" },
+      { kind: "text", text: "." },
+    ]);
+  });
+
+  it("leaves unsafe links as text", () => {
+    expect(parseAgentInlineSegments("[bad](javascript:alert(1))")).toEqual([
+      { kind: "text", text: "[bad](javascript:alert(1))" },
+    ]);
+  });
+
+  it("parses headings, quotes, and tables", () => {
+    expect(parseAgentMessageContent([
+      "## Result",
+      "",
+      "> **Note** this is quoted",
+      "> with [link](mailto:test@example.com)",
+      "",
+      "| File | Status | Lines |",
+      "| :--- | :----: | ---: |",
+      "| `a.ts` | **ok** | 12 |",
+      "| b.ts | pending | 3 |",
+    ].join("\n"))).toEqual([
+      {
+        blockId: "heading-1",
+        kind: "heading",
+        level: 2,
+        segments: [
+          { kind: "text", text: "Result" },
+        ],
+      },
+      {
+        blockId: "quote-2",
+        kind: "quote",
+        lines: [
+          [
+            { kind: "strong", text: "Note" },
+            { kind: "text", text: " this is quoted" },
+          ],
+          [
+            { kind: "text", text: "with " },
+            { kind: "link", text: "link", href: "mailto:test@example.com" },
+          ],
+        ],
+      },
+      {
+        blockId: "table-3",
+        kind: "table",
+        headers: [
+          [{ kind: "text", text: "File" }],
+          [{ kind: "text", text: "Status" }],
+          [{ kind: "text", text: "Lines" }],
+        ],
+        rows: [
+          [
+            [{ kind: "code", text: "a.ts" }],
+            [{ kind: "strong", text: "ok" }],
+            [{ kind: "text", text: "12" }],
+          ],
+          [
+            [{ kind: "text", text: "b.ts" }],
+            [{ kind: "text", text: "pending" }],
+            [{ kind: "text", text: "3" }],
+          ],
+        ],
+        alignments: ["left", "center", "right"],
+      },
+    ]);
+  });
 });
