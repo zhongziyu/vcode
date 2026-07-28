@@ -53,7 +53,6 @@
     startDeleteEntry,
     startConnectHost,
     startTerminal,
-    stopAgentSession,
     stopTerminal,
     writeAgentSession,
     writeTerminal,
@@ -339,7 +338,6 @@
   } from "./lib/terminal/terminalWorkspaceModel";
   import { createTerminalWorkspaceController } from "./lib/terminal/terminalWorkspaceController";
   import {
-    activateAgentWorkspaceSession,
     agentWorkspaceSessionIdForBackend,
     appendAgentProtocolOutbound,
     appendAgentSessionOutput,
@@ -367,7 +365,6 @@
     resolveAgentSessionExit,
     resolveAgentSessionStartFailure,
     resolveAgentSessionStarted,
-    resolveAgentSessionStopped,
     shouldDetectAgentProvider,
     showAgentHistoryList,
     showAgentWorkspace,
@@ -1645,10 +1642,6 @@
     status = "Codex hidden";
   }
 
-  function createNewCodexSession() {
-    void openCodexAt(currentPath || ".", true);
-  }
-
   function currentCodexThreadSettings(): CodexThreadStartSettings {
     return codexThreadStartSettingsForProfile(codexApprovalProfile, {
       model: codexModel,
@@ -1671,7 +1664,17 @@
     status = `Codex model: ${model || "default"}`;
   }
 
-  async function openCodexAt(path: string, openLiveConversation = false) {
+  async function openCodexAt(path: string) {
+    if (agentWorkspace.sessionOrder.length > 0) {
+      agentWorkspace = showAgentWorkspace(agentWorkspace);
+      status = "Codex shown";
+      refreshActiveCodexHistoryIfIdle();
+      if (agentWorkspace.activeSessionId) {
+        refreshCodexModelsIfIdle(agentWorkspace.activeSessionId);
+      }
+      return;
+    }
+
     if (!connectionId) {
       status = "Not connected";
       return;
@@ -1683,9 +1686,7 @@
       path || ".",
       currentCodexThreadSettings(),
     );
-    agentWorkspace = openLiveConversation
-      ? openAgentLiveConversation(result.state, result.session.sessionId)
-      : result.state;
+    agentWorkspace = result.state;
     status = `Codex session: ${result.session.cwd}`;
     if (await detectCodexIfNeeded()) {
       await startCodexAppServer(result.session.sessionId);
@@ -2091,12 +2092,6 @@
     agentWorkspace = openAgentLiveConversation(agentWorkspace, sessionId);
   }
 
-  function activateCodexSession(sessionId: string) {
-    agentWorkspace = activateAgentWorkspaceSession(agentWorkspace, sessionId);
-    refreshCodexModelsIfIdle(sessionId);
-    refreshCodexHistoryIfIdle(sessionId);
-  }
-
   async function respondToCodexApproval(
     sessionId: string,
     requestId: string,
@@ -2120,29 +2115,6 @@
     if (await sendCodexRpcMessage(sessionId, session.backendAgentId, response)) {
       agentWorkspace = resolveAgentApprovalRequest(agentWorkspace, sessionId, requestId);
       status = decision === "deny" ? "Codex approval denied" : "Codex approval sent";
-    }
-  }
-
-  async function stopCodexSession(sessionId: string) {
-    const session = agentWorkspace.sessionsById[sessionId];
-    if (!session) {
-      return;
-    }
-
-    if (!session.backendAgentId) {
-      agentWorkspace = resolveAgentSessionStopped(agentWorkspace, sessionId, null);
-      status = "Codex app-server stopped";
-      return;
-    }
-
-    try {
-      const snapshot = await stopAgentSession(session.backendAgentId);
-      agentWorkspace = resolveAgentSessionStopped(agentWorkspace, sessionId, snapshot);
-      status = snapshot.message;
-    } catch (error) {
-      const message = errorMessage(error);
-      agentWorkspace = resolveAgentSessionStartFailure(agentWorkspace, sessionId, message);
-      status = message;
     }
   }
 
@@ -4510,9 +4482,6 @@
         connected={Boolean(connectionId)}
         onHide={hideCodexPanel}
         onDetect={() => detectCodex(true)}
-        onNewSession={createNewCodexSession}
-        onStop={stopCodexSession}
-        onActivate={activateCodexSession}
         onSend={sendCodexPrompt}
         approvalProfile={codexApprovalProfile}
         reasoningEffort={codexReasoningEffort}
