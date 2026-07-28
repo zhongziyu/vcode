@@ -838,6 +838,10 @@ textarea {
   padding: 14px 18px 8px;
 }
 
+.agent-transcript-detail {
+  padding-top: 0;
+}
+
 .agent-discovery-row {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr);
@@ -1088,7 +1092,7 @@ textarea {
   gap: 6px;
   align-items: start;
   min-width: 0;
-  margin: -14px -18px 10px;
+  margin: 0 -18px 10px;
   padding: 12px 18px 9px;
   border-bottom: 1px solid #2d2d30;
   background: #252526;
@@ -1367,6 +1371,117 @@ textarea {
   color: #f48771;
 }
 
+.agent-approval-prompt {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  gap: 9px;
+  align-items: start;
+  min-width: 0;
+  padding: 9px 10px;
+  border-top: 1px solid #3c3c3c;
+  background: #252526;
+  color: #d4d4d4;
+}
+
+.agent-approval-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  color: #dcdcaa;
+}
+
+.agent-approval-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.agent-approval-copy header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: #dcdcaa;
+  font-size: 12px;
+}
+
+.agent-approval-copy header span,
+.agent-approval-copy strong,
+.agent-approval-details small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-approval-copy header small {
+  flex: 0 0 auto;
+  color: #9c9c9c;
+  font-size: 11px;
+}
+
+.agent-approval-copy strong {
+  color: #d4d4d4;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.agent-approval-details {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agent-approval-details small {
+  color: #969696;
+  font-size: 11px;
+}
+
+.agent-approval-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-approval-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid #454545;
+  border-radius: 6px;
+  background: #303030;
+  color: #d4d4d4;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.agent-approval-button.primary {
+  border-color: #4a6f48;
+  background: #2f442f;
+  color: #d7ffd2;
+}
+
+.agent-approval-button.danger {
+  border-color: #6e3b3b;
+  color: #f2b8b5;
+}
+
+.agent-approval-button:hover,
+.agent-approval-button:focus-visible {
+  border-color: #6a6a6a;
+  background: #3a3d3d;
+  outline: none;
+}
+
 .agent-composer {
   min-width: 0;
   padding: 10px;
@@ -1547,9 +1662,18 @@ textarea {
 }
 
 .agent-composer-menu-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 5px 8px 7px;
   color: #a8a8a8;
   font-size: 12px;
+}
+
+.agent-composer-menu-heading small {
+  color: #858585;
+  font-size: 11px;
 }
 
 .agent-composer-menu-separator {

@@ -6,6 +6,7 @@ import {
   appendAgentProtocolOutbound,
   appendAgentSessionOutput,
   beginAgentDiscovery,
+  beginAgentModelList,
   beginAgentProtocolBootstrap,
   beginAgentRemoteHistoryList,
   beginAgentRemoteHistoryTurnsList,
@@ -21,6 +22,7 @@ import {
   resolveAgentDiscoverySuccess,
   markAgentProtocolThreadStarting,
   reserveAgentProtocolRequestId,
+  resolveAgentApprovalRequest,
   resolveAgentSessionExit,
   resolveAgentSessionStartFailure,
   resolveAgentSessionStarted,
@@ -488,6 +490,113 @@ describe("agentWorkspaceModel", () => {
       cwd: "/work",
       statusType: "idle",
     });
+  });
+
+  it("loads Codex model lists without changing thread status", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-current\"}}}\n",
+    });
+    state = beginAgentModelList(state, "agent-1", 7);
+
+    expect(state.sessionsById["agent-1"].protocol.modelList).toMatchObject({
+      status: "loading",
+      requestId: 7,
+    });
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: JSON.stringify({
+        id: 7,
+        result: {
+          data: [
+            {
+              id: "model-1",
+              model: "gpt-5.5",
+              displayName: "GPT-5.5",
+              description: "Balanced",
+              hidden: false,
+              isDefault: true,
+              defaultReasoningEffort: "high",
+              supportedReasoningEfforts: [{ reasoningEffort: "high", description: "Deep" }],
+            },
+          ],
+          nextCursor: null,
+        },
+      }) + "\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "threadReady",
+      threadId: "thread-current",
+      modelList: {
+        status: "ready",
+        message: "1 model",
+        models: [
+          {
+            model: "gpt-5.5",
+            displayName: "GPT-5.5",
+            isDefault: true,
+          },
+        ],
+      },
+    });
+  });
+
+  it("queues and resolves Codex approval requests", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: JSON.stringify({
+        id: 11,
+        method: "item/fileChange/requestApproval",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          itemId: "item-1",
+          startedAtMs: 1000,
+          reason: "write outside workspace",
+          grantRoot: "/work/out",
+        },
+      }) + "\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol.pendingApprovals).toMatchObject([
+      {
+        requestId: "11",
+        kind: "fileChange",
+        subject: "/work/out",
+      },
+    ]);
+
+    state = resolveAgentApprovalRequest(state, "agent-1", "11");
+
+    expect(state.sessionsById["agent-1"].protocol.pendingApprovals).toEqual([]);
   });
 
   it("reads paginated remote Codex history turns without resuming them", () => {

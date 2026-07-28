@@ -26,6 +26,7 @@
   let conversationItems: ConversationListItem[] = [];
   let visibleConversationItems: ConversationListItem[] = [];
   let historyDropdownOpen = false;
+  let detailView = false;
 
   $: chatScrollKey = session
     ? `${session.sessionId}:${session.protocol.chatMessages.map((message) => `${message.messageId}:${message.text.length}:${message.status}`).join("|")}`
@@ -37,6 +38,13 @@
     : false;
   $: conversationItems = buildConversationItems(session, historyThreads);
   $: visibleConversationItems = conversationItems.slice(0, HISTORY_PREVIEW_LIMIT);
+  $: detailView = Boolean(
+    session
+      && (
+        session.protocol.remoteHistory.selected.status !== "idle"
+        || session.conversationView === "liveThread"
+      ),
+  );
 
   function scheduleChatScroll(key: string) {
     if (!key || key === lastAutoScrollKey) {
@@ -257,7 +265,7 @@
 
 <svelte:window onclick={handleWindowClick} />
 
-<div class="agent-transcript" bind:this={transcriptElement}>
+<div class="agent-transcript" class:agent-transcript-detail={detailView} bind:this={transcriptElement}>
   {#if session}
     {#if session.protocol.remoteHistory.selected.status !== "idle"}
       <section class="agent-history-detail" aria-label="Remote Codex history detail">

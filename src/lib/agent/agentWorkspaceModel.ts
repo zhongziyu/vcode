@@ -1,7 +1,9 @@
 import {
   codexAgentFinalTextFromMessage,
   codexAgentTextDeltaFromMessage,
+  codexApprovalRequestFromMessage,
   codexErrorMessageFromMessage,
+  codexModelListFromMessage,
   codexThreadActivityFromMessage,
   codexThreadIdFromMessage,
   codexThreadListFromMessage,
@@ -17,6 +19,8 @@ import {
   summarizeCodexOutboundMessage,
   type CodexRpcOutboundMessage,
   type CodexRpcParsedMessage,
+  type CodexApprovalRequest,
+  type CodexModelSummary,
   type CodexThreadHistoryMessage,
   type CodexThreadRuntimeSettings,
   type CodexThreadStartSettings,
@@ -141,6 +145,16 @@ export type AgentRemoteHistoryState = {
   selected: AgentRemoteHistorySelectionState;
 };
 
+export type AgentModelListStatus = "idle" | "loading" | "ready" | "failed";
+
+export type AgentModelListState = {
+  status: AgentModelListStatus;
+  message: string;
+  requestId: number;
+  models: CodexModelSummary[];
+  nextCursor: string | null;
+};
+
 export type AgentProtocolState = {
   status: AgentProtocolStatus;
   message: string;
@@ -162,6 +176,8 @@ export type AgentProtocolState = {
   chatMessages: AgentChatMessage[];
   assistantMessagesByItemId: Record<string, string>;
   remoteHistory: AgentRemoteHistoryState;
+  modelList: AgentModelListState;
+  pendingApprovals: CodexApprovalRequest[];
 };
 
 export type AgentDiscoveryState = {
@@ -273,6 +289,18 @@ export function createAgentProtocolState(
     chatMessages: [],
     assistantMessagesByItemId: {},
     remoteHistory: createAgentRemoteHistoryState(),
+    modelList: createAgentModelListState(),
+    pendingApprovals: [],
+  };
+}
+
+export function createAgentModelListState(): AgentModelListState {
+  return {
+    status: "idle",
+    message: "Model list not loaded",
+    requestId: 0,
+    models: [],
+    nextCursor: null,
   };
 }
 
@@ -464,6 +492,7 @@ export function resolveAgentSessionStopped(
       status: "idle",
       message: snapshot?.message ?? "Stopped",
       threadId: "",
+      pendingApprovals: [],
     },
   }));
 }
@@ -638,6 +667,25 @@ export function beginAgentRemoteHistoryList(
   }));
 }
 
+export function beginAgentModelList(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  requestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    protocol: {
+      ...session.protocol,
+      modelList: {
+        ...session.protocol.modelList,
+        status: "loading",
+        message: "Loading Codex models",
+        requestId,
+      },
+    },
+  }));
+}
+
 export function beginAgentRemoteHistoryRead(
   state: AgentWorkspaceState,
   sessionId: string,
@@ -775,6 +823,7 @@ export function resolveAgentSessionExit(
         ...session.protocol,
         status: exit.code === 0 || exit.code === null ? "idle" : "failed",
         message: exit.message,
+        pendingApprovals: [],
       },
   }));
 }
@@ -792,6 +841,22 @@ export function agentWorkspaceSessionIdForBackend(
       (session) => session.backendAgentId === backendAgentId,
     )?.sessionId ?? ""
   );
+}
+
+export function resolveAgentApprovalRequest(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  requestId: string,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    protocol: {
+      ...session.protocol,
+      pendingApprovals: session.protocol.pendingApprovals.filter(
+        (approval) => approval.requestId !== requestId,
+      ),
+    },
+  }));
 }
 
 export function beginAgentDiscovery(
@@ -982,6 +1047,17 @@ function applyParsedProtocolMessage(
 ): AgentProtocolState {
   const errorMessage = codexErrorMessageFromMessage(message);
   if (errorMessage) {
+    if (isModelListResponse(protocol, message)) {
+      return {
+        ...protocol,
+        modelList: {
+          ...protocol.modelList,
+          status: "failed",
+          message: errorMessage,
+        },
+      };
+    }
+
     if (isRemoteHistoryListResponse(protocol, message)) {
       return {
         ...protocol,
@@ -1025,6 +1101,31 @@ function applyParsedProtocolMessage(
       ...protocol,
       status: "failed",
       message: errorMessage,
+    };
+  }
+
+  if (isModelListResponse(protocol, message)) {
+    const list = codexModelListFromMessage(message);
+    if (!list) {
+      return {
+        ...protocol,
+        modelList: {
+          ...protocol.modelList,
+          status: "failed",
+          message: "Codex model list response was not recognized",
+        },
+      };
+    }
+
+    return {
+      ...protocol,
+      modelList: {
+        ...protocol.modelList,
+        status: "ready",
+        message: `${list.data.length} model${list.data.length === 1 ? "" : "s"}`,
+        models: list.data,
+        nextCursor: list.nextCursor,
+      },
     };
   }
 
@@ -1118,6 +1219,19 @@ function applyParsedProtocolMessage(
         threads: list.data,
         nextCursor: list.nextCursor,
       },
+    };
+  }
+
+  const approvalRequest = codexApprovalRequestFromMessage(message);
+  if (approvalRequest) {
+    return {
+      ...protocol,
+      pendingApprovals: [
+        ...protocol.pendingApprovals.filter(
+          (approval) => approval.requestId !== approvalRequest.requestId,
+        ),
+        approvalRequest,
+      ],
     };
   }
 
@@ -1383,6 +1497,17 @@ function isRemoteHistoryListResponse(
     message.kind === "response"
     && protocol.remoteHistory.listRequestId > 0
     && String(message.id) === String(protocol.remoteHistory.listRequestId)
+  );
+}
+
+function isModelListResponse(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+): boolean {
+  return (
+    message.kind === "response"
+    && protocol.modelList.requestId > 0
+    && String(message.id) === String(protocol.modelList.requestId)
   );
 }
 

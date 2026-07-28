@@ -344,6 +344,7 @@
     appendAgentProtocolOutbound,
     appendAgentSessionOutput,
     beginAgentDiscovery,
+    beginAgentModelList,
     beginAgentProtocolBootstrap,
     beginAgentRemoteHistoryList,
     beginAgentRemoteHistoryTurnsList,
@@ -356,6 +357,7 @@
     openAgentLiveConversation,
     resetAgentWorkspace,
     reserveAgentProtocolRequestId,
+    resolveAgentApprovalRequest,
     resolveAgentProtocolFailure,
     resolveAgentDiscoveryFailure,
     resolveAgentDiscoverySuccess,
@@ -370,8 +372,10 @@
   } from "./lib/agent/agentWorkspaceModel";
   import {
     codexThreadStartSettingsForProfile,
+    createCodexApprovalResponse,
     createCodexInitializedNotification,
     createCodexInitializeRequest,
+    createCodexModelListRequest,
     createCodexThreadListRequest,
     createCodexThreadStartRequest,
     createCodexThreadTurnsListRequest,
@@ -380,6 +384,7 @@
     DEFAULT_CODEX_MODEL,
     DEFAULT_CODEX_REASONING_EFFORT,
     encodeCodexRpcMessage,
+    type CodexApprovalDecision,
     type CodexApprovalProfile,
     type CodexReasoningEffort,
     type CodexThreadStartSettings,
@@ -1924,6 +1929,41 @@
     void refreshCodexHistory(sessionId);
   }
 
+  async function refreshCodexModels(sessionId: string) {
+    const session = agentWorkspace.sessionsById[sessionId];
+    if (!session || !session.backendAgentId) {
+      status = "Codex app-server is not ready";
+      return;
+    }
+
+    const requestId = reserveCodexRequestId(sessionId);
+    if (!requestId) {
+      return;
+    }
+
+    agentWorkspace = beginAgentModelList(agentWorkspace, sessionId, requestId);
+    status = "Loading Codex models";
+    await sendCodexRpcMessage(
+      sessionId,
+      session.backendAgentId,
+      createCodexModelListRequest(requestId),
+    );
+  }
+
+  function refreshCodexModelsIfIdle(sessionId: string) {
+    const session = agentWorkspace.sessionsById[sessionId];
+    if (
+      !session
+      || session.status !== "running"
+      || !session.backendAgentId
+      || session.protocol.modelList.status !== "idle"
+    ) {
+      return;
+    }
+
+    void refreshCodexModels(sessionId);
+  }
+
   function refreshActiveCodexHistoryIfIdle() {
     if (!agentWorkspace.activeSessionId) {
       return;
@@ -1974,7 +2014,34 @@
 
   function activateCodexSession(sessionId: string) {
     agentWorkspace = activateAgentWorkspaceSession(agentWorkspace, sessionId);
+    refreshCodexModelsIfIdle(sessionId);
     refreshCodexHistoryIfIdle(sessionId);
+  }
+
+  async function respondToCodexApproval(
+    sessionId: string,
+    requestId: string,
+    decision: CodexApprovalDecision,
+  ) {
+    const session = agentWorkspace.sessionsById[sessionId];
+    if (!session || !session.backendAgentId) {
+      status = "Codex app-server is not ready";
+      return;
+    }
+
+    const approval = session.protocol.pendingApprovals.find(
+      (approval) => approval.requestId === requestId,
+    );
+    if (!approval) {
+      status = "Approval request is no longer pending";
+      return;
+    }
+
+    const response = createCodexApprovalResponse(approval, decision);
+    if (await sendCodexRpcMessage(sessionId, session.backendAgentId, response)) {
+      agentWorkspace = resolveAgentApprovalRequest(agentWorkspace, sessionId, requestId);
+      status = decision === "deny" ? "Codex approval denied" : "Codex approval sent";
+    }
   }
 
   async function stopCodexSession(sessionId: string) {
@@ -2033,6 +2100,12 @@
       ? agentWorkspace.sessionsById[sessionId]?.protocol.completedTurnCount ?? 0
       : 0;
     agentWorkspace = appendAgentSessionOutput(agentWorkspace, output);
+    if (sessionId) {
+      const nextSession = agentWorkspace.sessionsById[sessionId];
+      if (nextSession?.protocol.status === "threadReady") {
+        refreshCodexModelsIfIdle(sessionId);
+      }
+    }
     if (!sessionId || sessionId !== agentWorkspace.activeSessionId) {
       return;
     }
@@ -4365,6 +4438,7 @@
         onApprovalProfileChange={updateCodexApprovalProfile}
         onReasoningEffortChange={updateCodexReasoningEffort}
         onModelChange={updateCodexModel}
+        onResolveApproval={respondToCodexApproval}
         onRefreshHistory={refreshCodexHistory}
         onReadHistoryThread={readCodexHistoryThread}
         onOpenLiveConversation={openCodexLiveConversation}

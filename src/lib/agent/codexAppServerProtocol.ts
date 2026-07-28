@@ -11,7 +11,16 @@ export type CodexRpcNotification = {
   params?: unknown;
 };
 
-export type CodexRpcOutboundMessage = CodexRpcRequest | CodexRpcNotification;
+export type CodexRpcResponse = {
+  id: CodexRpcId;
+  result?: unknown;
+  error?: {
+    code: number;
+    message: string;
+  };
+};
+
+export type CodexRpcOutboundMessage = CodexRpcRequest | CodexRpcNotification | CodexRpcResponse;
 
 export type CodexRpcParsedMessage = {
   kind: "request" | "response" | "notification" | "invalid";
@@ -155,6 +164,51 @@ export type CodexThreadTurnsListResult = {
   backwardsCursor: string | null;
 };
 
+export type CodexModelSummary = {
+  id: string;
+  model: string;
+  displayName: string;
+  description: string;
+  hidden: boolean;
+  isDefault: boolean;
+  defaultReasoningEffort: string;
+  supportedReasoningEfforts: string[];
+};
+
+export type CodexModelListResult = {
+  data: CodexModelSummary[];
+  nextCursor: string | null;
+};
+
+export type CodexModelListRequestOptions = {
+  cursor?: string | null;
+  limit?: number;
+  includeHidden?: boolean;
+};
+
+export type CodexApprovalRequestKind =
+  | "command"
+  | "fileChange"
+  | "permissions"
+  | "legacyExec"
+  | "legacyPatch";
+
+export type CodexApprovalRequest = {
+  requestId: string;
+  rpcId: CodexRpcId;
+  method: string;
+  kind: CodexApprovalRequestKind;
+  title: string;
+  subject: string;
+  reason: string;
+  cwd: string;
+  details: string[];
+  canApproveForSession: boolean;
+  params: unknown;
+};
+
+export type CodexApprovalDecision = "approve" | "approveForSession" | "deny";
+
 export function createCodexInitializeRequest(
   id: CodexRpcId,
   version: string,
@@ -279,6 +333,21 @@ export function createCodexThreadTurnsListRequest(
   };
 }
 
+export function createCodexModelListRequest(
+  id: CodexRpcId,
+  options: CodexModelListRequestOptions = {},
+): CodexRpcRequest {
+  return {
+    id,
+    method: "model/list",
+    params: {
+      cursor: options.cursor ?? null,
+      limit: options.limit ?? 50,
+      includeHidden: options.includeHidden ?? false,
+    },
+  };
+}
+
 export function createCodexTurnStartRequest(
   id: CodexRpcId,
   threadId: string,
@@ -311,6 +380,51 @@ export function createCodexTurnStartRequest(
   };
 }
 
+export function createCodexApprovalResponse(
+  request: CodexApprovalRequest,
+  decision: CodexApprovalDecision,
+): CodexRpcResponse {
+  switch (request.kind) {
+    case "command":
+      return {
+        id: request.rpcId,
+        result: {
+          decision: commandExecutionDecisionFromChoice(request.params, decision),
+        },
+      };
+    case "fileChange":
+      return {
+        id: request.rpcId,
+        result: {
+          decision: fileChangeDecisionFromChoice(decision),
+        },
+      };
+    case "permissions":
+      if (decision === "deny") {
+        return createCodexApprovalDeniedResponse(request.rpcId);
+      }
+
+      return {
+        id: request.rpcId,
+        result: {
+          permissions: grantedPermissionsFromRequest(request.params),
+          scope: decision === "approveForSession" ? "session" : "turn",
+          strictAutoReview: false,
+        },
+      };
+    case "legacyExec":
+    case "legacyPatch":
+      return {
+        id: request.rpcId,
+        result: {
+          decision: legacyApprovalDecisionFromChoice(decision),
+        },
+      };
+    default:
+      return createCodexApprovalDeniedResponse(request.rpcId);
+  }
+}
+
 export function encodeCodexRpcMessage(message: CodexRpcOutboundMessage): string {
   return `${JSON.stringify(message)}\n`;
 }
@@ -337,8 +451,9 @@ export function summarizeCodexOutboundMessage(
   message: CodexRpcOutboundMessage,
 ): CodexRpcParsedMessage {
   const id = "id" in message ? message.id : null;
-  const kind = "id" in message ? "request" : "notification";
-  const method = typeof message.method === "string" ? message.method : "";
+  const hasMethod = "method" in message && typeof message.method === "string";
+  const kind = hasMethod ? (id === null ? "notification" : "request") : "response";
+  const method = hasMethod ? message.method : "";
 
   return {
     kind,
@@ -440,6 +555,50 @@ export function codexThreadTurnsListFromMessage(
     nextCursor: typeof result.nextCursor === "string" ? result.nextCursor : null,
     backwardsCursor: typeof result.backwardsCursor === "string" ? result.backwardsCursor : null,
   };
+}
+
+export function codexModelListFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexModelListResult | null {
+  if (message.kind !== "response" || !isRecord(message.value) || !isRecord(message.value.result)) {
+    return null;
+  }
+
+  const result = message.value.result;
+  if (!Array.isArray(result.data)) {
+    return null;
+  }
+
+  return {
+    data: result.data
+      .map(modelSummaryFromValue)
+      .filter((model): model is CodexModelSummary => Boolean(model)),
+    nextCursor: typeof result.nextCursor === "string" ? result.nextCursor : null,
+  };
+}
+
+export function codexApprovalRequestFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexApprovalRequest | null {
+  if (message.kind !== "request" || message.id === null) {
+    return null;
+  }
+
+  const params = messageParams(message);
+  switch (message.method) {
+    case "item/commandExecution/requestApproval":
+      return commandApprovalRequestFromParams(message.id, message.method, params);
+    case "item/fileChange/requestApproval":
+      return fileChangeApprovalRequestFromParams(message.id, message.method, params);
+    case "item/permissions/requestApproval":
+      return permissionsApprovalRequestFromParams(message.id, message.method, params);
+    case "execCommandApproval":
+      return legacyExecApprovalRequestFromParams(message.id, message.method, params);
+    case "applyPatchApproval":
+      return legacyPatchApprovalRequestFromParams(message.id, message.method, params);
+    default:
+      return null;
+  }
 }
 
 export type CodexThreadActivity = {
@@ -767,6 +926,45 @@ function threadSummaryFromValue(value: unknown): CodexThreadSummary | null {
   };
 }
 
+function modelSummaryFromValue(value: unknown): CodexModelSummary | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const id = firstStringField(value, ["id", "model"]);
+  const model = firstStringField(value, ["model", "id"]);
+  if (!id && !model) {
+    return null;
+  }
+
+  return {
+    id: id || model,
+    model: model || id,
+    displayName: firstStringField(value, ["displayName", "name"]) || model || id,
+    description: stringField(value, "description"),
+    hidden: value.hidden === true,
+    isDefault: value.isDefault === true,
+    defaultReasoningEffort: stringField(value, "defaultReasoningEffort"),
+    supportedReasoningEfforts: reasoningEffortsFromValue(value.supportedReasoningEfforts),
+  };
+}
+
+function reasoningEffortsFromValue(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value
+    .map((entry) => {
+      if (typeof entry === "string") {
+        return entry;
+      }
+
+      return isRecord(entry) ? stringField(entry, "reasoningEffort") : "";
+    })
+    .filter(Boolean);
+}
+
 function historyMessagesFromThread(thread: Record<string, unknown>): CodexThreadHistoryMessage[] {
   if (!Array.isArray(thread.turns)) {
     return [];
@@ -907,6 +1105,286 @@ function messageParams(message: CodexRpcParsedMessage): Record<string, unknown> 
   }
 
   return message.value.params;
+}
+
+function commandApprovalRequestFromParams(
+  rpcId: CodexRpcId,
+  method: string,
+  params: Record<string, unknown>,
+): CodexApprovalRequest {
+  const command = stringOrNull(params.command) ?? "";
+  const cwd = stringOrNull(params.cwd) ?? "";
+  const reason = stringOrNull(params.reason) ?? "";
+  const networkContext = isRecord(params.networkApprovalContext)
+    ? params.networkApprovalContext
+    : null;
+  const details = [
+    cwd ? `CWD: ${cwd}` : "",
+    reason ? `Reason: ${reason}` : "",
+    networkContext && typeof networkContext.host === "string"
+      ? `Network: ${networkContext.protocol ?? "unknown"} ${networkContext.host}`
+      : "",
+    ...commandActionLabels(params.commandActions),
+  ].filter(Boolean);
+
+  return {
+    requestId: String(rpcId),
+    rpcId,
+    method,
+    kind: "command",
+    title: "Command Approval",
+    subject: command || "Codex wants to run a command",
+    reason,
+    cwd,
+    details,
+    canApproveForSession: commandApprovalAvailableDecisions(params).includes("acceptForSession"),
+    params,
+  };
+}
+
+function fileChangeApprovalRequestFromParams(
+  rpcId: CodexRpcId,
+  method: string,
+  params: Record<string, unknown>,
+): CodexApprovalRequest {
+  const grantRoot = stringOrNull(params.grantRoot) ?? "";
+  const reason = stringOrNull(params.reason) ?? "";
+  return {
+    requestId: String(rpcId),
+    rpcId,
+    method,
+    kind: "fileChange",
+    title: "File Change Approval",
+    subject: grantRoot || "Codex wants permission to change files",
+    reason,
+    cwd: "",
+    details: [
+      grantRoot ? `Root: ${grantRoot}` : "",
+      reason ? `Reason: ${reason}` : "",
+    ].filter(Boolean),
+    canApproveForSession: true,
+    params,
+  };
+}
+
+function permissionsApprovalRequestFromParams(
+  rpcId: CodexRpcId,
+  method: string,
+  params: Record<string, unknown>,
+): CodexApprovalRequest {
+  const cwd = stringOrNull(params.cwd) ?? "";
+  const reason = stringOrNull(params.reason) ?? "";
+  const permissions = isRecord(params.permissions) ? params.permissions : {};
+  const details = [
+    cwd ? `CWD: ${cwd}` : "",
+    reason ? `Reason: ${reason}` : "",
+    ...permissionLabels(permissions),
+  ].filter(Boolean);
+
+  return {
+    requestId: String(rpcId),
+    rpcId,
+    method,
+    kind: "permissions",
+    title: "Permission Approval",
+    subject: permissionSummary(permissions) || "Codex wants additional permissions",
+    reason,
+    cwd,
+    details,
+    canApproveForSession: true,
+    params,
+  };
+}
+
+function legacyExecApprovalRequestFromParams(
+  rpcId: CodexRpcId,
+  method: string,
+  params: Record<string, unknown>,
+): CodexApprovalRequest {
+  const command = Array.isArray(params.command)
+    ? params.command.filter((part): part is string => typeof part === "string").join(" ")
+    : "";
+  const cwd = stringOrNull(params.cwd) ?? "";
+  const reason = stringOrNull(params.reason) ?? "";
+  return {
+    requestId: String(rpcId),
+    rpcId,
+    method,
+    kind: "legacyExec",
+    title: "Command Approval",
+    subject: command || "Codex wants to run a command",
+    reason,
+    cwd,
+    details: [
+      cwd ? `CWD: ${cwd}` : "",
+      reason ? `Reason: ${reason}` : "",
+    ].filter(Boolean),
+    canApproveForSession: true,
+    params,
+  };
+}
+
+function legacyPatchApprovalRequestFromParams(
+  rpcId: CodexRpcId,
+  method: string,
+  params: Record<string, unknown>,
+): CodexApprovalRequest {
+  const fileChanges = isRecord(params.fileChanges) ? Object.keys(params.fileChanges) : [];
+  const grantRoot = stringOrNull(params.grantRoot) ?? "";
+  const reason = stringOrNull(params.reason) ?? "";
+  return {
+    requestId: String(rpcId),
+    rpcId,
+    method,
+    kind: "legacyPatch",
+    title: "Patch Approval",
+    subject: fileChanges.length > 0
+      ? `${fileChanges.length} file change${fileChanges.length === 1 ? "" : "s"}`
+      : "Codex wants to apply a patch",
+    reason,
+    cwd: "",
+    details: [
+      grantRoot ? `Root: ${grantRoot}` : "",
+      reason ? `Reason: ${reason}` : "",
+      ...fileChanges.slice(0, 5).map((path) => `File: ${path}`),
+      fileChanges.length > 5 ? `+${fileChanges.length - 5} more` : "",
+    ].filter(Boolean),
+    canApproveForSession: true,
+    params,
+  };
+}
+
+function commandActionLabels(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value.slice(0, 3).map((entry) => {
+    if (!isRecord(entry)) {
+      return "";
+    }
+
+    const type = stringField(entry, "type");
+    const command = stringField(entry, "command");
+    const path = stringOrNull(entry.path);
+    if (!type && !command) {
+      return "";
+    }
+
+    return `Action: ${[type, command, path].filter(Boolean).join(" ")}`;
+  }).filter(Boolean);
+}
+
+function permissionSummary(permissions: Record<string, unknown>): string {
+  const labels = permissionLabels(permissions);
+  if (labels.length === 0) {
+    return "";
+  }
+
+  return labels.map((label) => label.replace(/: .*/, "")).join(", ");
+}
+
+function permissionLabels(permissions: Record<string, unknown>): string[] {
+  const labels: string[] = [];
+  const network = isRecord(permissions.network) ? permissions.network : null;
+  if (network && typeof network.enabled === "boolean") {
+    labels.push(`Network: ${network.enabled ? "on" : "off"}`);
+  }
+
+  const fileSystem = isRecord(permissions.fileSystem) ? permissions.fileSystem : null;
+  if (fileSystem) {
+    const read = stringArray(fileSystem.read);
+    const write = stringArray(fileSystem.write);
+    if (read.length > 0) {
+      labels.push(`Read: ${read.slice(0, 3).join(", ")}`);
+    }
+    if (write.length > 0) {
+      labels.push(`Write: ${write.slice(0, 3).join(", ")}`);
+    }
+    if (Array.isArray(fileSystem.entries) && fileSystem.entries.length > 0) {
+      labels.push(`File system entries: ${fileSystem.entries.length}`);
+    }
+  }
+
+  return labels;
+}
+
+function commandExecutionDecisionFromChoice(
+  params: unknown,
+  decision: CodexApprovalDecision,
+): unknown {
+  if (decision === "deny") {
+    return availableDecision(params, ["decline", "cancel"]) ?? "decline";
+  }
+
+  if (decision === "approveForSession") {
+    return availableDecision(params, ["acceptForSession", "accept"]) ?? "acceptForSession";
+  }
+
+  return availableDecision(params, ["accept"]) ?? "accept";
+}
+
+function fileChangeDecisionFromChoice(decision: CodexApprovalDecision): string {
+  if (decision === "deny") {
+    return "decline";
+  }
+
+  return decision === "approveForSession" ? "acceptForSession" : "accept";
+}
+
+function legacyApprovalDecisionFromChoice(decision: CodexApprovalDecision): unknown {
+  if (decision === "deny") {
+    return {
+      denied: {
+        rejection: "Denied by user",
+      },
+    };
+  }
+
+  return decision === "approveForSession" ? "approved_for_session" : "approved";
+}
+
+function createCodexApprovalDeniedResponse(id: CodexRpcId): CodexRpcResponse {
+  return {
+    id,
+    error: {
+      code: -32000,
+      message: "Denied by user",
+    },
+  };
+}
+
+function grantedPermissionsFromRequest(params: unknown): Record<string, unknown> {
+  const permissions = isRecord(params) && isRecord(params.permissions)
+    ? params.permissions
+    : {};
+  const granted: Record<string, unknown> = {};
+
+  if (isRecord(permissions.network)) {
+    granted.network = permissions.network;
+  }
+  if (isRecord(permissions.fileSystem)) {
+    granted.fileSystem = permissions.fileSystem;
+  }
+
+  return granted;
+}
+
+function availableDecision(params: unknown, candidates: string[]): string | null {
+  const available = commandApprovalAvailableDecisions(params);
+  if (available.length === 0) {
+    return null;
+  }
+
+  return candidates.find((candidate) => available.includes(candidate)) ?? null;
+}
+
+function commandApprovalAvailableDecisions(params: unknown): string[] {
+  if (!isRecord(params) || !Array.isArray(params.availableDecisions)) {
+    return [];
+  }
+
+  return params.availableDecisions.filter((entry): entry is string => typeof entry === "string");
 }
 
 function firstStringField(

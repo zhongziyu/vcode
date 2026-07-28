@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   codexAgentFinalTextFromMessage,
   codexAgentTextDeltaFromMessage,
+  codexApprovalRequestFromMessage,
   codexErrorMessageFromMessage,
+  codexModelListFromMessage,
   codexThreadActivityFromMessage,
   codexThreadIdFromMessage,
   codexThreadListFromMessage,
@@ -12,8 +14,10 @@ import {
   codexTokenUsageFromMessage,
   codexTurnIdFromMessage,
   codexThreadStartSettingsForProfile,
+  createCodexApprovalResponse,
   createCodexInitializedNotification,
   createCodexInitializeRequest,
+  createCodexModelListRequest,
   createCodexThreadListRequest,
   createCodexThreadReadRequest,
   createCodexThreadStartRequest,
@@ -170,6 +174,18 @@ describe("codexAppServerProtocol", () => {
         limit: 20,
         sortDirection: "desc",
         itemsView: "summary",
+      },
+    });
+  });
+
+  it("builds Codex model list requests", () => {
+    expect(createCodexModelListRequest(8)).toEqual({
+      id: 8,
+      method: "model/list",
+      params: {
+        cursor: null,
+        limit: 50,
+        includeHidden: false,
       },
     });
   });
@@ -346,6 +362,144 @@ describe("codexAppServerProtocol", () => {
         },
       ],
       nextCursor: "cursor-2",
+    });
+  });
+
+  it("extracts Codex model list responses", () => {
+    const message = parseCodexRpcStream(
+      "",
+      JSON.stringify({
+        id: 8,
+        result: {
+          data: [
+            {
+              id: "model-1",
+              model: "gpt-5.5",
+              displayName: "GPT-5.5",
+              description: "Balanced model",
+              hidden: false,
+              isDefault: true,
+              defaultReasoningEffort: "high",
+              supportedReasoningEfforts: [
+                { reasoningEffort: "low", description: "Fast" },
+                { reasoningEffort: "high", description: "Deep" },
+              ],
+            },
+          ],
+          nextCursor: null,
+        },
+      }) + "\n",
+    ).messages[0];
+
+    expect(codexModelListFromMessage(message)).toEqual({
+      data: [
+        {
+          id: "model-1",
+          model: "gpt-5.5",
+          displayName: "GPT-5.5",
+          description: "Balanced model",
+          hidden: false,
+          isDefault: true,
+          defaultReasoningEffort: "high",
+          supportedReasoningEfforts: ["low", "high"],
+        },
+      ],
+      nextCursor: null,
+    });
+  });
+
+  it("extracts Codex approval requests and creates responses", () => {
+    const approval = codexApprovalRequestFromMessage(parseCodexRpcStream(
+      "",
+      JSON.stringify({
+        id: 12,
+        method: "item/commandExecution/requestApproval",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          itemId: "item-1",
+          startedAtMs: 1000,
+          command: "npm install",
+          cwd: "/work",
+          reason: "needs network",
+          availableDecisions: ["accept", "acceptForSession", "decline"],
+          networkApprovalContext: {
+            host: "registry.npmjs.org",
+            protocol: "https",
+          },
+        },
+      }) + "\n",
+    ).messages[0]);
+
+    expect(approval).toMatchObject({
+      requestId: "12",
+      rpcId: 12,
+      method: "item/commandExecution/requestApproval",
+      kind: "command",
+      title: "Command Approval",
+      subject: "npm install",
+      cwd: "/work",
+      canApproveForSession: true,
+    });
+    expect(approval?.details).toContain("Reason: needs network");
+    expect(createCodexApprovalResponse(approval!, "approveForSession")).toEqual({
+      id: 12,
+      result: {
+        decision: "acceptForSession",
+      },
+    });
+    expect(createCodexApprovalResponse(approval!, "deny")).toEqual({
+      id: 12,
+      result: {
+        decision: "decline",
+      },
+    });
+  });
+
+  it("creates permission approval responses with scope", () => {
+    const approval = codexApprovalRequestFromMessage(parseCodexRpcStream(
+      "",
+      JSON.stringify({
+        id: "perm-1",
+        method: "item/permissions/requestApproval",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          itemId: "item-1",
+          environmentId: null,
+          startedAtMs: 1000,
+          cwd: "/work",
+          reason: "enable network",
+          permissions: {
+            network: { enabled: true },
+            fileSystem: null,
+          },
+        },
+      }) + "\n",
+    ).messages[0]);
+
+    expect(approval).toMatchObject({
+      requestId: "perm-1",
+      kind: "permissions",
+      subject: "Network",
+      canApproveForSession: true,
+    });
+    expect(createCodexApprovalResponse(approval!, "approve")).toEqual({
+      id: "perm-1",
+      result: {
+        permissions: {
+          network: { enabled: true },
+        },
+        scope: "turn",
+        strictAutoReview: false,
+      },
+    });
+    expect(createCodexApprovalResponse(approval!, "deny")).toEqual({
+      id: "perm-1",
+      error: {
+        code: -32000,
+        message: "Denied by user",
+      },
     });
   });
 

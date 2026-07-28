@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Bot, Bug, History, Plus, RefreshCw, Square, X } from "lucide-svelte";
+  import AgentApprovalPrompt from "./AgentApprovalPrompt.svelte";
   import AgentComposer from "./AgentComposer.svelte";
   import AgentDiagnosticsDialog from "./AgentDiagnosticsDialog.svelte";
   import AgentTranscript from "./AgentTranscript.svelte";
@@ -10,7 +11,11 @@
     type AgentWorkspaceSession,
     type AgentWorkspaceState,
   } from "./agentWorkspaceModel";
-  import type { CodexApprovalProfile, CodexReasoningEffort } from "./codexAppServerProtocol";
+  import type {
+    CodexApprovalDecision,
+    CodexApprovalProfile,
+    CodexReasoningEffort,
+  } from "./codexAppServerProtocol";
 
   export let workspace: AgentWorkspaceState;
   export let connected = false;
@@ -26,6 +31,11 @@
   export let onApprovalProfileChange: (profile: CodexApprovalProfile) => void = () => {};
   export let onReasoningEffortChange: (effort: CodexReasoningEffort) => void = () => {};
   export let onModelChange: (model: string) => void = () => {};
+  export let onResolveApproval: (
+    sessionId: string,
+    requestId: string,
+    decision: CodexApprovalDecision,
+  ) => void | Promise<void> = () => {};
   export let onRefreshHistory: (sessionId: string) => void | Promise<void> = () => {};
   export let onReadHistoryThread: (
     sessionId: string,
@@ -154,12 +164,20 @@
         onOpenLiveConversation={onOpenLiveConversation}
         onCloseHistoryThread={onCloseHistoryThread}
       />
+      <AgentApprovalPrompt
+        sessionId={activeSession?.sessionId ?? ""}
+        approvals={activeSession?.protocol.pendingApprovals ?? []}
+        onResolve={onResolveApproval}
+      />
       <AgentComposer
         value={composerText}
         disabled={!canSend}
         approvalProfile={approvalProfile}
         reasoningEffort={reasoningEffort}
         model={model}
+        models={activeSession?.protocol.modelList.models ?? []}
+        modelListStatus={activeSession?.protocol.modelList.status ?? "idle"}
+        modelListMessage={activeSession?.protocol.modelList.message ?? ""}
         requestedSettings={activeSession?.protocol.requestedThreadSettings ?? null}
         effectiveSettings={activeSession?.protocol.effectiveThreadSettings ?? null}
         onApprovalProfileChange={onApprovalProfileChange}

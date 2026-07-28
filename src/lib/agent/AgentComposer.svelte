@@ -2,18 +2,29 @@
   import { ArrowUp, Check, ChevronDown, Hand } from "lucide-svelte";
   import type {
     CodexApprovalProfile,
+    CodexModelSummary,
     CodexReasoningEffort,
     CodexThreadRuntimeSettings,
     CodexThreadStartSettings,
   } from "./codexAppServerProtocol";
 
   type ComposerMenu = "" | "approval" | "model";
+  type ModelListStatus = "idle" | "loading" | "ready" | "failed";
+  type ModelOption = {
+    value: string;
+    label: string;
+    shortLabel: string;
+    detail: string;
+  };
 
   export let value = "";
   export let disabled = true;
   export let approvalProfile: CodexApprovalProfile = "approve";
   export let reasoningEffort: CodexReasoningEffort = "high";
   export let model = "gpt-5.5";
+  export let models: CodexModelSummary[] = [];
+  export let modelListStatus: ModelListStatus = "idle";
+  export let modelListMessage = "";
   export let requestedSettings: CodexThreadStartSettings | null = null;
   export let effectiveSettings: CodexThreadRuntimeSettings | null = null;
   export let onChange: (value: string) => void = () => {};
@@ -54,15 +65,27 @@
     { value: "ultra", label: "Extra High" },
   ];
 
-  const modelOptions = [
-    { value: "", label: "Default", shortLabel: "Auto" },
-    { value: "gpt-5.5", label: "GPT-5.5", shortLabel: "5.5" },
+  const fallbackModelOptions: ModelOption[] = [
+    {
+      value: "",
+      label: "Default",
+      shortLabel: "Auto",
+      detail: "Use the remote Codex default",
+    },
+    {
+      value: "gpt-5.5",
+      label: "GPT-5.5",
+      shortLabel: "5.5",
+      detail: "Pinned model",
+    },
   ];
 
   let openMenu: ComposerMenu = "";
+  let modelOptions: ModelOption[] = fallbackModelOptions;
 
   $: approvalLabel = approvalProfileLabel(approvalProfile);
   $: reasoningLabel = reasoningEffortLabel(reasoningEffort);
+  $: modelOptions = buildModelOptions(models, model);
   $: modelLabel = modelDisplayLabel(model);
   $: modelShortLabel = modelDisplayShortLabel(model);
   $: settingsTitle = effectiveSettings
@@ -116,6 +139,43 @@
     openMenu = "";
   }
 
+  function buildModelOptions(remoteModels: CodexModelSummary[], selectedModel: string) {
+    const options = [...fallbackModelOptions];
+    const seen = new Set(options.map((option) => option.value));
+
+    for (const remoteModel of remoteModels) {
+      const value = remoteModel.model || remoteModel.id;
+      if (!value || seen.has(value)) {
+        continue;
+      }
+
+      seen.add(value);
+      options.push({
+        value,
+        label: remoteModel.displayName || value,
+        shortLabel: shortModelLabel(remoteModel.displayName || value),
+        detail: [
+          remoteModel.isDefault ? "Default" : "",
+          remoteModel.defaultReasoningEffort
+            ? `Reasoning: ${reasoningEffortLabel(remoteModel.defaultReasoningEffort as CodexReasoningEffort)}`
+            : "",
+          remoteModel.description,
+        ].filter(Boolean).join(" - "),
+      });
+    }
+
+    if (selectedModel && !seen.has(selectedModel)) {
+      options.push({
+        value: selectedModel,
+        label: selectedModel,
+        shortLabel: shortModelLabel(selectedModel),
+        detail: "Current selection",
+      });
+    }
+
+    return options;
+  }
+
   function approvalProfileLabel(profile: CodexApprovalProfile) {
     return approvalProfiles.find((entry) => entry.value === profile)?.label ?? profile;
   }
@@ -132,6 +192,15 @@
   function modelDisplayShortLabel(value: string) {
     return modelOptions.find((entry) => entry.value === value)?.shortLabel
       ?? (value ? value.replace(/^gpt-/, "").toUpperCase() : "Auto");
+  }
+
+  function shortModelLabel(value: string) {
+    const normalized = value
+      .replace(/^gpt-/i, "")
+      .replace(/^codex-/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return normalized.length > 12 ? normalized.slice(0, 12) : normalized || "Model";
   }
 
   function requestedSettingsTitle(settings: CodexThreadStartSettings | null) {
@@ -257,7 +326,14 @@
               {/each}
 
               <div class="agent-composer-menu-separator"></div>
-              <div class="agent-composer-menu-heading">Model</div>
+              <div class="agent-composer-menu-heading">
+                <span>Model</span>
+                {#if modelListStatus === "loading"}
+                  <small>Loading</small>
+                {:else if modelListStatus === "failed"}
+                  <small title={modelListMessage}>Unavailable</small>
+                {/if}
+              </div>
               {#each modelOptions as option}
                 <button
                   class="agent-composer-menu-item compact"
@@ -267,7 +343,12 @@
                   aria-checked={option.value === model}
                   onclick={() => chooseModel(option.value)}
                 >
-                  <span><strong>{option.label}</strong></span>
+                  <span>
+                    <strong>{option.label}</strong>
+                    {#if option.detail}
+                      <small>{option.detail}</small>
+                    {/if}
+                  </span>
                   {#if option.value === model}
                     <Check size={16} />
                   {/if}
