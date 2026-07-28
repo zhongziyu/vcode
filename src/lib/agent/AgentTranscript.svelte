@@ -1,8 +1,10 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import AgentChangeGroup from "./AgentChangeGroup.svelte";
   import AgentMessageContent from "./AgentMessageContent.svelte";
   import AgentToolMessage from "./AgentToolMessage.svelte";
   import type { AgentChatMessageStatus, AgentWorkspaceSession } from "./agentWorkspaceModel";
+  import { buildAgentTranscriptBlocks } from "./agentTranscriptBlocks";
 
   export let session: AgentWorkspaceSession | null = null;
   export let onReadHistoryThread: (
@@ -15,6 +17,7 @@
   type HistoryThread = AgentWorkspaceSession["protocol"]["remoteHistory"]["threads"][number];
   type HistoryMessage =
     AgentWorkspaceSession["protocol"]["remoteHistory"]["selected"]["messages"][number];
+  type LiveMessage = AgentWorkspaceSession["protocol"]["chatMessages"][number];
   type ConversationListItem =
     | { kind: "live"; itemId: string }
     | { kind: "history"; itemId: string; thread: HistoryThread };
@@ -27,6 +30,8 @@
   let historyThreads: HistoryThread[] = [];
   let conversationItems: ConversationListItem[] = [];
   let visibleConversationItems: ConversationListItem[] = [];
+  let selectedHistoryBlocks = buildAgentTranscriptBlocks<HistoryMessage>([]);
+  let liveChatBlocks = buildAgentTranscriptBlocks<LiveMessage>([]);
   let historyDropdownOpen = false;
   let detailView = false;
 
@@ -40,6 +45,14 @@
     : false;
   $: conversationItems = buildConversationItems(session, historyThreads);
   $: visibleConversationItems = conversationItems.slice(0, HISTORY_PREVIEW_LIMIT);
+  $: selectedHistoryBlocks = buildAgentTranscriptBlocks(
+    session?.protocol.remoteHistory.selected.messages ?? [],
+    {
+      getToolStatus: historyToolStatus,
+      getTurnId: (message) => message.turnId,
+    },
+  );
+  $: liveChatBlocks = buildAgentTranscriptBlocks(session?.protocol.chatMessages ?? []);
   $: detailView = Boolean(
     session
       && (
@@ -301,15 +314,17 @@
           <div class="agent-empty-messages">{session.protocol.remoteHistory.selected.message}</div>
         {:else if session.protocol.remoteHistory.selected.messages.length > 0}
           <div class="agent-history-chat-log">
-            {#each session.protocol.remoteHistory.selected.messages as message (message.messageId)}
-              {#if message.tool}
-                <AgentToolMessage tool={message.tool} status={historyToolStatus(message)} />
+            {#each selectedHistoryBlocks as block (block.blockId)}
+              {#if block.kind === "changeGroup"}
+                <AgentChangeGroup tools={block.tools} status={block.status} />
+              {:else if block.kind === "tool"}
+                <AgentToolMessage tool={block.tool} status={block.status} />
               {:else}
-                <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"}>
+                <article class="agent-chat-message" class:user={block.message.role === "user"} class:assistant={block.message.role === "assistant"}>
                   <header>
-                    <span>{historyMessageAuthor(message)}</span>
+                    <span>{historyMessageAuthor(block.message)}</span>
                   </header>
-                  <AgentMessageContent text={message.text} />
+                  <AgentMessageContent text={block.message.text} />
                 </article>
               {/if}
             {/each}
@@ -331,20 +346,22 @@
         </header>
         {#if session.protocol.chatMessages.length > 0}
           <div class="agent-history-chat-log">
-            {#each session.protocol.chatMessages as message (message.messageId)}
-              {#if message.tool}
-                <AgentToolMessage tool={message.tool} status={message.status} />
+            {#each liveChatBlocks as block (block.blockId)}
+              {#if block.kind === "changeGroup"}
+                <AgentChangeGroup tools={block.tools} status={block.status} />
+              {:else if block.kind === "tool"}
+                <AgentToolMessage tool={block.tool} status={block.status} />
               {:else}
-                <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"} class:failed={message.status === "failed"}>
+                <article class="agent-chat-message" class:user={block.message.role === "user"} class:assistant={block.message.role === "assistant"} class:failed={block.message.status === "failed"}>
                   <header>
-                    <span>{message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "System"}</span>
-                    {#if message.status === "streaming"}
+                    <span>{block.message.role === "user" ? "You" : block.message.role === "assistant" ? "Codex" : "System"}</span>
+                    {#if block.message.status === "streaming"}
                       <small>running</small>
-                    {:else if message.status === "failed"}
+                    {:else if block.message.status === "failed"}
                       <small>failed</small>
                     {/if}
                   </header>
-                  <AgentMessageContent text={message.text} />
+                  <AgentMessageContent text={block.message.text} />
                 </article>
               {/if}
             {/each}
