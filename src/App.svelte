@@ -2703,6 +2703,37 @@
     );
   }
 
+  async function openAgentFileLink(path: string) {
+    if (!connectionId || busy) {
+      status = connectionId ? "Busy" : "Not connected";
+      return;
+    }
+
+    const trimmedPath = path.trim();
+    if (!trimmedPath.startsWith("/")) {
+      status = "Codex file links must be absolute paths";
+      return;
+    }
+
+    try {
+      status = `Opening ${trimmedPath}`;
+      const metadata = await statPath(connectionId, trimmedPath);
+      await executeFileOpenIntent(
+        resolveFileSelectionIntent({
+          entry: {
+            path: trimmedPath,
+            name: remotePathName(trimmedPath),
+            metadata,
+          },
+          state: fileOpenIntentState(),
+        }),
+        "opening linked file",
+      );
+    } catch (error) {
+      status = openFileErrorMessage(error);
+    }
+  }
+
   async function executeFileOpenIntent(
     action: FileOpenIntentAction,
     dirtyReason: string,
@@ -2772,6 +2803,10 @@
       activeMode,
       dirty,
     };
+  }
+
+  function remotePathName(path: string) {
+    return path.split("/").filter(Boolean).at(-1) || path;
   }
 
   async function openFileInEditor(path: string) {
@@ -4620,6 +4655,7 @@
         onReadHistoryThread={readCodexHistoryThread}
         onOpenLiveConversation={openCodexLiveConversation}
         onCloseHistoryThread={closeCodexHistoryThread}
+        onOpenFileLink={openAgentFileLink}
       />
     {/if}
   </section>

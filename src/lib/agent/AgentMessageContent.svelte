@@ -8,6 +8,7 @@
   } from "./agentMessageContent";
 
   export let text = "";
+  export let onOpenFileLink: (path: string) => void | Promise<void> = () => {};
 
   let blocks: AgentMessageBlock[] = [];
   let copiedBlockId = "";
@@ -81,16 +82,16 @@
   {#each blocks as block (block.blockId)}
     {#if block.kind === "paragraph"}
       <p class="agent-message-paragraph">
-        <AgentInlineContent segments={block.segments} />
+        <AgentInlineContent segments={block.segments} onOpenFileLink={onOpenFileLink} />
       </p>
     {:else if block.kind === "heading"}
       <svelte:element this={`h${block.level}`} class="agent-message-heading">
-        <AgentInlineContent segments={block.segments} />
+        <AgentInlineContent segments={block.segments} onOpenFileLink={onOpenFileLink} />
       </svelte:element>
     {:else if block.kind === "quote"}
       <blockquote class="agent-message-quote">
         {#each block.lines as line}
-          <p><AgentInlineContent segments={line} /></p>
+          <p><AgentInlineContent segments={line} onOpenFileLink={onOpenFileLink} /></p>
         {/each}
       </blockquote>
     {:else if block.kind === "list"}
@@ -98,7 +99,7 @@
         <ol class="agent-message-list">
           {#each block.items as item}
             <li>
-              <AgentInlineContent segments={item} />
+              <AgentInlineContent segments={item} onOpenFileLink={onOpenFileLink} />
             </li>
           {/each}
         </ol>
@@ -106,7 +107,7 @@
         <ul class="agent-message-list">
           {#each block.items as item}
             <li>
-              <AgentInlineContent segments={item} />
+              <AgentInlineContent segments={item} onOpenFileLink={onOpenFileLink} />
             </li>
           {/each}
         </ul>
@@ -118,7 +119,7 @@
             <tr>
               {#each block.headers as header, index}
                 <th class={tableAlignClass(block.alignments[index])}>
-                  <AgentInlineContent segments={header} />
+                  <AgentInlineContent segments={header} onOpenFileLink={onOpenFileLink} />
                 </th>
               {/each}
             </tr>
@@ -128,7 +129,7 @@
               <tr>
                 {#each row as cell, index}
                   <td class={tableAlignClass(block.alignments[index])}>
-                    <AgentInlineContent segments={cell} />
+                    <AgentInlineContent segments={cell} onOpenFileLink={onOpenFileLink} />
                   </td>
                 {/each}
               </tr>

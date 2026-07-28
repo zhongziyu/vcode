@@ -1070,8 +1070,22 @@ h3.agent-message-heading {
   text-decoration: none;
 }
 
+.agent-file-link {
+  display: inline;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
 .agent-inline-link:hover,
-.agent-inline-link:focus-visible {
+.agent-inline-link:focus-visible,
+.agent-file-link:hover,
+.agent-file-link:focus-visible {
   color: #75beff;
   text-decoration: underline;
   outline: none;

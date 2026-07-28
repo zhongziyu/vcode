@@ -111,6 +111,20 @@ describe("agentMessageContent", () => {
     ]);
   });
 
+  it("parses absolute remote file links separately from web links", () => {
+    expect(parseAgentInlineSegments(
+      "Open [gansu_peak_benefit_calculator.py](/ssd/shuhe_product/main/load_avoid/gansu_peak_benefit_calculator.py).",
+    )).toEqual([
+      { kind: "text", text: "Open " },
+      {
+        kind: "fileLink",
+        text: "gansu_peak_benefit_calculator.py",
+        path: "/ssd/shuhe_product/main/load_avoid/gansu_peak_benefit_calculator.py",
+      },
+      { kind: "text", text: "." },
+    ]);
+  });
+
   it("leaves unsafe links as text", () => {
     expect(parseAgentInlineSegments("[bad](javascript:alert(1))")).toEqual([
       { kind: "text", text: "[bad](javascript:alert(1))" },

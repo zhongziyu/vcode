@@ -13,6 +13,7 @@
   ) => void | Promise<void> = () => {};
   export let onOpenLiveConversation: (sessionId: string) => void | Promise<void> = () => {};
   export let onCloseHistoryThread: (sessionId: string) => void | Promise<void> = () => {};
+  export let onOpenFileLink: (path: string) => void | Promise<void> = () => {};
 
   type HistoryThread = AgentWorkspaceSession["protocol"]["remoteHistory"]["threads"][number];
   type HistoryMessage =
@@ -324,7 +325,10 @@
                   <header>
                     <span>{historyMessageAuthor(block.message)}</span>
                   </header>
-                  <AgentMessageContent text={block.message.text} />
+                  <AgentMessageContent
+                    text={block.message.text}
+                    onOpenFileLink={onOpenFileLink}
+                  />
                 </article>
               {/if}
             {/each}
@@ -361,7 +365,10 @@
                       <small>failed</small>
                     {/if}
                   </header>
-                  <AgentMessageContent text={block.message.text} />
+                  <AgentMessageContent
+                    text={block.message.text}
+                    onOpenFileLink={onOpenFileLink}
+                  />
                 </article>
               {/if}
             {/each}

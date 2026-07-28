@@ -3,7 +3,8 @@ export type AgentInlineSegment =
   | { kind: "code"; text: string }
   | { kind: "strong"; text: string }
   | { kind: "emphasis"; text: string }
-  | { kind: "link"; text: string; href: string };
+  | { kind: "link"; text: string; href: string }
+  | { kind: "fileLink"; text: string; path: string };
 
 export type AgentTableAlignment = "left" | "center" | "right" | null;
 
@@ -316,8 +317,25 @@ function linkTokenAt(
   }
 
   const label = text.slice(cursor + 1, labelEnd).trim();
-  const href = safeLinkHref(text.slice(labelEnd + 2, hrefEnd).trim());
-  if (!label || !href) {
+  const href = text.slice(labelEnd + 2, hrefEnd).trim();
+  if (!label) {
+    return null;
+  }
+
+  const filePath = remoteFilePathFromHref(href);
+  if (filePath) {
+    return {
+      segment: {
+        kind: "fileLink",
+        text: label,
+        path: filePath,
+      },
+      end: hrefEnd + 1,
+    };
+  }
+
+  const safeHref = safeLinkHref(href);
+  if (!safeHref) {
     return null;
   }
 
@@ -325,7 +343,7 @@ function linkTokenAt(
     segment: {
       kind: "link",
       text: label,
-      href,
+      href: safeHref,
     },
     end: hrefEnd + 1,
   };
@@ -337,6 +355,18 @@ function safeLinkHref(href: string) {
   }
 
   return "";
+}
+
+function remoteFilePathFromHref(href: string) {
+  if (!href.startsWith("/") || href.startsWith("//")) {
+    return "";
+  }
+
+  try {
+    return decodeURIComponent(href);
+  } catch {
+    return href;
+  }
 }
 
 function canStartEmphasis(text: string, cursor: number, marker: string) {
