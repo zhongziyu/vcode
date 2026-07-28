@@ -12,7 +12,7 @@ import {
   codexThreadStartSettingsForProfile,
   codexThreadTurnsListFromMessage,
   codexTokenUsageFromMessage,
-  codexToolEventFromMessage,
+  codexToolEventsFromMessage,
   codexTurnIdFromMessage,
   isCodexTurnCompletedMessage,
   isCodexTurnFailedMessage,
@@ -27,6 +27,7 @@ import {
   type CodexThreadStartSettings,
   type CodexThreadSummary,
   type CodexToolEvent,
+  type CodexToolFileChange,
   type CodexToolEventKind,
   type CodexTokenUsage,
 } from "./codexAppServerProtocol";
@@ -112,11 +113,13 @@ export type AgentChatMessageStatus = "complete" | "streaming" | "failed";
 
 export type AgentChatTool = {
   itemId: string;
+  turnId: string;
   kind: CodexToolEventKind;
   title: string;
   subtitle: string;
   body: string;
   language: string;
+  changes: CodexToolFileChange[];
 };
 
 export type AgentChatMessage = {
@@ -1401,20 +1404,21 @@ function applyParsedProtocolMessage(
     };
   }
 
-  const toolEvent = codexToolEventFromMessage(message);
-  if (toolEvent) {
-    return applyToolEvent(protocol, toolEvent);
-  }
+  const toolEvents = codexToolEventsFromMessage(message);
+  const nextProtocol = toolEvents.reduce(
+    (currentProtocol, toolEvent) => applyToolEvent(currentProtocol, toolEvent),
+    protocol,
+  );
 
   const agentDelta = codexAgentTextDeltaFromMessage(message);
   if (agentDelta) {
-    return appendAssistantText(protocol, agentDelta.itemId, agentDelta.text, "streaming");
+    return appendAssistantText(nextProtocol, agentDelta.itemId, agentDelta.text, "streaming");
   }
 
   const agentFinalText = codexAgentFinalTextFromMessage(message);
   if (agentFinalText) {
     return replaceAssistantText(
-      protocol,
+      nextProtocol,
       agentFinalText.itemId,
       agentFinalText.text,
       "complete",
@@ -1423,7 +1427,7 @@ function applyParsedProtocolMessage(
 
   if (isCodexTurnFailedMessage(message)) {
     return {
-      ...completeStreamingAssistantMessages(protocol, "failed"),
+      ...completeStreamingAssistantMessages(nextProtocol, "failed"),
       status: "failed",
       message: "Codex turn failed",
       threadActivity: {
@@ -1436,7 +1440,7 @@ function applyParsedProtocolMessage(
 
   if (isCodexTurnCompletedMessage(message)) {
     return {
-      ...completeStreamingAssistantMessages(protocol, "complete"),
+      ...completeStreamingAssistantMessages(nextProtocol, "complete"),
       status: "threadReady",
       message: "Codex thread ready",
       threadActivity: {
@@ -1445,38 +1449,38 @@ function applyParsedProtocolMessage(
       },
       activeTurnId: "",
       activeTurnRequestId: 0,
-      completedTurnCount: protocol.completedTurnCount + 1,
+      completedTurnCount: nextProtocol.completedTurnCount + 1,
     };
   }
 
   const threadId = codexThreadIdFromMessage(message);
-  if (threadId && isThreadReadyMessage(protocol, message)) {
+  if (threadId && isThreadReadyMessage(nextProtocol, message)) {
     const effectiveThreadSettings = codexThreadRuntimeSettingsFromMessage(message)
-      ?? protocol.effectiveThreadSettings;
-    const resumedPending = readyPendingResumeTurn(protocol, message, threadId);
+      ?? nextProtocol.effectiveThreadSettings;
+    const resumedPending = readyPendingResumeTurn(nextProtocol, message, threadId);
 
     return {
-      ...protocol,
+      ...nextProtocol,
       status: "threadReady",
       message: "Codex thread ready",
       threadId,
       effectiveThreadSettings,
-      threadResumeRequestId: isThreadResumeResponse(protocol, message)
+      threadResumeRequestId: isThreadResumeResponse(nextProtocol, message)
         ? 0
-        : protocol.threadResumeRequestId,
-      pendingResumeTurn: resumedPending ?? protocol.pendingResumeTurn,
+        : nextProtocol.threadResumeRequestId,
+      pendingResumeTurn: resumedPending ?? nextProtocol.pendingResumeTurn,
     };
   }
 
   const threadActivity = codexThreadActivityFromMessage(message);
   if (threadActivity) {
-    return applyThreadActivity(protocol, threadActivity);
+    return applyThreadActivity(nextProtocol, threadActivity);
   }
 
   const turnId = codexTurnIdFromMessage(message);
-  if (turnId && protocol.activeTurnRequestId > 0) {
+  if (turnId && nextProtocol.activeTurnRequestId > 0) {
     return {
-      ...protocol,
+      ...nextProtocol,
       status: "turnRunning",
       message: "Codex is responding",
       activeTurnId: turnId,
@@ -1485,18 +1489,18 @@ function applyParsedProtocolMessage(
 
   if (
     message.kind === "response"
-    && protocol.status === "initializing"
-    && protocol.initializeRequestId > 0
-    && String(message.id) === String(protocol.initializeRequestId)
+    && nextProtocol.status === "initializing"
+    && nextProtocol.initializeRequestId > 0
+    && String(message.id) === String(nextProtocol.initializeRequestId)
   ) {
     return {
-      ...protocol,
+      ...nextProtocol,
       status: "initialized",
       message: "Codex app-server initialized",
     };
   }
 
-  return protocol;
+  return nextProtocol;
 }
 
 function trimProtocolMessages(messages: AgentProtocolMessage[]): AgentProtocolMessage[] {
@@ -1573,11 +1577,13 @@ function appendToolMessage(
     status: chatStatusFromToolStatus(event.status),
     tool: {
       itemId: event.itemId,
+      turnId: event.turnId,
       kind: event.kind,
       title: event.title,
       subtitle: event.subtitle,
       body: event.body,
       language: event.language,
+      changes: event.changes,
     },
   };
 
@@ -1592,18 +1598,29 @@ function applyToolEvent(
   protocol: AgentProtocolState,
   event: CodexToolEvent,
 ): AgentProtocolState {
-  const existingMessage = protocol.chatMessages.find(
+  const chatMessages = event.kind === "fileChange" && event.turnId
+    ? protocol.chatMessages.filter(
+      (message) => !(message.tool?.kind === "diff" && message.tool.turnId === event.turnId),
+    )
+    : protocol.chatMessages;
+  const nextProtocol = chatMessages === protocol.chatMessages
+    ? protocol
+    : { ...protocol, chatMessages };
+  const existingMessage = nextProtocol.chatMessages.find(
     (message) => message.tool?.itemId === event.itemId,
   );
   if (!existingMessage) {
-    return appendToolMessage(protocol, event);
+    return appendToolMessage(nextProtocol, event);
   }
 
-  return updateChatMessage(protocol, existingMessage.messageId, (message) => {
+  return updateChatMessage(nextProtocol, existingMessage.messageId, (message) => {
     const previousTool = message.tool;
     const nextBody = event.mode === "append"
       ? `${previousTool?.body ?? ""}${event.body}`
       : event.body || previousTool?.body || "";
+    const nextChanges = event.changes.length > 0
+      ? event.changes
+      : previousTool?.changes ?? [];
 
     return {
       ...message,
@@ -1612,11 +1629,13 @@ function applyToolEvent(
       status: chatStatusFromToolStatus(event.status),
       tool: {
         itemId: event.itemId,
+        turnId: event.turnId || previousTool?.turnId || "",
         kind: event.kind,
         title: event.title || previousTool?.title || "Tool",
         subtitle: event.subtitle || previousTool?.subtitle || "",
         body: nextBody,
         language: event.language || previousTool?.language || "text",
+        changes: nextChanges,
       },
     };
   });

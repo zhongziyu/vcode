@@ -794,8 +794,17 @@ export type CodexToolEventKind = "command" | "fileChange" | "diff" | "tool";
 export type CodexToolEventStatus = "running" | "complete" | "failed";
 export type CodexToolEventMode = "start" | "append" | "replace";
 
+export type CodexToolFileChange = {
+  path: string;
+  kind: string;
+  additions: number;
+  deletions: number;
+  diff: string;
+};
+
 export type CodexToolEvent = {
   itemId: string;
+  turnId: string;
   kind: CodexToolEventKind;
   title: string;
   subtitle: string;
@@ -803,6 +812,7 @@ export type CodexToolEvent = {
   body: string;
   language: string;
   mode: CodexToolEventMode;
+  changes: CodexToolFileChange[];
 };
 
 export function codexAgentFinalTextFromMessage(
@@ -836,19 +846,26 @@ export function codexAgentFinalTextFromMessage(
 export function codexToolEventFromMessage(
   message: CodexRpcParsedMessage,
 ): CodexToolEvent | null {
+  return codexToolEventsFromMessage(message)[0] ?? null;
+}
+
+export function codexToolEventsFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexToolEvent[] {
   if (message.kind !== "notification") {
-    return null;
+    return [];
   }
 
   if (message.method === "item/commandExecution/outputDelta") {
     const params = messageParams(message);
     const body = stringField(params, "delta");
     if (!body) {
-      return null;
+      return [];
     }
 
-    return {
+    return [{
       itemId: agentItemIdFromContainer(params) || toolFallbackItemId(message, "command"),
+      turnId: stringField(params, "turnId"),
       kind: "command",
       title: "Command output",
       subtitle: "",
@@ -856,75 +873,115 @@ export function codexToolEventFromMessage(
       body,
       language: "text",
       mode: "append",
-    };
+      changes: [],
+    }];
   }
 
   if (message.method === "item/fileChange/outputDelta") {
     const params = messageParams(message);
     const body = stringField(params, "delta");
     if (!body) {
-      return null;
+      return [];
     }
 
-    return {
+    const changes = fileChangesFromUnifiedDiff(body);
+    return [{
       itemId: agentItemIdFromContainer(params) || toolFallbackItemId(message, "fileChange"),
+      turnId: stringField(params, "turnId"),
       kind: "fileChange",
-      title: "File changes",
-      subtitle: "",
+      title: fileChangeTitle(changes),
+      subtitle: fileChangeStatsLabel(changes),
       status: "running",
       body,
       language: "diff",
       mode: "append",
-    };
+      changes,
+    }];
+  }
+
+  if (message.method === "item/fileChange/patchUpdated") {
+    const params = messageParams(message);
+    const changes = fileChangesFromValue(params.changes);
+    if (changes.length === 0) {
+      return [];
+    }
+
+    return [{
+      itemId: agentItemIdFromContainer(params) || toolFallbackItemId(message, "fileChange"),
+      turnId: stringField(params, "turnId"),
+      kind: "fileChange",
+      title: fileChangeTitle(changes),
+      subtitle: fileChangeStatsLabel(changes),
+      status: "running",
+      body: fileChangesDiff(changes),
+      language: "diff",
+      mode: "replace",
+      changes,
+    }];
   }
 
   if (message.method === "turn/diff/updated") {
     const params = messageParams(message);
     const diff = stringField(params, "diff");
     if (!diff) {
-      return null;
+      return [];
     }
 
     const turnId = stringField(params, "turnId") || "current";
-    return {
+    const changes = fileChangesFromUnifiedDiff(diff);
+    return [{
       itemId: `turn-diff:${turnId}`,
+      turnId,
       kind: "diff",
-      title: "Working diff",
-      subtitle: "",
+      title: changes.length > 0 ? fileChangeTitle(changes) : "Working diff",
+      subtitle: fileChangeStatsLabel(changes),
       status: "running",
       body: diff,
       language: "diff",
       mode: "replace",
-    };
+      changes,
+    }];
+  }
+
+  if (message.method === "turn/completed") {
+    const params = messageParams(message);
+    const turn = isRecord(params.turn) ? params.turn : null;
+    const items = turn && Array.isArray(turn.items) ? turn.items : [];
+    const turnId = turn ? stringField(turn, "id") : "";
+    return items
+      .map((item) => isRecord(item) ? toolEventFromThreadItem(item, "item/completed", turnId) : null)
+      .filter((event): event is CodexToolEvent => Boolean(event));
   }
 
   if (message.method !== "item/started" && message.method !== "item/completed") {
-    return null;
+    return [];
   }
 
   const params = messageParams(message);
   const item = isRecord(params.item) ? params.item : null;
   if (!item) {
-    return null;
+    return [];
   }
 
-  return toolEventFromThreadItem(item, message.method);
+  const event = toolEventFromThreadItem(item, message.method, stringField(params, "turnId"));
+  return event ? [event] : [];
 }
 
 function toolEventFromThreadItem(
   item: Record<string, unknown>,
   method: string,
+  turnId = "",
 ): CodexToolEvent | null {
   const type = stringField(item, "type");
   switch (type) {
     case "commandExecution":
-      return commandToolEventFromItem(item, method);
+      return commandToolEventFromItem(item, method, turnId);
     case "fileChange":
-      return fileChangeToolEventFromItem(item, method);
+      return fileChangeToolEventFromItem(item, method, turnId);
     case "mcpToolCall":
-      return mcpToolEventFromItem(item, method);
+      return mcpToolEventFromItem(item, method, turnId);
     case "dynamicToolCall":
-      return dynamicToolEventFromItem(item, method);
+      return dynamicToolEventFromItem(item, method, turnId);
     default:
       return null;
   }
@@ -933,6 +990,7 @@ function toolEventFromThreadItem(
 function commandToolEventFromItem(
   item: Record<string, unknown>,
   method: string,
+  turnId: string,
 ): CodexToolEvent | null {
   const itemId = stringField(item, "id");
   if (!itemId) {
@@ -952,6 +1010,7 @@ function commandToolEventFromItem(
 
   return {
     itemId,
+    turnId,
     kind: "command",
     title: command || "Command",
     subtitle,
@@ -959,38 +1018,44 @@ function commandToolEventFromItem(
     body: stringOrNull(item.aggregatedOutput) ?? "",
     language: "text",
     mode: method === "item/completed" ? "replace" : "start",
+    changes: [],
   };
 }
 
 function fileChangeToolEventFromItem(
   item: Record<string, unknown>,
   method: string,
+  turnId: string,
 ): CodexToolEvent | null {
   const itemId = stringField(item, "id");
   if (!itemId) {
     return null;
   }
 
-  const changes = fileChangeSummaries(item.changes);
-  const diff = fileChangeDiff(item.changes);
+  const changes = fileChangesFromValue(item.changes);
+  const summaries = fileChangeSummaries(changes);
+  const diff = fileChangesDiff(changes);
   const status = toolStatusFromValue(item.status, method);
   return {
     itemId,
+    turnId,
     kind: "fileChange",
-    title: "File changes",
-    subtitle: changes.length === 0
+    title: fileChangeTitle(changes),
+    subtitle: summaries.length === 0
       ? statusLabel(status)
-      : `${changes.length} file${changes.length === 1 ? "" : "s"}`,
+      : fileChangeStatsLabel(changes),
     status,
-    body: diff || changes.join("\n"),
+    body: diff || summaries.join("\n"),
     language: diff ? "diff" : "text",
     mode: method === "item/completed" ? "replace" : "start",
+    changes,
   };
 }
 
 function mcpToolEventFromItem(
   item: Record<string, unknown>,
   method: string,
+  turnId: string,
 ): CodexToolEvent | null {
   const itemId = stringField(item, "id");
   if (!itemId) {
@@ -1002,6 +1067,7 @@ function mcpToolEventFromItem(
   const status = toolStatusFromValue(item.status, method);
   return {
     itemId,
+    turnId,
     kind: "tool",
     title: [server, tool].filter(Boolean).join(" / ") || "MCP tool",
     subtitle: statusLabel(status),
@@ -1009,12 +1075,14 @@ function mcpToolEventFromItem(
     body: prettyJson(firstPresentValue([item.result, item.error, item.arguments])),
     language: "json",
     mode: method === "item/completed" ? "replace" : "start",
+    changes: [],
   };
 }
 
 function dynamicToolEventFromItem(
   item: Record<string, unknown>,
   method: string,
+  turnId: string,
 ): CodexToolEvent | null {
   const itemId = stringField(item, "id");
   if (!itemId) {
@@ -1026,6 +1094,7 @@ function dynamicToolEventFromItem(
   const status = toolStatusFromValue(item.status, method);
   return {
     itemId,
+    turnId,
     kind: "tool",
     title: [namespace, tool].filter(Boolean).join(" / ") || "Tool call",
     subtitle: statusLabel(status),
@@ -1033,6 +1102,7 @@ function dynamicToolEventFromItem(
     body: prettyJson(firstPresentValue([item.contentItems, item.arguments])),
     language: "json",
     mode: method === "item/completed" ? "replace" : "start",
+    changes: [],
   };
 }
 
@@ -1549,7 +1619,31 @@ function statusLabel(status: CodexToolEventStatus) {
   }
 }
 
-function fileChangeSummaries(value: unknown): string[] {
+function fileChangeTitle(changes: CodexToolFileChange[]): string {
+  if (changes.length === 0) {
+    return "File changes";
+  }
+
+  return `Edited ${changes.length} file${changes.length === 1 ? "" : "s"}`;
+}
+
+function fileChangeStatsLabel(changes: CodexToolFileChange[]): string {
+  const additions = changes.reduce((total, change) => total + change.additions, 0);
+  const deletions = changes.reduce((total, change) => total + change.deletions, 0);
+  if (additions === 0 && deletions === 0) {
+    return "";
+  }
+
+  return `+${additions} -${deletions}`;
+}
+
+function fileChangeSummaries(changes: CodexToolFileChange[]): string[] {
+  return changes
+    .map((change) => [change.kind, change.path].filter(Boolean).join(" "))
+    .filter(Boolean);
+}
+
+function fileChangesFromValue(value: unknown): CodexToolFileChange[] {
   if (!Array.isArray(value)) {
     return [];
   }
@@ -1557,25 +1651,134 @@ function fileChangeSummaries(value: unknown): string[] {
   return value
     .map((change) => {
       if (!isRecord(change)) {
-        return "";
+        return null;
       }
 
       const kind = stringField(change, "kind");
       const path = stringField(change, "path");
-      return [kind, path].filter(Boolean).join(" ");
+      const diff = stringField(change, "diff");
+      const stats = diffStats(diff);
+      return {
+        path: path || "Unknown file",
+        kind: kind || "update",
+        additions: stats.additions,
+        deletions: stats.deletions,
+        diff,
+      };
     })
-    .filter(Boolean);
+    .filter((change): change is CodexToolFileChange => Boolean(change));
 }
 
-function fileChangeDiff(value: unknown): string {
-  if (!Array.isArray(value)) {
+function fileChangesFromUnifiedDiff(diff: string): CodexToolFileChange[] {
+  if (!diff.trim()) {
+    return [];
+  }
+
+  const chunks = splitUnifiedDiff(diff);
+  return chunks
+    .map((chunk) => {
+      const stats = diffStats(chunk.diff);
+      return {
+        path: chunk.path,
+        kind: chunk.kind,
+        additions: stats.additions,
+        deletions: stats.deletions,
+        diff: chunk.diff,
+      };
+    })
+    .filter((change) => change.path || change.diff);
+}
+
+function fileChangesDiff(changes: CodexToolFileChange[]): string {
+  const parts = changes
+    .map((change) => change.diff)
+    .map((diff) => diff.trimEnd())
+    .filter(Boolean)
+    .join("\n");
+  return parts ? `${parts}\n` : "";
+}
+
+function splitUnifiedDiff(diff: string): Array<{ path: string; kind: string; diff: string }> {
+  const lines = diff.split("\n");
+  const chunks: Array<{ path: string; kind: string; lines: string[] }> = [];
+  let current: { path: string; kind: string; lines: string[] } | null = null;
+
+  for (const line of lines) {
+    if (line.startsWith("diff --git ")) {
+      if (current) {
+        chunks.push(current);
+      }
+      current = {
+        path: pathFromDiffGitLine(line) || "Unknown file",
+        kind: "update",
+        lines: [line],
+      };
+      continue;
+    }
+
+    if (!current) {
+      current = {
+        path: "",
+        kind: "update",
+        lines: [],
+      };
+    }
+
+    current.lines.push(line);
+    if (line.startsWith("+++ ")) {
+      const path = pathFromDiffMarkerLine(line);
+      if (path) {
+        current.path = path;
+      }
+    } else if (line.startsWith("--- ") && !current.path) {
+      const path = pathFromDiffMarkerLine(line);
+      if (path) {
+        current.path = path;
+      }
+    } else if (line.startsWith("new file mode")) {
+      current.kind = "add";
+    } else if (line.startsWith("deleted file mode")) {
+      current.kind = "delete";
+    }
+  }
+
+  if (current) {
+    chunks.push(current);
+  }
+
+  return chunks.map((chunk) => ({
+    path: chunk.path || "Working tree",
+    kind: chunk.kind,
+    diff: chunk.lines.join("\n"),
+  }));
+}
+
+function pathFromDiffGitLine(line: string): string {
+  const match = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
+  return match?.[2] || match?.[1] || "";
+}
+
+function pathFromDiffMarkerLine(line: string): string {
+  const raw = line.slice(4).trim();
+  if (!raw || raw === "/dev/null") {
     return "";
   }
 
-  return value
-    .map((change) => isRecord(change) ? stringField(change, "diff") : "")
-    .filter(Boolean)
-    .join("\n");
+  return raw.replace(/^[ab]\//, "");
+}
+
+function diffStats(diff: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      additions += 1;
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      deletions += 1;
+    }
+  }
+
+  return { additions, deletions };
 }
 
 function prettyJson(value: unknown): string {

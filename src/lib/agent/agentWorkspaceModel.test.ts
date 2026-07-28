@@ -485,13 +485,128 @@ describe("agentWorkspaceModel", () => {
       },
       {
         role: "tool",
-        text: "Working diff",
+        text: "Edited 1 file",
         status: "streaming",
         tool: {
           itemId: "turn-diff:turn-1",
           kind: "diff",
+          title: "Edited 1 file",
+          subtitle: "+1 -1",
           body: "diff --git a/a b/a\n-old\n+new\n",
           language: "diff",
+          changes: [
+            {
+              path: "a",
+              additions: 1,
+              deletions: 1,
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("keeps final Codex file changes visible after turn completion", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n",
+    });
+    state = beginAgentTurn(state, "agent-1", "edit files", 3);
+    const changes = [
+      {
+        path: "src/a.ts",
+        kind: "update",
+        diff: "@@\n-old\n+new\n",
+      },
+      {
+        path: "src/b.ts",
+        kind: "add",
+        diff: "+hello\n",
+      },
+    ];
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: [
+        JSON.stringify({
+          method: "turn/diff/updated",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            diff: "diff --git a/src/a.ts b/src/a.ts\n-old\n+new\n",
+          },
+        }),
+        JSON.stringify({
+          method: "item/fileChange/patchUpdated",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            itemId: "patch-1",
+            changes,
+          },
+        }),
+        JSON.stringify({
+          method: "turn/completed",
+          params: {
+            threadId: "thread-1",
+            turn: {
+              id: "turn-1",
+              status: "completed",
+              items: [
+                {
+                  id: "patch-1",
+                  type: "fileChange",
+                  status: "completed",
+                  changes,
+                },
+              ],
+            },
+          },
+        }),
+      ].join("\n") + "\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol.chatMessages).toMatchObject([
+      {
+        role: "user",
+        text: "edit files",
+      },
+      {
+        role: "tool",
+        text: "Edited 2 files",
+        status: "complete",
+        tool: {
+          itemId: "patch-1",
+          kind: "fileChange",
+          title: "Edited 2 files",
+          subtitle: "+2 -1",
+          body: "@@\n-old\n+new\n+hello\n",
+          language: "diff",
+          changes: [
+            {
+              path: "src/a.ts",
+              additions: 1,
+              deletions: 1,
+            },
+            {
+              path: "src/b.ts",
+              additions: 1,
+              deletions: 0,
+            },
+          ],
         },
       },
     ]);

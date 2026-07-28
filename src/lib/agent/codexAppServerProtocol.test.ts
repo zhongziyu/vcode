@@ -13,6 +13,7 @@ import {
   codexThreadTurnsListFromMessage,
   codexTokenUsageFromMessage,
   codexToolEventFromMessage,
+  codexToolEventsFromMessage,
   codexTurnIdFromMessage,
   codexThreadStartSettingsForProfile,
   createCodexApprovalResponse,
@@ -343,7 +344,7 @@ describe("codexAppServerProtocol", () => {
             threadId: "thread-1",
             turnId: "turn-1",
             itemId: "cmd-1",
-            delta: "ok\\n",
+            delta: "ok\n",
           },
         }),
         JSON.stringify({
@@ -357,7 +358,7 @@ describe("codexAppServerProtocol", () => {
               command: "npm test",
               cwd: "/work",
               status: "completed",
-              aggregatedOutput: "ok\\n",
+              aggregatedOutput: "ok\n",
               exitCode: 0,
               durationMs: 42,
             },
@@ -376,7 +377,7 @@ describe("codexAppServerProtocol", () => {
                 {
                   path: "src/app.ts",
                   kind: "update",
-                  diff: "@@\\n-old\\n+new\\n",
+                  diff: "@@\n-old\n+new\n",
                 },
               ],
             },
@@ -387,7 +388,7 @@ describe("codexAppServerProtocol", () => {
           params: {
             threadId: "thread-1",
             turnId: "turn-1",
-            diff: "diff --git a/a b/a\\n+added\\n",
+            diff: "diff --git a/a b/a\n+added\n",
           },
         }),
       ].join("\n") + "\n",
@@ -407,34 +408,145 @@ describe("codexAppServerProtocol", () => {
       kind: "command",
       title: "Command output",
       status: "running",
-      body: "ok\\n",
+      body: "ok\n",
       mode: "append",
     });
     expect(codexToolEventFromMessage(messages[2])).toMatchObject({
       itemId: "cmd-1",
       status: "complete",
       subtitle: "/work - exit 0 - 42 ms",
-      body: "ok\\n",
+      body: "ok\n",
       mode: "replace",
     });
     expect(codexToolEventFromMessage(messages[3])).toMatchObject({
       itemId: "patch-1",
       kind: "fileChange",
-      title: "File changes",
-      subtitle: "1 file",
+      title: "Edited 1 file",
+      subtitle: "+1 -1",
       status: "complete",
-      body: "@@\\n-old\\n+new\\n",
+      body: "@@\n-old\n+new\n",
       language: "diff",
+      changes: [
+        {
+          path: "src/app.ts",
+          kind: "update",
+          additions: 1,
+          deletions: 1,
+        },
+      ],
     });
     expect(codexToolEventFromMessage(messages[4])).toMatchObject({
       itemId: "turn-diff:turn-1",
       kind: "diff",
-      title: "Working diff",
+      title: "Edited 1 file",
+      subtitle: "+1 -0",
       status: "running",
-      body: "diff --git a/a b/a\\n+added\\n",
+      body: "diff --git a/a b/a\n+added\n",
       language: "diff",
+      changes: [
+        {
+          path: "a",
+          additions: 1,
+          deletions: 0,
+        },
+      ],
       mode: "replace",
     });
+  });
+
+  it("extracts patchUpdated and final turn file changes", () => {
+    const messages = parseCodexRpcStream(
+      "",
+      [
+        JSON.stringify({
+          method: "item/fileChange/patchUpdated",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            itemId: "patch-1",
+            changes: [
+              {
+                path: "src/a.ts",
+                kind: "update",
+                diff: "@@\n-old\n+new\n",
+              },
+              {
+                path: "src/b.ts",
+                kind: "add",
+                diff: "+hello\n",
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          method: "turn/completed",
+          params: {
+            threadId: "thread-1",
+            turn: {
+              id: "turn-1",
+              status: "completed",
+              items: [
+                {
+                  id: "patch-2",
+                  type: "fileChange",
+                  status: "completed",
+                  changes: [
+                    {
+                      path: "src/final.ts",
+                      kind: "update",
+                      diff: "@@\n-before\n+after\n",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        }),
+      ].join("\n") + "\n",
+    ).messages;
+
+    expect(codexToolEventFromMessage(messages[0])).toMatchObject({
+      itemId: "patch-1",
+      kind: "fileChange",
+      title: "Edited 2 files",
+      subtitle: "+2 -1",
+      status: "running",
+      body: "@@\n-old\n+new\n+hello\n",
+      language: "diff",
+      mode: "replace",
+      changes: [
+        {
+          path: "src/a.ts",
+          kind: "update",
+          additions: 1,
+          deletions: 1,
+        },
+        {
+          path: "src/b.ts",
+          kind: "add",
+          additions: 1,
+          deletions: 0,
+        },
+      ],
+    });
+
+    expect(codexToolEventsFromMessage(messages[1])).toMatchObject([
+      {
+        itemId: "patch-2",
+        kind: "fileChange",
+        title: "Edited 1 file",
+        subtitle: "+1 -1",
+        status: "complete",
+        body: "@@\n-before\n+after\n",
+        changes: [
+          {
+            path: "src/final.ts",
+            additions: 1,
+            deletions: 1,
+          },
+        ],
+      },
+    ]);
   });
 
   it("extracts thread activity and token usage events", () => {
