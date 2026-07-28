@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import AgentMessageContent from "./AgentMessageContent.svelte";
   import AgentToolMessage from "./AgentToolMessage.svelte";
-  import type { AgentWorkspaceSession } from "./agentWorkspaceModel";
+  import type { AgentChatMessageStatus, AgentWorkspaceSession } from "./agentWorkspaceModel";
 
   export let session: AgentWorkspaceSession | null = null;
   export let onReadHistoryThread: (
@@ -125,7 +125,22 @@
   }
 
   function historyMessageAuthor(message: HistoryMessage) {
-    return message.role === "user" ? "You" : "Codex";
+    return message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "Tool";
+  }
+
+  function historyToolStatus(message: HistoryMessage): AgentChatMessageStatus {
+    if (!message.tool) {
+      return "complete";
+    }
+
+    if (message.tool.status === "running") {
+      return "streaming";
+    }
+    if (message.tool.status === "failed") {
+      return "failed";
+    }
+
+    return "complete";
   }
 
   function isSelectedHistoryThread(thread: HistoryThread) {
@@ -287,12 +302,16 @@
         {:else if session.protocol.remoteHistory.selected.messages.length > 0}
           <div class="agent-history-chat-log">
             {#each session.protocol.remoteHistory.selected.messages as message (message.messageId)}
-              <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"}>
-                <header>
-                  <span>{historyMessageAuthor(message)}</span>
-                </header>
-                <AgentMessageContent text={message.text} />
-              </article>
+              {#if message.tool}
+                <AgentToolMessage tool={message.tool} status={historyToolStatus(message)} />
+              {:else}
+                <article class="agent-chat-message" class:user={message.role === "user"} class:assistant={message.role === "assistant"}>
+                  <header>
+                    <span>{historyMessageAuthor(message)}</span>
+                  </header>
+                  <AgentMessageContent text={message.text} />
+                </article>
+              {/if}
             {/each}
           </div>
         {:else}

@@ -549,6 +549,82 @@ describe("codexAppServerProtocol", () => {
     ]);
   });
 
+  it("extracts file changes from full remote history turns", () => {
+    const messages = parseCodexRpcStream(
+      "",
+      JSON.stringify({
+        id: 9,
+        result: {
+          data: [
+            {
+              id: "turn-1",
+              items: [
+                {
+                  id: "user-1",
+                  type: "userMessage",
+                  text: "change it",
+                },
+                {
+                  id: "patch-1",
+                  type: "fileChange",
+                  status: "completed",
+                  changes: [
+                    {
+                      path: "src/app.ts",
+                      kind: { type: "update", move_path: null },
+                      diff: "@@\n-old\n+new\n",
+                    },
+                  ],
+                },
+                {
+                  id: "agent-1",
+                  type: "agentMessage",
+                  text: "done",
+                },
+              ],
+            },
+          ],
+          nextCursor: null,
+          backwardsCursor: null,
+        },
+      }) + "\n",
+    ).messages;
+
+    expect(codexThreadTurnsListFromMessage(messages[0], { sortDirection: "asc" }))
+      .toMatchObject({
+        messages: [
+          {
+            role: "user",
+            text: "change it",
+          },
+          {
+            role: "tool",
+            text: "Edited 1 file",
+            tool: {
+              itemId: "patch-1",
+              turnId: "turn-1",
+              kind: "fileChange",
+              title: "Edited 1 file",
+              subtitle: "+1 -1",
+              body: "@@\n-old\n+new\n",
+              changes: [
+                {
+                  path: "src/app.ts",
+                  kind: "update",
+                  additions: 1,
+                  deletions: 1,
+                },
+              ],
+            },
+          },
+          {
+            role: "assistant",
+            text: "done",
+          },
+        ],
+      });
+  });
+
   it("extracts thread activity and token usage events", () => {
     const messages = parseCodexRpcStream(
       "",

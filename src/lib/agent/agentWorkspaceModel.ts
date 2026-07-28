@@ -1692,6 +1692,18 @@ function historyChatMessagesFromRemoteMessages(
     role: message.role,
     text: message.text,
     status: "complete",
+    tool: message.tool
+      ? {
+        itemId: message.tool.itemId,
+        turnId: message.tool.turnId,
+        kind: message.tool.kind,
+        title: message.tool.title,
+        subtitle: message.tool.subtitle,
+        body: message.tool.body,
+        language: message.tool.language,
+        changes: message.tool.changes,
+      }
+      : undefined,
   }));
 }
 

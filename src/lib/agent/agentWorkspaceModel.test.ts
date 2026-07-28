@@ -924,6 +924,89 @@ describe("agentWorkspaceModel", () => {
     });
   });
 
+  it("keeps file change cards from remote Codex history turns", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-current\"}}}\n",
+    });
+    state = beginAgentRemoteHistoryTurnsList(state, "agent-1", "thread-old", 5);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: JSON.stringify({
+        id: 5,
+        result: {
+          data: [
+            {
+              id: "turn-1",
+              items: [
+                { id: "item-user", type: "userMessage", text: "edit" },
+                {
+                  id: "patch-1",
+                  type: "fileChange",
+                  status: "completed",
+                  changes: [
+                    {
+                      path: "src/app.ts",
+                      kind: { type: "update", move_path: null },
+                      diff: "@@\n-old\n+new\n",
+                    },
+                  ],
+                },
+                { id: "item-agent", type: "agentMessage", text: "done" },
+              ],
+            },
+          ],
+          nextCursor: null,
+          backwardsCursor: null,
+        },
+      }) + "\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol.remoteHistory.selected.messages)
+      .toMatchObject([
+        {
+          role: "user",
+          text: "edit",
+        },
+        {
+          role: "tool",
+          text: "Edited 1 file",
+          tool: {
+            itemId: "patch-1",
+            kind: "fileChange",
+            title: "Edited 1 file",
+            subtitle: "+1 -1",
+            body: "@@\n-old\n+new\n",
+            changes: [
+              {
+                path: "src/app.ts",
+                additions: 1,
+                deletions: 1,
+              },
+            ],
+          },
+        },
+        {
+          role: "assistant",
+          text: "done",
+        },
+      ]);
+  });
+
   it("promotes selected remote history into the live thread before resuming", () => {
     let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
     state = resolveAgentSessionStarted(state, "agent-1", {

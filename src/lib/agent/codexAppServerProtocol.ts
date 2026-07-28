@@ -153,10 +153,11 @@ export type CodexThreadListResult = {
 
 export type CodexThreadHistoryMessage = {
   messageId: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "tool";
   text: string;
   turnId: string;
   itemId: string;
+  tool?: CodexToolEvent;
 };
 
 export type CodexThreadReadResult = {
@@ -998,6 +999,11 @@ function commandToolEventFromItem(
   }
 
   const command = stringField(item, "command");
+  const body = stringOrNull(item.aggregatedOutput) ?? "";
+  if (!command && !body) {
+    return null;
+  }
+
   const cwd = stringField(item, "cwd");
   const status = toolStatusFromValue(item.status, method);
   const exitCode = numberOrNull(item.exitCode);
@@ -1015,7 +1021,7 @@ function commandToolEventFromItem(
     title: command || "Command",
     subtitle,
     status,
-    body: stringOrNull(item.aggregatedOutput) ?? "",
+    body,
     language: "text",
     mode: method === "item/completed" ? "replace" : "start",
     changes: [],
@@ -1320,33 +1326,48 @@ function historyMessagesFromTurn(value: unknown, turnIndex: number): CodexThread
   const turnId = typeof value.id === "string" ? value.id : "";
   const items = Array.isArray(value.items) ? value.items : [];
   return items
-    .map((item, itemIndex) => historyMessageFromItem(item, turnId, turnIndex, itemIndex))
-    .filter((message): message is CodexThreadHistoryMessage => Boolean(message));
+    .flatMap((item, itemIndex) => historyMessagesFromItem(item, turnId, turnIndex, itemIndex));
 }
 
-function historyMessageFromItem(
+function historyMessagesFromItem(
   value: unknown,
   turnId: string,
   turnIndex: number,
   itemIndex: number,
-): CodexThreadHistoryMessage | null {
+): CodexThreadHistoryMessage[] {
   if (!isRecord(value)) {
-    return null;
+    return [];
+  }
+
+  const tool = toolEventFromThreadItem(value, "item/completed", turnId);
+  if (tool) {
+    return [{
+      messageId: [
+        turnId || `turn-${turnIndex + 1}`,
+        tool.itemId || `item-${itemIndex + 1}`,
+        "tool",
+      ].join(":"),
+      role: "tool",
+      text: tool.title,
+      turnId,
+      itemId: tool.itemId,
+      tool,
+    }];
   }
 
   const type = typeof value.type === "string" ? value.type : "";
   const role = historyRoleFromItem(value, type);
   if (!role) {
-    return null;
+    return [];
   }
 
   const text = textFromMessageContainer(value);
   if (!text) {
-    return null;
+    return [];
   }
 
   const itemId = typeof value.id === "string" ? value.id : "";
-  return {
+  return [{
     messageId: [
       turnId || `turn-${turnIndex + 1}`,
       itemId || `item-${itemIndex + 1}`,
@@ -1356,7 +1377,7 @@ function historyMessageFromItem(
     text,
     turnId,
     itemId,
-  };
+  }];
 }
 
 function historyRoleFromItem(
@@ -1654,9 +1675,11 @@ function fileChangesFromValue(value: unknown): CodexToolFileChange[] {
         return null;
       }
 
-      const kind = stringField(change, "kind");
+      const kind = patchKindLabel(change.kind);
       const path = stringField(change, "path");
-      const diff = stringField(change, "diff");
+      const diff = stringField(change, "diff")
+        || stringField(change, "unified_diff")
+        || stringField(change, "content");
       const stats = diffStats(diff);
       return {
         path: path || "Unknown file",
@@ -1667,6 +1690,18 @@ function fileChangesFromValue(value: unknown): CodexToolFileChange[] {
       };
     })
     .filter((change): change is CodexToolFileChange => Boolean(change));
+}
+
+function patchKindLabel(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+
+  if (isRecord(value)) {
+    return stringField(value, "type") || "update";
+  }
+
+  return "";
 }
 
 function fileChangesFromUnifiedDiff(diff: string): CodexToolFileChange[] {

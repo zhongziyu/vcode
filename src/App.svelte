@@ -2080,7 +2080,10 @@
     await sendCodexRpcMessage(
       sessionId,
       session.backendAgentId,
-      createCodexThreadTurnsListRequest(readRequestId, threadId, { sortDirection }),
+      createCodexThreadTurnsListRequest(readRequestId, threadId, {
+        sortDirection,
+        itemsView: "full",
+      }),
     );
   }
 
