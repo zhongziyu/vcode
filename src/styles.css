@@ -1560,7 +1560,6 @@ textarea {
 }
 
 .agent-compose-control,
-.agent-reasoning-chip,
 .agent-model-chip,
 .agent-send-button {
   display: inline-flex;
@@ -1592,21 +1591,12 @@ textarea {
 .agent-model-chip {
   gap: 5px;
   min-width: 0;
-  max-width: 166px;
+  max-width: 78px;
   padding: 0 8px;
   background: #303436;
   color: #d4d4d4;
 }
 
-.agent-reasoning-chip {
-  gap: 5px;
-  min-width: 0;
-  max-width: 92px;
-  padding: 0 7px;
-  color: #bdbdbd;
-}
-
-.agent-reasoning-chip span,
 .agent-model-chip span {
   display: inline-block;
   min-width: 0;
@@ -1616,19 +1606,9 @@ textarea {
   white-space: nowrap;
 }
 
-.agent-reasoning-chip svg,
-.agent-model-chip svg {
-  flex: 0 0 auto;
-  color: #a7a7a7;
-}
-
 @media (max-width: 700px) {
   .agent-model-chip {
-    max-width: 118px;
-  }
-
-  .agent-reasoning-chip {
-    max-width: 74px;
+    max-width: 70px;
   }
 }
 
@@ -1646,8 +1626,6 @@ textarea {
 
 .agent-compose-control:hover,
 .agent-compose-control:focus-visible,
-.agent-reasoning-chip:hover,
-.agent-reasoning-chip:focus-visible,
 .agent-model-chip:hover,
 .agent-model-chip:focus-visible {
   background: #3a3a3a;
@@ -1689,14 +1667,9 @@ textarea {
   width: 282px;
 }
 
-.agent-reasoning-menu {
-  right: 0;
-  width: 190px;
-}
-
 .agent-model-menu {
   right: 0;
-  width: 300px;
+  width: 314px;
 }
 
 .agent-composer-menu-heading {
@@ -1712,6 +1685,35 @@ textarea {
 .agent-composer-menu-heading small {
   color: #858585;
   font-size: 11px;
+}
+
+.agent-composer-menu-separator {
+  height: 1px;
+  margin: 7px 8px;
+  background: #454545;
+}
+
+.agent-model-drilldown {
+  margin-top: 1px;
+}
+
+.agent-model-drilldown svg {
+  justify-self: end;
+  color: #a7a7a7;
+}
+
+.agent-model-list-panel {
+  max-height: 190px;
+  overflow-y: auto;
+  margin: 3px 0 0;
+  padding: 3px 0 0 10px;
+  border-top: 1px solid #404040;
+}
+
+.agent-model-list-status {
+  padding: 5px 8px;
+  color: #969696;
+  font-size: 12px;
 }
 
 .agent-composer-menu-item {

@@ -8,11 +8,12 @@
     CodexThreadStartSettings,
   } from "./codexAppServerProtocol";
 
-  type ComposerMenu = "" | "approval" | "reasoning" | "model";
+  type ComposerMenu = "" | "approval" | "model";
   type ModelListStatus = "idle" | "loading" | "ready" | "failed";
   type ModelOption = {
     value: string;
     label: string;
+    shortLabel: string;
     detail: string;
   };
 
@@ -68,22 +69,26 @@
     {
       value: "",
       label: "Default",
+      shortLabel: "Auto",
       detail: "Use the remote Codex default",
     },
     {
       value: "gpt-5.5",
       label: "GPT-5.5",
+      shortLabel: "5.5",
       detail: "Pinned model",
     },
   ];
 
   let openMenu: ComposerMenu = "";
+  let modelListOpen = false;
   let modelOptions: ModelOption[] = fallbackModelOptions;
 
   $: approvalLabel = approvalProfileLabel(approvalProfile);
   $: reasoningLabel = reasoningEffortLabel(reasoningEffort);
   $: modelOptions = buildModelOptions(models, model);
   $: modelLabel = modelDisplayLabel(model);
+  $: modelShortLabel = modelDisplayShortLabel(model);
   $: settingsTitle = effectiveSettings
     ? effectiveSettingsTitle(effectiveSettings)
     : requestedSettingsTitle(requestedSettings);
@@ -106,7 +111,9 @@
   }
 
   function toggleMenu(menu: ComposerMenu) {
-    openMenu = openMenu === menu ? "" : menu;
+    const nextMenu = openMenu === menu ? "" : menu;
+    openMenu = nextMenu;
+    modelListOpen = false;
   }
 
   function handleWindowClick(event: MouseEvent) {
@@ -119,6 +126,7 @@
     }
 
     openMenu = "";
+    modelListOpen = false;
   }
 
   function chooseApproval(profile: CodexApprovalProfile) {
@@ -128,12 +136,16 @@
 
   function chooseReasoning(effort: CodexReasoningEffort) {
     onReasoningEffortChange(effort);
-    openMenu = "";
   }
 
   function chooseModel(nextModel: string) {
     onModelChange(nextModel);
     openMenu = "";
+    modelListOpen = false;
+  }
+
+  function toggleModelList() {
+    modelListOpen = !modelListOpen;
   }
 
   function buildModelOptions(remoteModels: CodexModelSummary[], selectedModel: string) {
@@ -150,6 +162,7 @@
       options.push({
         value,
         label: remoteModel.displayName || value,
+        shortLabel: shortModelLabel(remoteModel.displayName || value),
         detail: [
           remoteModel.isDefault ? "Default" : "",
           remoteModel.description,
@@ -161,6 +174,7 @@
       options.push({
         value: selectedModel,
         label: selectedModel,
+        shortLabel: shortModelLabel(selectedModel),
         detail: "Current selection",
       });
     }
@@ -179,6 +193,20 @@
   function modelDisplayLabel(value: string) {
     return modelOptions.find((entry) => entry.value === value)?.label
       ?? (value || "Default");
+  }
+
+  function modelDisplayShortLabel(value: string) {
+    return modelOptions.find((entry) => entry.value === value)?.shortLabel
+      ?? (value ? shortModelLabel(value) : "Auto");
+  }
+
+  function shortModelLabel(value: string) {
+    const normalized = value
+      .replace(/^gpt-/i, "")
+      .replace(/^codex-/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return normalized.length > 12 ? normalized.slice(0, 12) : normalized || "Model";
   }
 
   function requestedSettingsTitle(settings: CodexThreadStartSettings | null) {
@@ -273,18 +301,17 @@
       <div class="agent-composer-footer-right">
         <div class="agent-composer-menu-root">
           <button
-            class="agent-reasoning-chip"
+            class="agent-model-chip"
             type="button"
             title={settingsTitle}
-            aria-expanded={openMenu === "reasoning"}
-            onclick={() => toggleMenu("reasoning")}
+            aria-expanded={openMenu === "model"}
+            onclick={() => toggleMenu("model")}
           >
-            <span>{reasoningLabel}</span>
-            <ChevronDown size={14} />
+            <span>{modelShortLabel}</span>
           </button>
 
-          {#if openMenu === "reasoning"}
-            <div class="agent-composer-menu agent-reasoning-menu" role="menu" aria-label="Codex reasoning">
+          {#if openMenu === "model"}
+            <div class="agent-composer-menu agent-model-menu" role="menu" aria-label="Codex settings">
               <div class="agent-composer-menu-heading">Reasoning</div>
               {#each reasoningOptions as option}
                 <button
@@ -301,48 +328,43 @@
                   {/if}
                 </button>
               {/each}
-            </div>
-          {/if}
-        </div>
 
-        <div class="agent-composer-menu-root">
-          <button
-            class="agent-model-chip"
-            type="button"
-            title={settingsTitle}
-            aria-expanded={openMenu === "model"}
-            onclick={() => toggleMenu("model")}
-          >
-            <span>{modelLabel}</span>
-            <ChevronRight size={14} />
-          </button>
-
-          {#if openMenu === "model"}
-            <div class="agent-composer-menu agent-model-menu" role="menu" aria-label="Codex model">
-              <div class="agent-composer-menu-heading">
-                <span>Model</span>
-                {#if modelListStatus === "loading"}
-                  <small>Loading</small>
-                {:else if modelListStatus === "failed"}
-                  <small title={modelListMessage}>Unavailable</small>
-                {/if}
-              </div>
-              {#each modelOptions as option}
-                <button
-                  class="agent-composer-menu-item compact"
-                  class:selected={option.value === model}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={option.value === model}
-                  title={option.detail ? `${option.label}\n${option.detail}` : option.label}
-                  onclick={() => chooseModel(option.value)}
-                >
-                  <span><strong>{option.label}</strong></span>
-                  {#if option.value === model}
-                    <Check size={16} />
+              <div class="agent-composer-menu-separator"></div>
+              <button
+                class="agent-composer-menu-item compact agent-model-drilldown"
+                type="button"
+                aria-expanded={modelListOpen}
+                title={modelListStatus === "failed" ? modelListMessage : "Choose Codex model"}
+                onclick={toggleModelList}
+              >
+                <span><strong>{modelLabel}</strong></span>
+                <ChevronRight size={16} />
+              </button>
+              {#if modelListOpen}
+                <div class="agent-model-list-panel" role="group" aria-label="Codex models">
+                  {#if modelListStatus === "loading"}
+                    <div class="agent-model-list-status">Loading models</div>
+                  {:else if modelListStatus === "failed"}
+                    <div class="agent-model-list-status" title={modelListMessage}>Models unavailable</div>
                   {/if}
-                </button>
-              {/each}
+                  {#each modelOptions as option}
+                    <button
+                      class="agent-composer-menu-item compact"
+                      class:selected={option.value === model}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={option.value === model}
+                      title={option.detail ? `${option.label}\n${option.detail}` : option.label}
+                      onclick={() => chooseModel(option.value)}
+                    >
+                      <span><strong>{option.label}</strong></span>
+                      {#if option.value === model}
+                        <Check size={16} />
+                      {/if}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
             </div>
           {/if}
         </div>
