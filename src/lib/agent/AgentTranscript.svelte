@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import AgentMessageContent from "./AgentMessageContent.svelte";
   import type { AgentWorkspaceSession } from "./agentWorkspaceModel";
 
   export let session: AgentWorkspaceSession | null = null;
@@ -289,7 +290,7 @@
                 <header>
                   <span>{historyMessageAuthor(message)}</span>
                 </header>
-                <p>{message.text}</p>
+                <AgentMessageContent text={message.text} />
               </article>
             {/each}
           </div>
@@ -320,7 +321,7 @@
                     <small>failed</small>
                   {/if}
                 </header>
-                <p>{message.text}</p>
+                <AgentMessageContent text={message.text} />
               </article>
             {/each}
           </div>

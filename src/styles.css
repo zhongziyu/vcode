@@ -967,13 +967,115 @@ textarea {
   font-weight: 500;
 }
 
-.agent-chat-message p {
-  margin: 0;
+.agent-message-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
   color: #d4d4d4;
   font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
+  line-height: 1.48;
+}
+
+.agent-message-paragraph {
+  margin: 0;
+  color: #d4d4d4;
   overflow-wrap: anywhere;
+}
+
+.agent-inline-code {
+  padding: 1px 4px;
+  border: 1px solid #3a3a3a;
+  border-radius: 4px;
+  background: #2b2b2b;
+  color: #dcdcaa;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 0.94em;
+  white-space: break-spaces;
+}
+
+.agent-message-list {
+  margin: 0;
+  padding-left: 18px;
+  color: #d4d4d4;
+}
+
+.agent-message-list li {
+  padding-left: 2px;
+  overflow-wrap: anywhere;
+}
+
+.agent-message-list li + li {
+  margin-top: 4px;
+}
+
+.agent-code-block {
+  min-width: 0;
+  margin: 2px 0;
+  overflow: hidden;
+  border: 1px solid #3c3c3c;
+  border-radius: 6px;
+  background: #1e1e1e;
+}
+
+.agent-code-block figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid #3c3c3c;
+  background: #2d2d30;
+  color: #a8a8a8;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+}
+
+.agent-code-block figcaption span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: lowercase;
+  white-space: nowrap;
+}
+
+.agent-code-copy-button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #a8a8a8;
+}
+
+.agent-code-copy-button:hover,
+.agent-code-copy-button:focus-visible {
+  background: #3f3f46;
+  color: #ffffff;
+  outline: none;
+}
+
+.agent-code-block pre {
+  max-width: 100%;
+  margin: 0;
+  overflow-x: auto;
+  padding: 10px 12px;
+  color: #d4d4d4;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.48;
+  tab-size: 2;
+}
+
+.agent-code-block code {
+  white-space: pre;
 }
 
 .agent-history-list {
