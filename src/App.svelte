@@ -34,13 +34,15 @@
     createFile,
     deleteEntry,
     detectRemoteCodex,
-    downloadEntry,
     drainAgentOutput,
+    cancelDownloadTask,
     dismissDeleteTask,
+    dismissDownloadTask,
     disconnectHost,
     drainTerminalOutput,
     getAppInfo,
     getDeleteTask,
+    getDownloadTask,
     listDir,
     listSshHosts,
     openFile,
@@ -52,6 +54,7 @@
     statPath,
     startAgentSession,
     startDeleteEntry,
+    startDownloadEntry,
     startConnectHost,
     startTerminal,
     stopTerminal,
@@ -62,7 +65,7 @@
     type AppInfo,
     type ConnectAttemptFinished,
     type DeleteTaskSnapshot,
-    type DownloadEntryResult,
+    type DownloadTaskSnapshot,
     type FileWindowEncoding,
     type FileWindowResult,
     type OpenFileResult,
@@ -85,6 +88,12 @@
     deleteTaskProgressLabel,
     isDeleteTaskTerminal,
   } from "./lib/tree/deleteTaskProgressModel";
+  import {
+    canStopDownloadTask,
+    downloadTaskCompletionLabel,
+    downloadTaskProgressLabel,
+    isDownloadTaskTerminal,
+  } from "./lib/tree/downloadTaskProgressModel";
   import {
     adjacentLargeFilePageRanges,
     largeFilePageIndexFromResult,
@@ -415,6 +424,8 @@
 
   const DELETE_TASK_INITIAL_POLL_MS = 100;
   const DELETE_TASK_POLL_MS = 400;
+  const DOWNLOAD_TASK_INITIAL_POLL_MS = 100;
+  const DOWNLOAD_TASK_POLL_MS = 400;
   let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
   let hosts: SshHost[] = [];
   let selectedHost = "";
@@ -552,6 +563,9 @@
   let deleteTaskSnapshot: DeleteTaskSnapshot | null = null;
   let deleteTaskTerminalHandledTaskId = "";
   let deleteTaskPollTimer: ReturnType<typeof window.setTimeout> | null = null;
+  let downloadTaskSnapshot: DownloadTaskSnapshot | null = null;
+  let downloadTaskTerminalHandledTaskId = "";
+  let downloadTaskPollTimer: ReturnType<typeof window.setTimeout> | null = null;
   let editorComponent: { getText: () => string } | null = null;
   let editorDocumentVersion = fileSession.editorDocumentVersion;
   let editorSessionIds: FileSessionId[] = [];
@@ -572,6 +586,7 @@
   let deleteTaskCanStop = false;
   let deleteTaskReady = false;
   let deleteTaskRunning = false;
+  let downloadTaskCanStop = false;
 
   $: activeSessionId = fileSessionRegistry.activeSessionId;
   $: editorText = getEditorLiveText(
@@ -613,6 +628,7 @@
       && !deleteTaskReady
       && !isDeleteTaskTerminal(deleteTaskSnapshot),
   );
+  $: downloadTaskCanStop = canStopDownloadTask(downloadTaskSnapshot);
   $: editorToolbarState = createEditorToolbarState({
     session: fileSession,
     registry: fileSessionRegistry,
@@ -674,6 +690,7 @@
     let alive = true;
     let unlistenClose: (() => void) | undefined;
     let unlistenDeleteTaskProgress: (() => void) | undefined;
+    let unlistenDownloadTaskProgress: (() => void) | undefined;
     let unlistenTerminalExit: (() => void) | undefined;
     let unlistenAgentExit: (() => void) | undefined;
 
@@ -688,6 +705,18 @@
         }
 
         unlistenDeleteTaskProgress = unlisten;
+      })
+      .catch(() => {});
+    void listen<DownloadTaskSnapshot>("download_task_progress", (event) => {
+      void handleDownloadTaskProgress(event.payload);
+    })
+      .then((unlisten) => {
+        if (!alive) {
+          unlisten();
+          return;
+        }
+
+        unlistenDownloadTaskProgress = unlisten;
       })
       .catch(() => {});
     void listen<TerminalExit>("terminal_exit", (event) => {
@@ -755,9 +784,11 @@
       window.removeEventListener("keydown", handleKeydown, true);
       unlistenClose?.();
       unlistenDeleteTaskProgress?.();
+      unlistenDownloadTaskProgress?.();
       unlistenTerminalExit?.();
       unlistenAgentExit?.();
       stopDeleteTaskPoll();
+      stopDownloadTaskPoll();
       terminalController.stopAllRecovery();
     };
   });
@@ -1504,47 +1535,28 @@
       return;
     }
 
-    if (entry.metadata.kind !== "file" && entry.metadata.kind !== "directory") {
-      status = "Only files and folders can be downloaded";
+    if (downloadTaskSnapshot && !isDownloadTaskTerminal(downloadTaskSnapshot)) {
+      status = "A download is already running";
       return;
     }
 
-    const operation = startOperation("downloadingEntry", `downloading ${entry.name}`);
-    if (!operation) {
+    if (entry.metadata.kind !== "file" && entry.metadata.kind !== "directory") {
+      status = "Only files and folders can be downloaded";
       return;
     }
 
     status = `Downloading ${entry.name}`;
 
     try {
-      const result = await downloadEntry(connectionId, entry.path);
-      status = downloadEntryStatus(result);
+      const started = await startDownloadEntry(connectionId, entry.path);
+      downloadTaskSnapshot = started.snapshot;
+      downloadTaskTerminalHandledTaskId = "";
+      status = downloadTaskProgressLabel(started.snapshot);
+      await handleDownloadTaskProgress(started.snapshot);
+      await syncDownloadTaskSnapshot(started.taskId);
     } catch (error) {
       status = errorMessage(error);
-    } finally {
-      finishOperation(operation);
     }
-  }
-
-  function downloadEntryStatus(result: DownloadEntryResult) {
-    const counts = [];
-
-    if (result.files > 0) {
-      counts.push(`${result.files} file${result.files === 1 ? "" : "s"}`);
-    }
-    if (result.directories > 0) {
-      counts.push(`${result.directories} folder${result.directories === 1 ? "" : "s"}`);
-    }
-    if (result.symlinksSkipped > 0) {
-      counts.push(`${result.symlinksSkipped} symlink${result.symlinksSkipped === 1 ? "" : "s"} skipped`);
-    }
-    if (result.bytes > 0) {
-      counts.push(formatBytes(result.bytes));
-    }
-
-    return counts.length > 0
-      ? `Downloaded ${counts.join(", ")} to ${result.localPath}`
-      : `Downloaded empty folder to ${result.localPath}`;
   }
 
   async function cancelActiveDeleteTask() {
@@ -1725,6 +1737,112 @@
     return snapshot.phase === "queued" || snapshot.progress.scannedEntries === 0
       ? DELETE_TASK_INITIAL_POLL_MS
       : DELETE_TASK_POLL_MS;
+  }
+
+  async function cancelActiveDownloadTask() {
+    if (!downloadTaskSnapshot || !downloadTaskCanStop) {
+      return;
+    }
+
+    try {
+      const snapshot = await cancelDownloadTask(downloadTaskSnapshot.taskId);
+      await handleDownloadTaskProgress(snapshot);
+    } catch (error) {
+      status = errorMessage(error);
+    }
+  }
+
+  async function syncDownloadTaskSnapshot(taskId: string) {
+    try {
+      const snapshot = await getDownloadTask(taskId);
+      await handleDownloadTaskProgress(snapshot);
+    } catch (error) {
+      if (downloadTaskSnapshot?.taskId === taskId) {
+        status = errorMessage(error);
+      }
+    }
+  }
+
+  function scheduleDownloadTaskPoll(taskId: string, delay = DOWNLOAD_TASK_POLL_MS) {
+    if (downloadTaskPollTimer !== null) {
+      return;
+    }
+
+    downloadTaskPollTimer = window.setTimeout(() => {
+      downloadTaskPollTimer = null;
+      void pollDownloadTaskSnapshot(taskId);
+    }, delay);
+  }
+
+  function stopDownloadTaskPoll() {
+    if (downloadTaskPollTimer !== null) {
+      window.clearTimeout(downloadTaskPollTimer);
+      downloadTaskPollTimer = null;
+    }
+  }
+
+  async function pollDownloadTaskSnapshot(taskId: string) {
+    if (
+      !downloadTaskSnapshot
+      || downloadTaskSnapshot.taskId !== taskId
+      || isDownloadTaskTerminal(downloadTaskSnapshot)
+    ) {
+      return;
+    }
+
+    try {
+      const snapshot = await getDownloadTask(taskId);
+      await handleDownloadTaskProgress(snapshot);
+    } catch (error) {
+      if (downloadTaskSnapshot?.taskId === taskId) {
+        status = errorMessage(error);
+        scheduleDownloadTaskPoll(taskId, DOWNLOAD_TASK_POLL_MS * 2);
+      }
+    }
+  }
+
+  async function handleDownloadTaskProgress(snapshot: DownloadTaskSnapshot) {
+    if (!downloadTaskSnapshot || snapshot.taskId !== downloadTaskSnapshot.taskId) {
+      return;
+    }
+
+    downloadTaskSnapshot = snapshot;
+    status = downloadTaskProgressLabel(snapshot);
+
+    if (!isDownloadTaskTerminal(snapshot)) {
+      scheduleDownloadTaskPoll(snapshot.taskId, downloadTaskPollDelay(snapshot));
+      return;
+    }
+
+    stopDownloadTaskPoll();
+
+    if (downloadTaskTerminalHandledTaskId === snapshot.taskId) {
+      return;
+    }
+
+    downloadTaskTerminalHandledTaskId = snapshot.taskId;
+    status = downloadTaskCompletionLabel(snapshot);
+    await dismissDownloadTaskSafely(snapshot.taskId);
+    downloadTaskSnapshot = null;
+    downloadTaskTerminalHandledTaskId = "";
+  }
+
+  async function dismissDownloadTaskSafely(taskId: string) {
+    if (!taskId) {
+      return;
+    }
+
+    try {
+      await dismissDownloadTask(taskId);
+    } catch {
+      // Download task cleanup is best-effort after the final status is shown.
+    }
+  }
+
+  function downloadTaskPollDelay(snapshot: DownloadTaskSnapshot) {
+    return snapshot.phase === "queued" || snapshot.progress.downloadedBytes === 0
+      ? DOWNLOAD_TASK_INITIAL_POLL_MS
+      : DOWNLOAD_TASK_POLL_MS;
   }
 
   async function loadParentDirectory() {
@@ -4464,6 +4582,9 @@
   function resetConnection() {
     applyDirectorySession(resetDirectorySession(directorySession));
     connectedHostAlias = "";
+    downloadTaskSnapshot = null;
+    downloadTaskTerminalHandledTaskId = "";
+    stopDownloadTaskPoll();
     syncTerminalConnection();
     agentWorkspace = resetAgentWorkspace(agentWorkspace);
     clearActiveFile("");
@@ -4742,7 +4863,11 @@
     {/if}
   </section>
 
-  <StatusBar state={statusBarState} />
+  <StatusBar
+    state={statusBarState}
+    canCancelDownload={downloadTaskCanStop}
+    onCancelDownload={cancelActiveDownloadTask}
+  />
 
   {#if dirtyPrompt}
     <DirtyChangesDialog

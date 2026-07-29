@@ -2951,7 +2951,7 @@ h3.agent-message-heading {
 
 .statusbar {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr) 190px 220px;
+  grid-template-columns: 190px minmax(0, 1fr) 190px minmax(160px, 260px) auto;
   align-items: center;
   gap: 8px;
   padding: 0 10px;
@@ -2965,6 +2965,25 @@ h3.agent-message-heading {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.statusbar-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: end;
+  height: 18px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.18);
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.statusbar-action:hover {
+  background: rgba(0, 0, 0, 0.32);
 }
 
 .context-menu {

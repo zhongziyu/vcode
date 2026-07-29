@@ -156,6 +156,38 @@ export type DownloadEntryResult = {
   bytes: number;
 };
 
+export type DownloadTaskPhase =
+  | "queued"
+  | "downloading"
+  | "completed"
+  | "canceling"
+  | "canceled"
+  | "failed";
+
+export type DownloadTaskProgress = {
+  downloadedFiles: number;
+  downloadedDirectories: number;
+  skippedSymlinks: number;
+  downloadedBytes: number;
+  currentPath: string | null;
+};
+
+export type DownloadTaskSnapshot = {
+  taskId: string;
+  connectionId: string;
+  rootPath: string;
+  localPath: string | null;
+  phase: DownloadTaskPhase;
+  progress: DownloadTaskProgress;
+  cancelRequested: boolean;
+  error: string | null;
+};
+
+export type DownloadTaskStarted = {
+  taskId: string;
+  snapshot: DownloadTaskSnapshot;
+};
+
 export type TerminalPhase = "starting" | "running" | "stopped" | "failed";
 
 export type TerminalSize = {
@@ -343,6 +375,25 @@ export async function downloadEntry(
   path: string,
 ): Promise<DownloadEntryResult> {
   return invoke<DownloadEntryResult>("download_entry", { connectionId, path });
+}
+
+export async function startDownloadEntry(
+  connectionId: string,
+  path: string,
+): Promise<DownloadTaskStarted> {
+  return invoke<DownloadTaskStarted>("start_download_entry", { connectionId, path });
+}
+
+export async function getDownloadTask(taskId: string): Promise<DownloadTaskSnapshot> {
+  return invoke<DownloadTaskSnapshot>("get_download_task", { taskId });
+}
+
+export async function cancelDownloadTask(taskId: string): Promise<DownloadTaskSnapshot> {
+  return invoke<DownloadTaskSnapshot>("cancel_download_task", { taskId });
+}
+
+export async function dismissDownloadTask(taskId: string): Promise<boolean> {
+  return invoke<boolean>("dismiss_download_task", { taskId });
 }
 
 export async function startDeleteEntry(

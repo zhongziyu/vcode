@@ -7,6 +7,7 @@ use crate::agent::types::{AgentOutput, AgentOutputDrain, AgentSnapshot, AgentSta
 use crate::app::errors::CommandError;
 use crate::app::state::AppState;
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
+use crate::remote_fs::download_task::{DownloadTaskCancelToken, DownloadTaskSnapshot};
 use crate::remote_fs::types::{
     DownloadEntryResult, FileWindowRequest, FileWindowResult, OpenFileResult, RemoteEntry,
     RemoteMetadata, SaveRequest, SaveResult,
@@ -301,6 +302,13 @@ pub struct DeleteTaskStarted {
     pub snapshot: DeleteTaskSnapshot,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadTaskStarted {
+    pub task_id: String,
+    pub snapshot: DownloadTaskSnapshot,
+}
+
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub enum ConnectAttemptStatus {
@@ -422,6 +430,91 @@ pub async fn download_entry(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
 
     crate::remote_fs::openssh_backend::download_entry(&sftp, &path, &host_alias).await
+}
+
+#[tauri::command]
+pub async fn start_download_entry(
+    connection_id: String,
+    path: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<DownloadTaskStarted, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let host_alias = state
+        .connection_host_alias(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let cancel_token = DownloadTaskCancelToken::new();
+    let snapshot = DownloadTaskSnapshot::new(task_id.clone(), connection_id.clone(), path.clone());
+
+    state
+        .create_download_task(snapshot.clone(), cancel_token.clone())
+        .await;
+
+    let snapshot_tx = spawn_download_task_snapshot_updater(app);
+    let task_sftp = sftp;
+    let task_id_for_run = task_id.clone();
+    let connection_id_for_run = connection_id.clone();
+    let path_for_run = path.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        crate::remote_fs::openssh_backend::run_download_task(
+            &task_sftp,
+            task_id_for_run,
+            connection_id_for_run,
+            path_for_run,
+            host_alias,
+            cancel_token,
+            |snapshot| {
+                let _ = snapshot_tx.send(snapshot);
+            },
+        )
+        .await;
+    });
+
+    if !state.start_download_task(&task_id, handle).await {
+        return Err(CommandError::RemoteFs {
+            message: format!("download task {task_id} could not be started"),
+        });
+    }
+
+    Ok(DownloadTaskStarted { task_id, snapshot })
+}
+
+#[tauri::command]
+pub async fn get_download_task(
+    task_id: String,
+    state: State<'_, AppState>,
+) -> Result<DownloadTaskSnapshot, CommandError> {
+    state
+        .download_task_snapshot(&task_id)
+        .await
+        .ok_or_else(|| missing_download_task(task_id))
+}
+
+#[tauri::command]
+pub async fn cancel_download_task(
+    task_id: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<DownloadTaskSnapshot, CommandError> {
+    let snapshot = state
+        .cancel_download_task(&task_id)
+        .await
+        .ok_or_else(|| missing_download_task(task_id))?;
+    let _ = app.emit("download_task_progress", snapshot.clone());
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn dismiss_download_task(
+    task_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, CommandError> {
+    Ok(state.dismiss_download_task(&task_id).await)
 }
 
 #[tauri::command]
@@ -749,6 +842,12 @@ fn missing_delete_task(task_id: String) -> CommandError {
     }
 }
 
+fn missing_download_task(task_id: String) -> CommandError {
+    CommandError::RemoteFs {
+        message: format!("No download task for id: {task_id}"),
+    }
+}
+
 fn missing_terminal(terminal_id: String) -> CommandError {
     CommandError::RemoteFs {
         message: format!("No terminal for id: {terminal_id}"),
@@ -771,6 +870,22 @@ fn spawn_delete_task_snapshot_updater(
             let state = app.state::<AppState>();
             state.update_delete_task_snapshot(snapshot.clone()).await;
             let _ = app.emit("delete_task_progress", snapshot);
+        }
+    });
+
+    snapshot_tx
+}
+
+fn spawn_download_task_snapshot_updater(
+    app: AppHandle,
+) -> tokio::sync::mpsc::UnboundedSender<DownloadTaskSnapshot> {
+    let (snapshot_tx, mut snapshot_rx) =
+        tokio::sync::mpsc::unbounded_channel::<DownloadTaskSnapshot>();
+    tauri::async_runtime::spawn(async move {
+        while let Some(snapshot) = snapshot_rx.recv().await {
+            let state = app.state::<AppState>();
+            state.update_download_task_snapshot(snapshot.clone()).await;
+            let _ = app.emit("download_task_progress", snapshot);
         }
     });
 

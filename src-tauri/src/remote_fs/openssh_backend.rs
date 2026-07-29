@@ -12,7 +12,7 @@ mod read_ops;
 mod save_ops;
 
 pub use self::delete_ops::{delete_entry, run_delete_task_execution, run_delete_task_scan};
-pub use self::download_ops::download_entry;
+pub use self::download_ops::{download_entry, run_download_task};
 pub use self::entry_ops::{create_dir, create_file, rename_entry};
 pub use self::list_ops::list_dir;
 pub use self::read_ops::{open_file, read_file_window, stat_path};

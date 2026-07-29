@@ -8,6 +8,9 @@ use crate::agent::manager::AgentState;
 use crate::agent::process::{AgentProcess, AgentWriter};
 use crate::agent::types::{AgentOutput, AgentOutputDrain, AgentOutputStream, AgentSnapshot};
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
+use crate::remote_fs::download_task::{
+    DownloadTaskCancelToken, DownloadTaskPhase, DownloadTaskSnapshot,
+};
 use crate::terminal::manager::TerminalState;
 use crate::terminal::process::{TerminalProcess, TerminalWriter};
 use crate::terminal::types::{TerminalOutput, TerminalOutputDrain, TerminalSize, TerminalSnapshot};
@@ -17,6 +20,7 @@ pub struct AppState {
     pub connections: RwLock<HashMap<String, ConnectionState>>,
     pub connect_attempts: RwLock<HashMap<String, ConnectAttemptState>>,
     pub delete_tasks: RwLock<HashMap<String, DeleteTaskState>>,
+    pub download_tasks: RwLock<HashMap<String, DownloadTaskState>>,
     pub terminals: RwLock<HashMap<String, TerminalState>>,
     pub agents: RwLock<HashMap<String, AgentState>>,
 }
@@ -42,6 +46,16 @@ pub struct DeleteTaskState {
     pub root_path: String,
     pub snapshot: DeleteTaskSnapshot,
     pub cancel_token: DeleteTaskCancelToken,
+    pub handle: Option<JoinHandle<()>>,
+}
+
+#[allow(dead_code)]
+pub struct DownloadTaskState {
+    pub id: String,
+    pub connection_id: String,
+    pub root_path: String,
+    pub snapshot: DownloadTaskSnapshot,
+    pub cancel_token: DownloadTaskCancelToken,
     pub handle: Option<JoinHandle<()>>,
 }
 
@@ -75,6 +89,7 @@ impl AppState {
 
     pub async fn remove_connection(&self, id: &str) -> bool {
         self.cancel_delete_tasks_for_connection(id).await;
+        self.cancel_download_tasks_for_connection(id).await;
         self.stop_terminals_for_connection(id).await;
         self.stop_agents_for_connection(id).await;
         self.connections.write().await.remove(id).is_some()
@@ -206,6 +221,74 @@ impl AppState {
 
     pub async fn dismiss_delete_task(&self, id: &str) -> bool {
         let mut tasks = self.delete_tasks.write().await;
+        let Some(task) = tasks.get(id) else {
+            return false;
+        };
+
+        if !task.snapshot.phase.is_terminal() {
+            return false;
+        }
+
+        tasks.remove(id).is_some()
+    }
+
+    pub async fn create_download_task(
+        &self,
+        snapshot: DownloadTaskSnapshot,
+        cancel_token: DownloadTaskCancelToken,
+    ) {
+        self.download_tasks.write().await.insert(
+            snapshot.task_id.clone(),
+            DownloadTaskState {
+                id: snapshot.task_id.clone(),
+                connection_id: snapshot.connection_id.clone(),
+                root_path: snapshot.root_path.clone(),
+                snapshot,
+                cancel_token,
+                handle: None,
+            },
+        );
+    }
+
+    pub async fn start_download_task(&self, id: &str, handle: JoinHandle<()>) -> bool {
+        if let Some(task) = self.download_tasks.write().await.get_mut(id) {
+            if task.handle.is_none() {
+                task.handle = Some(handle);
+                return true;
+            }
+        }
+
+        false
+    }
+
+    pub async fn download_task_snapshot(&self, id: &str) -> Option<DownloadTaskSnapshot> {
+        self.download_tasks
+            .read()
+            .await
+            .get(id)
+            .map(|task| task.snapshot.clone())
+    }
+
+    pub async fn update_download_task_snapshot(&self, snapshot: DownloadTaskSnapshot) -> bool {
+        if let Some(task) = self.download_tasks.write().await.get_mut(&snapshot.task_id) {
+            task.snapshot = snapshot;
+            return true;
+        }
+
+        false
+    }
+
+    pub async fn cancel_download_task(&self, id: &str) -> Option<DownloadTaskSnapshot> {
+        let mut tasks = self.download_tasks.write().await;
+        let task = tasks.get_mut(id)?;
+
+        task.cancel_token.request_cancel();
+        task.snapshot = task.snapshot.clone().request_cancel();
+        Some(task.snapshot.clone())
+    }
+
+    pub async fn dismiss_download_task(&self, id: &str) -> bool {
+        let mut tasks = self.download_tasks.write().await;
         let Some(task) = tasks.get(id) else {
             return false;
         };
@@ -432,6 +515,28 @@ impl AppState {
         }
     }
 
+    async fn cancel_download_tasks_for_connection(&self, connection_id: &str) {
+        let mut tasks = self.download_tasks.write().await;
+
+        for task in tasks.values_mut() {
+            if task.connection_id != connection_id {
+                continue;
+            }
+
+            if matches!(
+                task.snapshot.phase,
+                DownloadTaskPhase::Completed
+                    | DownloadTaskPhase::Canceled
+                    | DownloadTaskPhase::Failed
+            ) {
+                continue;
+            }
+
+            task.cancel_token.request_cancel();
+            task.snapshot = task.snapshot.clone().request_cancel();
+        }
+    }
+
     async fn stop_terminals_for_connection(&self, connection_id: &str) {
         let mut terminals = self.terminals.write().await;
         terminals.retain(|_, terminal| terminal.connection_id != connection_id);
@@ -448,6 +553,9 @@ mod tests {
     use crate::agent::types::{AgentOutputStream, AgentPhase};
     use crate::remote_fs::delete_task::{
         DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot,
+    };
+    use crate::remote_fs::download_task::{
+        DownloadTaskCancelToken, DownloadTaskPhase, DownloadTaskSnapshot,
     };
     use crate::terminal::types::{TerminalPhase, TerminalSize};
 
@@ -558,6 +666,66 @@ mod tests {
 
         assert!(state.dismiss_delete_task("task-1").await);
         assert!(state.delete_task_snapshot("task-1").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn stores_and_cancels_download_tasks() {
+        let state = AppState::default();
+        let token = DownloadTaskCancelToken::new();
+        let snapshot = DownloadTaskSnapshot::new(
+            "download-1".to_string(),
+            "connection-1".to_string(),
+            "/work/output".to_string(),
+        )
+        .begin_downloading();
+
+        state
+            .create_download_task(snapshot.clone(), token.clone())
+            .await;
+
+        assert_eq!(
+            state.download_task_snapshot("download-1").await,
+            Some(snapshot),
+        );
+
+        let canceled = state.cancel_download_task("download-1").await.unwrap();
+
+        assert_eq!(canceled.phase, DownloadTaskPhase::Canceling);
+        assert!(token.is_cancel_requested());
+        assert_eq!(
+            state
+                .download_task_snapshot("download-1")
+                .await
+                .unwrap()
+                .phase,
+            DownloadTaskPhase::Canceling,
+        );
+    }
+
+    #[tokio::test]
+    async fn dismisses_only_terminal_download_tasks() {
+        let state = AppState::default();
+        let snapshot = DownloadTaskSnapshot::new(
+            "download-1".to_string(),
+            "connection-1".to_string(),
+            "/work/output".to_string(),
+        );
+
+        state
+            .create_download_task(snapshot, DownloadTaskCancelToken::new())
+            .await;
+
+        assert!(!state.dismiss_download_task("download-1").await);
+
+        let completed = state
+            .download_task_snapshot("download-1")
+            .await
+            .unwrap()
+            .complete();
+        state.update_download_task_snapshot(completed).await;
+
+        assert!(state.dismiss_download_task("download-1").await);
+        assert!(state.download_task_snapshot("download-1").await.is_none());
     }
 
     #[tokio::test]
