@@ -5,6 +5,7 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
     Bot,
+    Download as DownloadIcon,
     Power,
     RefreshCw,
     Server,
@@ -14,6 +15,7 @@
   import Editor from "./lib/editor/Editor.svelte";
   import EditorToolbar from "./lib/editor/EditorToolbar.svelte";
   import AgentPanel from "./lib/agent/AgentPanel.svelte";
+  import DownloadsPanel from "./lib/downloads/DownloadsPanel.svelte";
   import FileTree from "./lib/tree/FileTree.svelte";
   import LargeFileViewer from "./lib/large-file/LargeFileViewer.svelte";
   import StatusBar from "./lib/status/StatusBar.svelte";
@@ -94,6 +96,11 @@
     downloadTaskProgressLabel,
     isDownloadTaskTerminal,
   } from "./lib/tree/downloadTaskProgressModel";
+  import {
+    hasActiveDownload,
+    upsertDownloadRecord,
+    type DownloadRecord,
+  } from "./lib/downloads/downloadHistoryModel";
   import {
     adjacentLargeFilePageRanges,
     largeFilePageIndexFromResult,
@@ -566,6 +573,8 @@
   let downloadTaskSnapshot: DownloadTaskSnapshot | null = null;
   let downloadTaskTerminalHandledTaskId = "";
   let downloadTaskPollTimer: ReturnType<typeof window.setTimeout> | null = null;
+  let downloadHistory: DownloadRecord[] = [];
+  let downloadPanelOpen = false;
   let editorComponent: { getText: () => string } | null = null;
   let editorDocumentVersion = fileSession.editorDocumentVersion;
   let editorSessionIds: FileSessionId[] = [];
@@ -575,6 +584,7 @@
   let activeEditorDocumentVersion = 0;
   let workspaceElement: HTMLElement | null = null;
   let editorPaneElement: HTMLElement | null = null;
+  let downloadsMenuElement: HTMLDivElement | null = null;
   let sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
   let resizingSidebar = false;
   let agentPanelWidth = DEFAULT_AGENT_PANEL_WIDTH;
@@ -587,6 +597,7 @@
   let deleteTaskReady = false;
   let deleteTaskRunning = false;
   let downloadTaskCanStop = false;
+  let downloadsActive = false;
 
   $: activeSessionId = fileSessionRegistry.activeSessionId;
   $: editorText = getEditorLiveText(
@@ -629,6 +640,7 @@
       && !isDeleteTaskTerminal(deleteTaskSnapshot),
   );
   $: downloadTaskCanStop = canStopDownloadTask(downloadTaskSnapshot);
+  $: downloadsActive = hasActiveDownload(downloadHistory);
   $: editorToolbarState = createEditorToolbarState({
     session: fileSession,
     registry: fileSessionRegistry,
@@ -675,6 +687,11 @@
     restoreTerminalHeight();
 
     const handleKeydown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && downloadPanelOpen) {
+        downloadPanelOpen = false;
+        return;
+      }
+
       if (isTerminalToggleShortcut(event)) {
         event.preventDefault();
         event.stopPropagation();
@@ -687,6 +704,17 @@
         requestActiveSave();
       }
     };
+    const handleWindowPointerDown = (event: PointerEvent) => {
+      if (!downloadPanelOpen || !downloadsMenuElement) {
+        return;
+      }
+
+      if (event.target instanceof Node && downloadsMenuElement.contains(event.target)) {
+        return;
+      }
+
+      downloadPanelOpen = false;
+    };
     let alive = true;
     let unlistenClose: (() => void) | undefined;
     let unlistenDeleteTaskProgress: (() => void) | undefined;
@@ -695,6 +723,7 @@
     let unlistenAgentExit: (() => void) | undefined;
 
     window.addEventListener("keydown", handleKeydown, true);
+    window.addEventListener("pointerdown", handleWindowPointerDown, true);
     void listen<DeleteTaskSnapshot>("delete_task_progress", (event) => {
       void handleDeleteTaskProgress(event.payload);
     })
@@ -782,6 +811,7 @@
     return () => {
       alive = false;
       window.removeEventListener("keydown", handleKeydown, true);
+      window.removeEventListener("pointerdown", handleWindowPointerDown, true);
       unlistenClose?.();
       unlistenDeleteTaskProgress?.();
       unlistenDownloadTaskProgress?.();
@@ -1551,6 +1581,7 @@
       const started = await startDownloadEntry(connectionId, entry.path);
       downloadTaskSnapshot = started.snapshot;
       downloadTaskTerminalHandledTaskId = "";
+      recordDownloadSnapshot(started.snapshot);
       status = downloadTaskProgressLabel(started.snapshot);
       await handleDownloadTaskProgress(started.snapshot);
       await syncDownloadTaskSnapshot(started.taskId);
@@ -1807,6 +1838,7 @@
     }
 
     downloadTaskSnapshot = snapshot;
+    recordDownloadSnapshot(snapshot);
     status = downloadTaskProgressLabel(snapshot);
 
     if (!isDownloadTaskTerminal(snapshot)) {
@@ -1825,6 +1857,30 @@
     await dismissDownloadTaskSafely(snapshot.taskId);
     downloadTaskSnapshot = null;
     downloadTaskTerminalHandledTaskId = "";
+  }
+
+  function recordDownloadSnapshot(snapshot: DownloadTaskSnapshot) {
+    downloadHistory = upsertDownloadRecord(downloadHistory, snapshot);
+  }
+
+  function canceledDownloadSnapshot(snapshot: DownloadTaskSnapshot): DownloadTaskSnapshot {
+    return {
+      ...snapshot,
+      phase: "canceled",
+      cancelRequested: true,
+      progress: {
+        ...snapshot.progress,
+        currentPath: null,
+      },
+    };
+  }
+
+  function toggleDownloadsPanel() {
+    downloadPanelOpen = !downloadPanelOpen;
+  }
+
+  function closeDownloadsPanel() {
+    downloadPanelOpen = false;
   }
 
   async function dismissDownloadTaskSafely(taskId: string) {
@@ -4582,6 +4638,9 @@
   function resetConnection() {
     applyDirectorySession(resetDirectorySession(directorySession));
     connectedHostAlias = "";
+    if (downloadTaskSnapshot && !isDownloadTaskTerminal(downloadTaskSnapshot)) {
+      recordDownloadSnapshot(canceledDownloadSnapshot(downloadTaskSnapshot));
+    }
     downloadTaskSnapshot = null;
     downloadTaskTerminalHandledTaskId = "";
     stopDownloadTaskPoll();
@@ -4707,6 +4766,36 @@
     <button class="icon-button" type="button" title="Refresh" disabled={!connectionId || busy} onclick={refreshDirectory}>
       <RefreshCw size={16} />
     </button>
+    <div
+      bind:this={downloadsMenuElement}
+      class="downloads-toolbar-anchor"
+    >
+      <button
+        class="icon-button downloads-toolbar-button"
+        class:active={downloadPanelOpen}
+        class:downloading={downloadsActive}
+        type="button"
+        title="Downloads"
+        aria-haspopup="dialog"
+        aria-expanded={downloadPanelOpen}
+        onclick={toggleDownloadsPanel}
+      >
+        <DownloadIcon size={16} />
+        {#if downloadHistory.length > 0}
+          <span class="downloads-badge">
+            {downloadHistory.length > 9 ? "9+" : downloadHistory.length}
+          </span>
+        {/if}
+      </button>
+      {#if downloadPanelOpen}
+        <DownloadsPanel
+          records={downloadHistory}
+          canCancel={downloadTaskCanStop}
+          onCancel={cancelActiveDownloadTask}
+          onClose={closeDownloadsPanel}
+        />
+      {/if}
+    </div>
     <button class="icon-button" type="button" title="Codex" disabled={!connectionId} onclick={toggleCodexPanel}>
       <Bot size={16} />
     </button>
