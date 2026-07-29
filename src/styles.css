@@ -1378,7 +1378,7 @@ h3.agent-message-heading {
 
 .agent-change-summary-card {
   min-width: 0;
-  overflow: hidden;
+  overflow: visible;
   border: 1px solid #3a3a3a;
   border-radius: 8px;
   background: #252525;
@@ -1481,6 +1481,7 @@ h3.agent-message-heading {
 }
 
 .agent-change-file-row {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -1491,18 +1492,41 @@ h3.agent-message-heading {
   background: #303030;
 }
 
+.agent-change-file-row:hover,
+.agent-change-file-row:focus-within {
+  z-index: 4;
+}
+
 .agent-change-file-row:nth-child(even) {
   background: #2d2d2d;
 }
 
 .agent-change-file-path {
+  display: block;
   min-width: 0;
   overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: #bdbdbd;
   font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   font-size: 12.5px;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.agent-change-file-path:hover:not(:disabled),
+.agent-change-file-path:focus-visible {
+  color: #4ea1ff;
+  outline: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.agent-change-file-path:disabled {
+  cursor: default;
+  opacity: 0.75;
 }
 
 .agent-change-file-stats {
@@ -1513,6 +1537,34 @@ h3.agent-message-heading {
   justify-content: flex-end;
   font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   font-size: 12px;
+}
+
+.agent-change-hover-preview {
+  position: absolute;
+  top: calc(100% - 2px);
+  left: 18px;
+  right: 18px;
+  z-index: 5;
+  display: none;
+  max-height: 240px;
+  min-width: 0;
+  margin: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid #454545;
+  border-radius: 6px;
+  background: #1e1e1e;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.42);
+  color: #d4d4d4;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre;
+}
+
+.agent-change-file-row:hover .agent-change-hover-preview,
+.agent-change-file-row:focus-within .agent-change-hover-preview {
+  display: block;
 }
 
 .agent-change-added {
@@ -1618,6 +1670,7 @@ h3.agent-message-heading {
   border-radius: 4px;
   background: transparent;
   color: #cccccc;
+  cursor: pointer;
   text-align: left;
 }
 
@@ -1633,22 +1686,32 @@ h3.agent-message-heading {
   color: #ffffff;
 }
 
-.agent-change-entry-label {
-  display: flex;
-  align-items: baseline;
-  gap: 4px;
-  min-width: 0;
-  color: inherit;
-  font-size: 12.5px;
-}
-
-.agent-change-entry-label span {
+.agent-change-entry-link {
+  display: block;
   min-width: 0;
   overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: inherit;
   font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 12.5px;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.agent-change-entry-link:hover:not(:disabled),
+.agent-change-entry-link:focus-visible {
+  color: #7cb7ff;
+  outline: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.agent-change-entry-link:disabled {
+  cursor: default;
+  opacity: 0.75;
 }
 
 .agent-change-entry-stats {

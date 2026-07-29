@@ -22,6 +22,7 @@
 
   export let tools: AgentTranscriptTool[] = [];
   export let status: AgentChatMessageStatus = "complete";
+  export let onOpenFileLink: (path: string) => void | Promise<void> = () => {};
 
   let copied = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -130,6 +131,35 @@
     return path.split("/").filter(Boolean).at(-1) || path;
   }
 
+  function isOpenableFilePath(path: string) {
+    return Boolean(path && path !== "Unknown file");
+  }
+
+  function openFileLink(path: string, event: MouseEvent) {
+    event.stopPropagation();
+    if (!isOpenableFilePath(path)) {
+      return;
+    }
+
+    void onOpenFileLink(path);
+  }
+
+  function toggleFile(file: ChangeFile) {
+    expandedFileKey = expandedFileKey === file.key ? "" : file.key;
+  }
+
+  function handleEntryKeydown(file: ChangeFile, event: KeyboardEvent) {
+    if (event.target !== event.currentTarget) {
+      return;
+    }
+    if (event.key !== "Enter" && event.key !== " ") {
+      return;
+    }
+
+    event.preventDefault();
+    toggleFile(file);
+  }
+
   function diffPreviewLines(diff: string): DiffLine[] {
     const lines: DiffLine[] = [];
     let oldLine = 0;
@@ -233,24 +263,30 @@
     {#if filesOpen}
       <div class="agent-change-file-scroll">
         {#each files as file}
-          <button
+          <div
             class="agent-change-entry"
             class:selected={expandedFileKey === file.key}
-            type="button"
             title={file.path}
-            onclick={() => {
-              expandedFileKey = expandedFileKey === file.key ? "" : file.key;
-            }}
+            role="button"
+            tabindex="0"
+            onclick={() => toggleFile(file)}
+            onkeydown={(event) => handleEntryKeydown(file, event)}
           >
             <Pencil size={14} />
-            <span class="agent-change-entry-label">
-              Edited <span>{file.name}</span>
-            </span>
+            <button
+              class="agent-change-entry-link"
+              type="button"
+              title={isOpenableFilePath(file.path) ? `Open ${file.path}` : file.path}
+              disabled={!isOpenableFilePath(file.path)}
+              onclick={(event) => openFileLink(file.path, event)}
+            >
+              {file.name}
+            </button>
             <span class="agent-change-entry-stats">
               <span class="agent-change-added">+{file.additions}</span>
               <span class="agent-change-removed">-{file.deletions}</span>
             </span>
-          </button>
+          </div>
         {/each}
       </div>
     {/if}

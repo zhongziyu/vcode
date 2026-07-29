@@ -6,6 +6,7 @@
 
   export let tool: AgentTranscriptTool;
   export let status: AgentChatMessageStatus = "complete";
+  export let onOpenFileLink: (path: string) => void | Promise<void> = () => {};
 
   let copied = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -88,6 +89,18 @@
     return `+${additions} -${deletions}`;
   }
 
+  function isOpenableFilePath(path: string) {
+    return Boolean(path && path !== "Unknown file");
+  }
+
+  function openFileLink(path: string) {
+    if (!isOpenableFilePath(path)) {
+      return;
+    }
+
+    void onOpenFileLink(path);
+  }
+
   function lineClass(line: string) {
     if (tool.language !== "diff") {
       return "";
@@ -161,11 +174,22 @@
     <div class="agent-change-file-list">
       {#each visibleChanges as change}
         <div class="agent-change-file-row">
-          <span class="agent-change-file-path">{change.path}</span>
+          <button
+            class="agent-change-file-path"
+            type="button"
+            title={isOpenableFilePath(change.path) ? `Open ${change.path}` : change.path}
+            disabled={!isOpenableFilePath(change.path)}
+            onclick={() => openFileLink(change.path)}
+          >
+            {change.path}
+          </button>
           <span class="agent-change-file-stats" title={fileStatsLabel(change.additions, change.deletions)}>
             <span class="agent-change-added">+{change.additions}</span>
             <span class="agent-change-removed">-{change.deletions}</span>
           </span>
+          {#if change.diff}
+            <pre class="agent-change-hover-preview" aria-label={`Changes for ${change.path}`}><code>{change.diff}</code></pre>
+          {/if}
         </div>
       {/each}
     </div>

@@ -317,9 +317,17 @@
           <div class="agent-history-chat-log">
             {#each selectedHistoryBlocks as block (block.blockId)}
               {#if block.kind === "changeGroup"}
-                <AgentChangeGroup tools={block.tools} status={block.status} />
+                <AgentChangeGroup
+                  tools={block.tools}
+                  status={block.status}
+                  onOpenFileLink={onOpenFileLink}
+                />
               {:else if block.kind === "tool"}
-                <AgentToolMessage tool={block.tool} status={block.status} />
+                <AgentToolMessage
+                  tool={block.tool}
+                  status={block.status}
+                  onOpenFileLink={onOpenFileLink}
+                />
               {:else}
                 <article class="agent-chat-message" class:user={block.message.role === "user"} class:assistant={block.message.role === "assistant"}>
                   <header>
@@ -352,9 +360,17 @@
           <div class="agent-history-chat-log">
             {#each liveChatBlocks as block (block.blockId)}
               {#if block.kind === "changeGroup"}
-                <AgentChangeGroup tools={block.tools} status={block.status} />
+                <AgentChangeGroup
+                  tools={block.tools}
+                  status={block.status}
+                  onOpenFileLink={onOpenFileLink}
+                />
               {:else if block.kind === "tool"}
-                <AgentToolMessage tool={block.tool} status={block.status} />
+                <AgentToolMessage
+                  tool={block.tool}
+                  status={block.status}
+                  onOpenFileLink={onOpenFileLink}
+                />
               {:else}
                 <article class="agent-chat-message" class:user={block.message.role === "user"} class:assistant={block.message.role === "assistant"} class:failed={block.message.status === "failed"}>
                   <header>
