@@ -4,9 +4,17 @@
   import type { AgentChatMessageStatus } from "./agentWorkspaceModel";
   import type { AgentTranscriptTool } from "./agentTranscriptBlocks";
 
+  type DiffPreviewLine = {
+    id: string;
+    text: string;
+    className: string;
+  };
+
   export let tool: AgentTranscriptTool;
   export let status: AgentChatMessageStatus = "complete";
   export let onOpenFileLink: (path: string) => void | Promise<void> = () => {};
+
+  const CHANGE_HOVER_PREVIEW_LINE_LIMIT = 80;
 
   let copied = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -106,6 +114,10 @@
       return "";
     }
 
+    return diffLineClass(line);
+  }
+
+  function diffLineClass(line: string) {
     if (line.startsWith("+") && !line.startsWith("+++")) {
       return "added";
     }
@@ -120,6 +132,26 @@
     }
 
     return "";
+  }
+
+  function changePreviewLines(diff: string): DiffPreviewLine[] {
+    const lines = diff.split("\n");
+    const visibleLines = lines.slice(0, CHANGE_HOVER_PREVIEW_LINE_LIMIT);
+    const previewLines = visibleLines.map((line, index) => ({
+      id: `line-${index}`,
+      text: line || " ",
+      className: diffLineClass(line),
+    }));
+
+    if (lines.length > CHANGE_HOVER_PREVIEW_LINE_LIMIT) {
+      previewLines.push({
+        id: "truncated",
+        text: `... ${lines.length - CHANGE_HOVER_PREVIEW_LINE_LIMIT} more lines`,
+        className: "truncated",
+      });
+    }
+
+    return previewLines;
   }
 </script>
 
@@ -188,7 +220,7 @@
             <span class="agent-change-removed">-{change.deletions}</span>
           </span>
           {#if change.diff}
-            <pre class="agent-change-hover-preview" aria-label={`Changes for ${change.path}`}><code>{change.diff}</code></pre>
+            <pre class="agent-change-hover-preview" aria-label={`Changes for ${change.path}`}><code>{#each changePreviewLines(change.diff) as line (line.id)}<span class={line.className}>{line.text}</span>{/each}</code></pre>
           {/if}
         </div>
       {/each}

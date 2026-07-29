@@ -1541,25 +1541,61 @@ h3.agent-message-heading {
 
 .agent-change-hover-preview {
   position: absolute;
-  top: calc(100% - 2px);
+  bottom: calc(100% - 2px);
   left: 18px;
   right: 18px;
   z-index: 5;
   display: none;
-  max-height: 240px;
+  max-height: 168px;
   min-width: 0;
   margin: 0;
   overflow: auto;
-  padding: 8px 10px;
+  padding: 6px 0;
   border: 1px solid #454545;
   border-radius: 6px;
   background: #1e1e1e;
-  box-shadow: 0 10px 28px rgb(0 0 0 / 0.42);
+  box-shadow: 0 -10px 28px rgb(0 0 0 / 0.42);
   color: #d4d4d4;
   font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   font-size: 11.5px;
   line-height: 1.45;
   white-space: pre;
+}
+
+.agent-change-hover-preview code {
+  display: block;
+  min-width: max-content;
+}
+
+.agent-change-hover-preview code > span {
+  display: block;
+  min-height: 1.45em;
+  padding: 0 10px;
+}
+
+.agent-change-hover-preview .added {
+  background: #14351c;
+  color: #b7f7c6;
+}
+
+.agent-change-hover-preview .removed {
+  background: #3a1f1f;
+  color: #ffb8b8;
+}
+
+.agent-change-hover-preview .hunk {
+  background: #20283a;
+  color: #9cdcfe;
+}
+
+.agent-change-hover-preview .meta {
+  color: #c586c0;
+}
+
+.agent-change-hover-preview .truncated {
+  margin-top: 4px;
+  border-top: 1px solid #333333;
+  color: #969696;
 }
 
 .agent-change-file-row:hover .agent-change-hover-preview,
