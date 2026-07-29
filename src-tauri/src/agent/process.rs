@@ -17,10 +17,55 @@ pub type AgentWriter = Arc<Mutex<ChildStdin>>;
 const RUNTIME_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 const RUNTIME_PATH_ENV: &str = "__VCODE_CODEX_PATH_ENV__";
 const RUNTIME_CODEX_PATH: &str = "__VCODE_CODEX_PATH__";
+const RUNTIME_CODEX_ERROR: &str = "__VCODE_CODEX_ERROR__";
 const REMOTE_CODEX_RUNTIME_PROBE: &str = r#"
 printf "__VCODE_CODEX_PATH_ENV__=%s\n" "$PATH"
-vcode_codex_path=$(command -v codex 2>/dev/null || true)
+
+vcode_codex_path=""
+vcode_codex_error=""
+
+vcode_try_codex_candidate() {
+  vcode_candidate=$1
+  if [ -z "$vcode_candidate" ] || [ ! -x "$vcode_candidate" ]; then
+    return 1
+  fi
+
+  vcode_candidate_app_server_output=$("$vcode_candidate" app-server --help 2>&1)
+  vcode_candidate_app_server_status=$?
+  if [ "$vcode_candidate_app_server_status" -eq 0 ]; then
+    vcode_codex_path=$vcode_candidate
+    return 0
+  fi
+
+  vcode_candidate_app_server_message=$(printf "%s\n" "$vcode_candidate_app_server_output" | sed -n '1p')
+  if [ -n "$vcode_candidate_app_server_message" ]; then
+    vcode_codex_error=$vcode_candidate_app_server_message
+  else
+    vcode_codex_error="codex app-server --help exited with $vcode_candidate_app_server_status"
+  fi
+  return 1
+}
+
+vcode_path_candidate=$(command -v codex 2>/dev/null || true)
+if vcode_try_codex_candidate "$vcode_path_candidate"; then
+  :
+else
+  for vcode_candidate in \
+    "$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/linux-*/codex \
+    "$HOME"/.vscode-server/extensions/openai.codex-*/bin/linux-*/codex \
+    "$HOME"/.vscode-server-insiders/extensions/openai.chatgpt-*/bin/linux-*/codex \
+    "$HOME"/.vscode-server-insiders/extensions/openai.codex-*/bin/linux-*/codex
+  do
+    if vcode_try_codex_candidate "$vcode_candidate"; then
+      break
+    fi
+  done
+fi
+
 printf "__VCODE_CODEX_PATH__=%s\n" "$vcode_codex_path"
+if [ -n "$vcode_codex_error" ]; then
+  printf "__VCODE_CODEX_ERROR__=%s\n" "$vcode_codex_error"
+fi
 "#;
 
 pub struct AgentProcess {
@@ -302,9 +347,14 @@ fn detect_remote_codex_runtime(host_alias: &str) -> Result<RemoteCodexRuntime, S
 fn parse_runtime_probe(stdout: &str) -> Result<RemoteCodexRuntime, String> {
     let path_env = probe_value(stdout, RUNTIME_PATH_ENV).unwrap_or_default();
     let codex_path = probe_value(stdout, RUNTIME_CODEX_PATH).unwrap_or_default();
+    let codex_error = probe_value(stdout, RUNTIME_CODEX_ERROR).unwrap_or_default();
 
     if codex_path.is_empty() {
-        return Err("Codex CLI was not found in the remote interactive shell".to_string());
+        return Err(if codex_error.is_empty() {
+            "Codex app-server capable CLI was not found in the remote interactive shell".to_string()
+        } else {
+            codex_error
+        });
     }
 
     validate_remote_runtime_value("remote PATH", &path_env)?;
@@ -539,13 +589,39 @@ mod tests {
     }
 
     #[test]
+    fn parses_runtime_probe_with_vscode_server_bundled_codex() {
+        let runtime = parse_runtime_probe(
+            "__VCODE_CODEX_PATH_ENV__=/usr/bin\n__VCODE_CODEX_PATH__=/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            runtime,
+            RemoteCodexRuntime {
+                path_env: "/usr/bin".to_string(),
+                codex_path: "/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex".to_string(),
+            }
+        );
+    }
+
+    #[test]
     fn rejects_missing_codex_runtime_path() {
         let error = parse_runtime_probe("__VCODE_CODEX_PATH_ENV__=/usr/bin\n").unwrap_err();
 
         assert_eq!(
             error,
-            "Codex CLI was not found in the remote interactive shell",
+            "Codex app-server capable CLI was not found in the remote interactive shell",
         );
+    }
+
+    #[test]
+    fn reports_runtime_app_server_probe_error() {
+        let error = parse_runtime_probe(
+            "__VCODE_CODEX_PATH_ENV__=/usr/bin\n__VCODE_CODEX_PATH__=\n__VCODE_CODEX_ERROR__=codex app-server --help exited with 127\n",
+        )
+        .unwrap_err();
+
+        assert_eq!(error, "codex app-server --help exited with 127",);
     }
 
     #[test]
@@ -561,6 +637,22 @@ mod tests {
         assert_eq!(
             command,
             "export PATH='/usr/local/node/bin:/usr/bin'; cd '/work/it'\\''s here' || { printf 'vcode: failed to cd to %s\\n' '/work/it'\\''s here' >&2; exit 1; }; exec '/usr/local/node/bin/codex' app-server -c 'sandbox_workspace_write.network_access=true' --stdio",
+        );
+    }
+
+    #[test]
+    fn builds_app_server_command_with_vscode_server_bundled_codex() {
+        let command = remote_codex_app_server_command(
+            "/home/ubuntu/project",
+            &RemoteCodexRuntime {
+                path_env: "/usr/bin".to_string(),
+                codex_path: "/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex".to_string(),
+            },
+        );
+
+        assert_eq!(
+            command,
+            "export PATH='/usr/bin'; cd '/home/ubuntu/project' || { printf 'vcode: failed to cd to %s\\n' '/home/ubuntu/project' >&2; exit 1; }; exec '/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex' app-server -c 'sandbox_workspace_write.network_access=true' --stdio",
         );
     }
 

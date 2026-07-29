@@ -14,7 +14,68 @@ const PROBE_VERSION: &str = "__VCODE_CODEX_VERSION__";
 const PROBE_APP_SERVER: &str = "__VCODE_CODEX_APP_SERVER__";
 const PROBE_ERROR: &str = "__VCODE_CODEX_ERROR__";
 const REMOTE_CODEX_PROBE: &str = r#"
-vcode_codex_path=$(command -v codex 2>/dev/null || true)
+vcode_codex_found_path=""
+vcode_codex_found_version=""
+vcode_codex_found_app_server_error=""
+vcode_codex_path=""
+vcode_codex_version=""
+vcode_codex_app_server_error=""
+
+vcode_try_codex_candidate() {
+  vcode_candidate=$1
+  if [ -z "$vcode_candidate" ] || [ ! -x "$vcode_candidate" ]; then
+    return 1
+  fi
+
+  vcode_candidate_version_output=$("$vcode_candidate" --version 2>&1)
+  vcode_candidate_version=$(printf "%s\n" "$vcode_candidate_version_output" | sed -n '1p')
+  if [ -z "$vcode_codex_found_path" ]; then
+    vcode_codex_found_path=$vcode_candidate
+    vcode_codex_found_version=$vcode_candidate_version
+  fi
+
+  vcode_candidate_app_server_output=$("$vcode_candidate" app-server --help 2>&1)
+  vcode_candidate_app_server_status=$?
+  if [ "$vcode_candidate_app_server_status" -eq 0 ]; then
+    vcode_codex_path=$vcode_candidate
+    vcode_codex_version=$vcode_candidate_version
+    return 0
+  fi
+
+  vcode_candidate_app_server_message=$(printf "%s\n" "$vcode_candidate_app_server_output" | sed -n '1p')
+  if [ -n "$vcode_candidate_app_server_message" ]; then
+    vcode_codex_app_server_error=$vcode_candidate_app_server_message
+  else
+    vcode_codex_app_server_error="codex app-server --help exited with $vcode_candidate_app_server_status"
+  fi
+  if [ "$vcode_codex_found_path" = "$vcode_candidate" ]; then
+    vcode_codex_found_app_server_error=$vcode_codex_app_server_error
+  fi
+  return 1
+}
+
+vcode_path_candidate=$(command -v codex 2>/dev/null || true)
+if vcode_try_codex_candidate "$vcode_path_candidate"; then
+  :
+else
+  for vcode_candidate in \
+    "$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/linux-*/codex \
+    "$HOME"/.vscode-server/extensions/openai.codex-*/bin/linux-*/codex \
+    "$HOME"/.vscode-server-insiders/extensions/openai.chatgpt-*/bin/linux-*/codex \
+    "$HOME"/.vscode-server-insiders/extensions/openai.codex-*/bin/linux-*/codex
+  do
+    if vcode_try_codex_candidate "$vcode_candidate"; then
+      break
+    fi
+  done
+fi
+
+if [ -z "$vcode_codex_path" ] && [ -n "$vcode_codex_found_path" ]; then
+  vcode_codex_path=$vcode_codex_found_path
+  vcode_codex_version=$vcode_codex_found_version
+  vcode_codex_app_server_error=$vcode_codex_found_app_server_error
+fi
+
 if [ -z "$vcode_codex_path" ]; then
   printf "__VCODE_CODEX_FOUND__=0\n"
   exit 0
@@ -22,22 +83,13 @@ fi
 
 printf "__VCODE_CODEX_FOUND__=1\n"
 printf "__VCODE_CODEX_PATH__=%s\n" "$vcode_codex_path"
-vcode_codex_version_output=$(codex --version 2>&1)
-vcode_codex_version=$(printf "%s\n" "$vcode_codex_version_output" | sed -n '1p')
 printf "__VCODE_CODEX_VERSION__=%s\n" "$vcode_codex_version"
 
-if codex app-server --help >/dev/null 2>&1; then
-  printf "__VCODE_CODEX_APP_SERVER__=1\n"
-else
-  vcode_codex_status=$?
+if [ "$vcode_codex_path" = "$vcode_codex_found_path" ] && [ -n "$vcode_codex_app_server_error" ]; then
   printf "__VCODE_CODEX_APP_SERVER__=0\n"
-  vcode_codex_app_server_output=$(codex app-server --help 2>&1)
-  vcode_codex_app_server_message=$(printf "%s\n" "$vcode_codex_app_server_output" | sed -n '1p')
-  if [ -n "$vcode_codex_app_server_message" ]; then
-    printf "__VCODE_CODEX_ERROR__=%s\n" "$vcode_codex_app_server_message"
-  else
-    printf "__VCODE_CODEX_ERROR__=codex app-server --help exited with %s\n" "$vcode_codex_status"
-  fi
+  printf "__VCODE_CODEX_ERROR__=%s\n" "$vcode_codex_app_server_error"
+else
+  printf "__VCODE_CODEX_APP_SERVER__=1\n"
 fi
 "#;
 
@@ -396,6 +448,24 @@ mod tests {
                 found: true,
                 path: Some("/home/zzy/.local/bin/codex".to_string()),
                 version: Some("codex 1.2.3".to_string()),
+                app_server_supported: true,
+                error: None,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_vscode_server_bundled_codex_probe_output() {
+        let detection = parse_detection_output(
+            "__VCODE_CODEX_FOUND__=1\n__VCODE_CODEX_PATH__=/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex\n__VCODE_CODEX_VERSION__=codex-cli 0.144.5\n__VCODE_CODEX_APP_SERVER__=1\n",
+        );
+
+        assert_eq!(
+            detection,
+            RemoteCodexDetection {
+                found: true,
+                path: Some("/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex".to_string()),
+                version: Some("codex-cli 0.144.5".to_string()),
                 app_server_supported: true,
                 error: None,
             }
