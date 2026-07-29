@@ -1484,6 +1484,18 @@ describe("agentWorkspaceModel", () => {
 
     state = resolveAgentDiscoveryFailure(discovery.state, discovery.request, "ssh failed");
     expect(shouldDetectAgentProvider(state, connection)).toBe(true);
+
+    const unavailable = beginAgentDiscovery(state, connection);
+    state = resolveAgentDiscoverySuccess(unavailable.state, unavailable.request, {
+      found: true,
+      path: "/usr/bin/codex",
+      source: "path",
+      version: "codex 0.1.0",
+      appServerSupported: false,
+      error: "codex app-server unavailable",
+    });
+    expect(shouldDetectAgentProvider(state, connection)).toBe(true);
+
     expect(shouldDetectAgentProvider(state, {
       connectionId: "conn-2",
       hostAlias: "prod",

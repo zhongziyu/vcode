@@ -1831,7 +1831,10 @@
   }
 
   async function detectCodex(force = false) {
-    await detectCodexIfNeeded(force);
+    const ready = await detectCodexIfNeeded(force);
+    if (ready && agentWorkspace.activeSessionId) {
+      await ensureCodexSessionStarted(agentWorkspace.activeSessionId);
+    }
   }
 
   async function detectCodexIfNeeded(force = false) {

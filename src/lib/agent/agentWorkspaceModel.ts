@@ -1102,6 +1102,7 @@ export function shouldDetectAgentProvider(
   return (
     state.discovery.connectionId !== connection.connectionId
     || state.discovery.status === "unknown"
+    || state.discovery.status === "unavailable"
     || state.discovery.status === "failed"
   );
 }
