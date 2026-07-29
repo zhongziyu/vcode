@@ -1583,18 +1583,7 @@ h3.agent-message-heading {
   color: #ffb8b8;
 }
 
-.agent-change-hover-preview .hunk {
-  background: #20283a;
-  color: #9cdcfe;
-}
-
-.agent-change-hover-preview .meta {
-  color: #c586c0;
-}
-
-.agent-change-hover-preview .truncated {
-  margin-top: 4px;
-  border-top: 1px solid #333333;
+.agent-change-hover-preview .empty {
   color: #969696;
 }
 

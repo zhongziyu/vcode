@@ -14,8 +14,6 @@
   export let status: AgentChatMessageStatus = "complete";
   export let onOpenFileLink: (path: string) => void | Promise<void> = () => {};
 
-  const CHANGE_HOVER_PREVIEW_LINE_LIMIT = 80;
-
   let copied = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
   let reviewOpen = false;
@@ -135,23 +133,30 @@
   }
 
   function changePreviewLines(diff: string): DiffPreviewLine[] {
-    const lines = diff.split("\n");
-    const visibleLines = lines.slice(0, CHANGE_HOVER_PREVIEW_LINE_LIMIT);
-    const previewLines = visibleLines.map((line, index) => ({
-      id: `line-${index}`,
-      text: line || " ",
-      className: diffLineClass(line),
-    }));
+    const previewLines: DiffPreviewLine[] = [];
 
-    if (lines.length > CHANGE_HOVER_PREVIEW_LINE_LIMIT) {
-      previewLines.push({
-        id: "truncated",
-        text: `... ${lines.length - CHANGE_HOVER_PREVIEW_LINE_LIMIT} more lines`,
-        className: "truncated",
-      });
+    for (const line of diff.split("\n")) {
+      if (line.startsWith("+") && !line.startsWith("+++")) {
+        previewLines.push({
+          id: `line-${previewLines.length}`,
+          text: line.slice(1) || " ",
+          className: "added",
+        });
+        continue;
+      }
+
+      if (line.startsWith("-") && !line.startsWith("---")) {
+        previewLines.push({
+          id: `line-${previewLines.length}`,
+          text: line.slice(1) || " ",
+          className: "removed",
+        });
+      }
     }
 
-    return previewLines;
+    return previewLines.length > 0
+      ? previewLines
+      : [{ id: "empty", text: "No textual changes", className: "empty" }];
   }
 </script>
 
