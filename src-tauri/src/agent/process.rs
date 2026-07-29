@@ -18,12 +18,14 @@ const RUNTIME_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 const RUNTIME_PATH_ENV: &str = "__VCODE_CODEX_PATH_ENV__";
 const RUNTIME_CODEX_PATH: &str = "__VCODE_CODEX_PATH__";
 const RUNTIME_CODEX_SOURCE: &str = "__VCODE_CODEX_SOURCE__";
+const RUNTIME_CODEX_STDIO_ARG: &str = "__VCODE_CODEX_STDIO_ARG__";
 const RUNTIME_CODEX_ERROR: &str = "__VCODE_CODEX_ERROR__";
 const REMOTE_CODEX_RUNTIME_PROBE: &str = r#"
 printf "__VCODE_CODEX_PATH_ENV__=%s\n" "$PATH"
 
 vcode_codex_path=""
 vcode_codex_source=""
+vcode_codex_stdio_arg_supported="0"
 vcode_codex_error=""
 
 vcode_try_codex_candidate() {
@@ -38,6 +40,11 @@ vcode_try_codex_candidate() {
   if [ "$vcode_candidate_app_server_status" -eq 0 ]; then
     vcode_codex_path=$vcode_candidate
     vcode_codex_source=$vcode_candidate_source
+    if printf "%s\n" "$vcode_candidate_app_server_output" | grep -q -- "--stdio"; then
+      vcode_codex_stdio_arg_supported="1"
+    else
+      vcode_codex_stdio_arg_supported="0"
+    fi
     return 0
   fi
 
@@ -77,6 +84,7 @@ fi
 
 printf "__VCODE_CODEX_PATH__=%s\n" "$vcode_codex_path"
 printf "__VCODE_CODEX_SOURCE__=%s\n" "$vcode_codex_source"
+printf "__VCODE_CODEX_STDIO_ARG__=%s\n" "$vcode_codex_stdio_arg_supported"
 if [ -n "$vcode_codex_error" ]; then
   printf "__VCODE_CODEX_ERROR__=%s\n" "$vcode_codex_error"
 fi
@@ -103,6 +111,7 @@ struct RemoteCodexRuntime {
     path_env: String,
     codex_path: String,
     source: String,
+    stdio_arg_supported: bool,
 }
 
 #[derive(Debug)]
@@ -363,6 +372,8 @@ fn parse_runtime_probe(stdout: &str) -> Result<RemoteCodexRuntime, String> {
     let path_env = probe_value(stdout, RUNTIME_PATH_ENV).unwrap_or_default();
     let codex_path = probe_value(stdout, RUNTIME_CODEX_PATH).unwrap_or_default();
     let source = probe_value(stdout, RUNTIME_CODEX_SOURCE).unwrap_or_default();
+    let stdio_arg_supported =
+        probe_value(stdout, RUNTIME_CODEX_STDIO_ARG).is_some_and(|value| value == "1");
     let codex_error = probe_value(stdout, RUNTIME_CODEX_ERROR).unwrap_or_default();
 
     if codex_path.is_empty() {
@@ -381,6 +392,7 @@ fn parse_runtime_probe(stdout: &str) -> Result<RemoteCodexRuntime, String> {
         path_env,
         codex_path,
         source,
+        stdio_arg_supported,
     })
 }
 
@@ -446,13 +458,19 @@ fn child_output(child: Child, timed_out: bool) -> Result<CapturedOutput, String>
 
 fn remote_codex_app_server_command(cwd: &str, runtime: &RemoteCodexRuntime) -> String {
     let cd_operand = remote_cd_operand(cwd);
+    let stdio_arg = if runtime.stdio_arg_supported {
+        " --stdio"
+    } else {
+        ""
+    };
     format!(
-        "export PATH={}; cd {} || {{ printf 'vcode: failed to cd to %s\\n' {} >&2; exit 1; }}; exec {} app-server -c {} --stdio",
+        "export PATH={}; cd {} || {{ printf 'vcode: failed to cd to %s\\n' {} >&2; exit 1; }}; exec {} app-server -c {}{}",
         shell_quote(&runtime.path_env),
         shell_quote(&cd_operand),
         shell_quote(&cd_operand),
         shell_quote(&runtime.codex_path),
         shell_quote("sandbox_workspace_write.network_access=true"),
+        stdio_arg,
     )
 }
 
@@ -593,7 +611,7 @@ mod tests {
     #[test]
     fn parses_runtime_probe_with_shell_noise() {
         let runtime = parse_runtime_probe(
-            "hello\n__VCODE_CODEX_PATH_ENV__=/usr/local/node/bin:/usr/bin\n__VCODE_CODEX_PATH__=/usr/local/node/bin/codex\n__VCODE_CODEX_SOURCE__=path\n",
+            "hello\n__VCODE_CODEX_PATH_ENV__=/usr/local/node/bin:/usr/bin\n__VCODE_CODEX_PATH__=/usr/local/node/bin/codex\n__VCODE_CODEX_SOURCE__=path\n__VCODE_CODEX_STDIO_ARG__=1\n",
         )
         .unwrap();
 
@@ -603,6 +621,7 @@ mod tests {
                 path_env: "/usr/local/node/bin:/usr/bin".to_string(),
                 codex_path: "/usr/local/node/bin/codex".to_string(),
                 source: "path".to_string(),
+                stdio_arg_supported: true,
             }
         );
     }
@@ -620,6 +639,7 @@ mod tests {
                 path_env: "/usr/bin".to_string(),
                 codex_path: "/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex".to_string(),
                 source: "vscode-server".to_string(),
+                stdio_arg_supported: false,
             }
         );
     }
@@ -652,6 +672,7 @@ mod tests {
                 path_env: "/usr/local/node/bin:/usr/bin".to_string(),
                 codex_path: "/usr/local/node/bin/codex".to_string(),
                 source: "path".to_string(),
+                stdio_arg_supported: true,
             },
         );
 
@@ -669,12 +690,31 @@ mod tests {
                 path_env: "/usr/bin".to_string(),
                 codex_path: "/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex".to_string(),
                 source: "vscode-server".to_string(),
+                stdio_arg_supported: true,
             },
         );
 
         assert_eq!(
             command,
             "export PATH='/usr/bin'; cd '/home/ubuntu/project' || { printf 'vcode: failed to cd to %s\\n' '/home/ubuntu/project' >&2; exit 1; }; exec '/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex' app-server -c 'sandbox_workspace_write.network_access=true' --stdio",
+        );
+    }
+
+    #[test]
+    fn omits_stdio_arg_when_remote_codex_does_not_support_it() {
+        let command = remote_codex_app_server_command(
+            "/home/ubuntu/project",
+            &RemoteCodexRuntime {
+                path_env: "/usr/bin".to_string(),
+                codex_path: "/usr/bin/codex".to_string(),
+                source: "path".to_string(),
+                stdio_arg_supported: false,
+            },
+        );
+
+        assert_eq!(
+            command,
+            "export PATH='/usr/bin'; cd '/home/ubuntu/project' || { printf 'vcode: failed to cd to %s\\n' '/home/ubuntu/project' >&2; exit 1; }; exec '/usr/bin/codex' app-server -c 'sandbox_workspace_write.network_access=true'",
         );
     }
 
