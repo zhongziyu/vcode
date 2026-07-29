@@ -37,6 +37,7 @@ export type AgentProvider = "codex";
 export type AgentCodexDetection = {
   found: boolean;
   path: string | null;
+  source: string | null;
   version: string | null;
   appServerSupported: boolean;
   error: string | null;
@@ -215,6 +216,7 @@ export type AgentDiscoveryState = {
   hostAlias: string;
   found: boolean;
   path: string | null;
+  source: string | null;
   version: string | null;
   appServerSupported: boolean;
   message: string;
@@ -283,6 +285,7 @@ export function createAgentDiscoveryState(): AgentDiscoveryState {
     hostAlias: "",
     found: false,
     path: null,
+    source: null,
     version: null,
     appServerSupported: false,
     message: "Not checked",
@@ -1051,6 +1054,7 @@ export function resolveAgentDiscoverySuccess(
       hostAlias: request.hostAlias,
       found: detection.found,
       path: detection.path,
+      source: detection.source,
       version: detection.version,
       appServerSupported: detection.appServerSupported,
       status: detection.found && detection.appServerSupported ? "ready" : "unavailable",
@@ -1075,6 +1079,7 @@ export function resolveAgentDiscoveryFailure(
       status: "failed",
       found: false,
       path: null,
+      source: null,
       version: null,
       appServerSupported: false,
       message,

@@ -1,8 +1,9 @@
 <script lang="ts">
   import { X } from "lucide-svelte";
-  import type { AgentWorkspaceSession } from "./agentWorkspaceModel";
+  import type { AgentDiscoveryState, AgentWorkspaceSession } from "./agentWorkspaceModel";
 
   export let session: AgentWorkspaceSession | null = null;
+  export let discovery: AgentDiscoveryState | null = null;
   export let onClose: () => void | Promise<void> = () => {};
 
   function formatThreadActivity(session: AgentWorkspaceSession) {
@@ -54,6 +55,19 @@
     ].join(" - ");
   }
 
+  function formatCodexSource(source: string | null | undefined) {
+    switch (source) {
+      case "path":
+        return "PATH";
+      case "vscode-server":
+        return "VS Code Server extension";
+      case "vscode-server-insiders":
+        return "VS Code Server Insiders extension";
+      default:
+        return "Unknown";
+    }
+  }
+
   function closeFromBackdrop(event: MouseEvent) {
     if (event.target === event.currentTarget) {
       void onClose();
@@ -87,6 +101,14 @@
           <div>
             <span>Status</span>
             <strong>{session.message}</strong>
+          </div>
+          <div>
+            <span>Source</span>
+            <strong title={discovery?.source ?? ""}>{formatCodexSource(discovery?.source)}</strong>
+          </div>
+          <div>
+            <span>Binary</span>
+            <strong title={discovery?.path ?? ""}>{discovery?.path ?? "Unknown"}</strong>
           </div>
           <div>
             <span>Protocol</span>

@@ -168,6 +168,7 @@
   {#if diagnosticsOpen}
     <AgentDiagnosticsDialog
       session={activeSession}
+      discovery={workspace.discovery}
       onClose={() => {
         diagnosticsOpen = false;
       }}

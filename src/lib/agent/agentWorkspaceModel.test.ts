@@ -1399,6 +1399,7 @@ describe("agentWorkspaceModel", () => {
     state = resolveAgentDiscoverySuccess(discovery.state, discovery.request, {
       found: true,
       path: "/home/zzy/.local/bin/codex",
+      source: "path",
       version: "codex 1.2.3",
       appServerSupported: true,
       error: null,
@@ -1408,6 +1409,7 @@ describe("agentWorkspaceModel", () => {
       status: "ready",
       found: true,
       path: "/home/zzy/.local/bin/codex",
+      source: "path",
       version: "codex 1.2.3",
       appServerSupported: true,
       message: "Ready: codex 1.2.3",
@@ -1420,6 +1422,7 @@ describe("agentWorkspaceModel", () => {
     state = resolveAgentDiscoverySuccess(discovery.state, discovery.request, {
       found: true,
       path: "/usr/bin/codex",
+      source: "path",
       version: "codex 0.1.0",
       appServerSupported: false,
       error: "codex app-server --help exited with 2",
@@ -1444,6 +1447,7 @@ describe("agentWorkspaceModel", () => {
     state = resolveAgentDiscoverySuccess(second.state, first.request, {
       found: true,
       path: "/usr/bin/codex",
+      source: "path",
       version: "codex stale",
       appServerSupported: true,
       error: null,

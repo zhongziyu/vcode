@@ -41,6 +41,7 @@ export type ConnectAttemptFinished = {
 export type RemoteCodexDetection = {
   found: boolean;
   path: string | null;
+  source: string | null;
   version: string | null;
   appServerSupported: boolean;
   error: string | null;

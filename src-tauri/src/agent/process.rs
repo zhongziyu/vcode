@@ -17,15 +17,18 @@ pub type AgentWriter = Arc<Mutex<ChildStdin>>;
 const RUNTIME_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 const RUNTIME_PATH_ENV: &str = "__VCODE_CODEX_PATH_ENV__";
 const RUNTIME_CODEX_PATH: &str = "__VCODE_CODEX_PATH__";
+const RUNTIME_CODEX_SOURCE: &str = "__VCODE_CODEX_SOURCE__";
 const RUNTIME_CODEX_ERROR: &str = "__VCODE_CODEX_ERROR__";
 const REMOTE_CODEX_RUNTIME_PROBE: &str = r#"
 printf "__VCODE_CODEX_PATH_ENV__=%s\n" "$PATH"
 
 vcode_codex_path=""
+vcode_codex_source=""
 vcode_codex_error=""
 
 vcode_try_codex_candidate() {
   vcode_candidate=$1
+  vcode_candidate_source=$2
   if [ -z "$vcode_candidate" ] || [ ! -x "$vcode_candidate" ]; then
     return 1
   fi
@@ -34,6 +37,7 @@ vcode_try_codex_candidate() {
   vcode_candidate_app_server_status=$?
   if [ "$vcode_candidate_app_server_status" -eq 0 ]; then
     vcode_codex_path=$vcode_candidate
+    vcode_codex_source=$vcode_candidate_source
     return 0
   fi
 
@@ -47,22 +51,32 @@ vcode_try_codex_candidate() {
 }
 
 vcode_path_candidate=$(command -v codex 2>/dev/null || true)
-if vcode_try_codex_candidate "$vcode_path_candidate"; then
+if vcode_try_codex_candidate "$vcode_path_candidate" "path"; then
   :
 else
   for vcode_candidate in \
     "$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/linux-*/codex \
-    "$HOME"/.vscode-server/extensions/openai.codex-*/bin/linux-*/codex \
+    "$HOME"/.vscode-server/extensions/openai.codex-*/bin/linux-*/codex
+  do
+    if vcode_try_codex_candidate "$vcode_candidate" "vscode-server"; then
+      break
+    fi
+  done
+fi
+
+if [ -z "$vcode_codex_path" ]; then
+  for vcode_candidate in \
     "$HOME"/.vscode-server-insiders/extensions/openai.chatgpt-*/bin/linux-*/codex \
     "$HOME"/.vscode-server-insiders/extensions/openai.codex-*/bin/linux-*/codex
   do
-    if vcode_try_codex_candidate "$vcode_candidate"; then
+    if vcode_try_codex_candidate "$vcode_candidate" "vscode-server-insiders"; then
       break
     fi
   done
 fi
 
 printf "__VCODE_CODEX_PATH__=%s\n" "$vcode_codex_path"
+printf "__VCODE_CODEX_SOURCE__=%s\n" "$vcode_codex_source"
 if [ -n "$vcode_codex_error" ]; then
   printf "__VCODE_CODEX_ERROR__=%s\n" "$vcode_codex_error"
 fi
@@ -88,6 +102,7 @@ impl std::fmt::Debug for AgentProcess {
 struct RemoteCodexRuntime {
     path_env: String,
     codex_path: String,
+    source: String,
 }
 
 #[derive(Debug)]
@@ -347,6 +362,7 @@ fn detect_remote_codex_runtime(host_alias: &str) -> Result<RemoteCodexRuntime, S
 fn parse_runtime_probe(stdout: &str) -> Result<RemoteCodexRuntime, String> {
     let path_env = probe_value(stdout, RUNTIME_PATH_ENV).unwrap_or_default();
     let codex_path = probe_value(stdout, RUNTIME_CODEX_PATH).unwrap_or_default();
+    let source = probe_value(stdout, RUNTIME_CODEX_SOURCE).unwrap_or_default();
     let codex_error = probe_value(stdout, RUNTIME_CODEX_ERROR).unwrap_or_default();
 
     if codex_path.is_empty() {
@@ -359,10 +375,12 @@ fn parse_runtime_probe(stdout: &str) -> Result<RemoteCodexRuntime, String> {
 
     validate_remote_runtime_value("remote PATH", &path_env)?;
     validate_remote_runtime_value("remote Codex path", &codex_path)?;
+    validate_remote_runtime_value("remote Codex source", &source)?;
 
     Ok(RemoteCodexRuntime {
         path_env,
         codex_path,
+        source,
     })
 }
 
@@ -575,7 +593,7 @@ mod tests {
     #[test]
     fn parses_runtime_probe_with_shell_noise() {
         let runtime = parse_runtime_probe(
-            "hello\n__VCODE_CODEX_PATH_ENV__=/usr/local/node/bin:/usr/bin\n__VCODE_CODEX_PATH__=/usr/local/node/bin/codex\n",
+            "hello\n__VCODE_CODEX_PATH_ENV__=/usr/local/node/bin:/usr/bin\n__VCODE_CODEX_PATH__=/usr/local/node/bin/codex\n__VCODE_CODEX_SOURCE__=path\n",
         )
         .unwrap();
 
@@ -584,6 +602,7 @@ mod tests {
             RemoteCodexRuntime {
                 path_env: "/usr/local/node/bin:/usr/bin".to_string(),
                 codex_path: "/usr/local/node/bin/codex".to_string(),
+                source: "path".to_string(),
             }
         );
     }
@@ -591,7 +610,7 @@ mod tests {
     #[test]
     fn parses_runtime_probe_with_vscode_server_bundled_codex() {
         let runtime = parse_runtime_probe(
-            "__VCODE_CODEX_PATH_ENV__=/usr/bin\n__VCODE_CODEX_PATH__=/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex\n",
+            "__VCODE_CODEX_PATH_ENV__=/usr/bin\n__VCODE_CODEX_PATH__=/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex\n__VCODE_CODEX_SOURCE__=vscode-server\n",
         )
         .unwrap();
 
@@ -600,6 +619,7 @@ mod tests {
             RemoteCodexRuntime {
                 path_env: "/usr/bin".to_string(),
                 codex_path: "/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex".to_string(),
+                source: "vscode-server".to_string(),
             }
         );
     }
@@ -631,6 +651,7 @@ mod tests {
             &RemoteCodexRuntime {
                 path_env: "/usr/local/node/bin:/usr/bin".to_string(),
                 codex_path: "/usr/local/node/bin/codex".to_string(),
+                source: "path".to_string(),
             },
         );
 
@@ -647,6 +668,7 @@ mod tests {
             &RemoteCodexRuntime {
                 path_env: "/usr/bin".to_string(),
                 codex_path: "/home/ubuntu/.vscode-server/extensions/openai.chatgpt-26.721.41059-linux-x64/bin/linux-x86_64/codex".to_string(),
+                source: "vscode-server".to_string(),
             },
         );
 
