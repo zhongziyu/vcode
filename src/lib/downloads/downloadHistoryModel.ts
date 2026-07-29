@@ -98,6 +98,10 @@ export function downloadRecordDetail(record: DownloadRecord) {
   return record.localPath || record.rootPath;
 }
 
+export function downloadRecordCanOpenFolder(record: DownloadRecord) {
+  return Boolean(record.localPath);
+}
+
 export function downloadRecordTime(record: DownloadRecord) {
   const date = new Date(record.updatedAt);
   if (Number.isNaN(date.getTime())) {

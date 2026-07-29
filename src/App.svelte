@@ -47,6 +47,7 @@
     getDownloadTask,
     listDir,
     listSshHosts,
+    openDownloadFolder,
     openFile,
     readFileWindow,
     renameEntry,
@@ -574,6 +575,7 @@
   let downloadTaskTerminalHandledTaskId = "";
   let downloadTaskPollTimer: ReturnType<typeof window.setTimeout> | null = null;
   let downloadHistory: DownloadRecord[] = [];
+  let downloadUnreadCount = 0;
   let downloadPanelOpen = false;
   let editorComponent: { getText: () => string } | null = null;
   let editorDocumentVersion = fileSession.editorDocumentVersion;
@@ -1860,7 +1862,11 @@
   }
 
   function recordDownloadSnapshot(snapshot: DownloadTaskSnapshot) {
+    const isNewDownload = !downloadHistory.some((record) => record.taskId === snapshot.taskId);
     downloadHistory = upsertDownloadRecord(downloadHistory, snapshot);
+    if (isNewDownload && !downloadPanelOpen) {
+      downloadUnreadCount += 1;
+    }
   }
 
   function canceledDownloadSnapshot(snapshot: DownloadTaskSnapshot): DownloadTaskSnapshot {
@@ -1877,10 +1883,27 @@
 
   function toggleDownloadsPanel() {
     downloadPanelOpen = !downloadPanelOpen;
+    if (downloadPanelOpen) {
+      downloadUnreadCount = 0;
+    }
   }
 
   function closeDownloadsPanel() {
     downloadPanelOpen = false;
+  }
+
+  async function openDownloadedFolder(record: DownloadRecord) {
+    if (!record.localPath) {
+      status = "Download has no local folder yet";
+      return;
+    }
+
+    try {
+      await openDownloadFolder(record.localPath);
+      status = `Opened ${record.localPath}`;
+    } catch (error) {
+      status = errorMessage(error);
+    }
   }
 
   async function dismissDownloadTaskSafely(taskId: string) {
@@ -4781,9 +4804,9 @@
         onclick={toggleDownloadsPanel}
       >
         <DownloadIcon size={16} />
-        {#if downloadHistory.length > 0}
+        {#if downloadUnreadCount > 0}
           <span class="downloads-badge">
-            {downloadHistory.length > 9 ? "9+" : downloadHistory.length}
+            {downloadUnreadCount > 9 ? "9+" : downloadUnreadCount}
           </span>
         {/if}
       </button>
@@ -4793,6 +4816,7 @@
           canCancel={downloadTaskCanStop}
           onCancel={cancelActiveDownloadTask}
           onClose={closeDownloadsPanel}
+          onOpenFolder={openDownloadedFolder}
         />
       {/if}
     </div>

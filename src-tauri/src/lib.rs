@@ -47,6 +47,7 @@ pub fn run() {
             app::commands::get_download_task,
             app::commands::cancel_download_task,
             app::commands::dismiss_download_task,
+            app::local_open::open_download_folder,
             app::commands::start_delete_entry,
             app::commands::confirm_delete_task,
             app::commands::get_delete_task,

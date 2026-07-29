@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DownloadTaskPhase, DownloadTaskSnapshot } from "../api/api";
 import {
+  downloadRecordCanOpenFolder,
   downloadRecordDetail,
   downloadRecordMeta,
   downloadRecordStatus,
@@ -62,6 +63,7 @@ describe("downloadHistoryModel", () => {
     expect(downloadRecordStatus(record)).toBe("Downloading");
     expect(downloadRecordMeta(record)).toBe("1.5 KiB | 1 file | 1 symlink skipped");
     expect(downloadRecordDetail(record)).toBe("/home/me/Downloads/vcode/dev/app.log");
+    expect(downloadRecordCanOpenFolder(record)).toBe(true);
     expect(downloadRecordTime(record)).not.toBe("");
     expect(isDownloadRecordActive(record)).toBe(true);
     expect(hasActiveDownload([record])).toBe(true);
@@ -73,5 +75,14 @@ describe("downloadHistoryModel", () => {
     expect(downloadRecordStatus(record)).toBe("Failed");
     expect(downloadRecordDetail(record)).toBe("permission denied");
     expect(isDownloadRecordActive(record)).toBe(false);
+  });
+
+  it("only opens containing folders for records with a local path", () => {
+    const [record] = upsertDownloadRecord([], {
+      ...snapshot("task-1", "failed"),
+      localPath: null,
+    }, 1000);
+
+    expect(downloadRecordCanOpenFolder(record)).toBe(false);
   });
 });

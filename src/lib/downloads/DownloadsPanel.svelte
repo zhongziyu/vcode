@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { Check, CircleAlert, Clock3, Loader2, X } from "lucide-svelte";
+  import { Check, CircleAlert, Clock3, FolderOpen, Loader2, X } from "lucide-svelte";
   import type { DownloadRecord } from "./downloadHistoryModel";
   import {
+    downloadRecordCanOpenFolder,
     downloadRecordDetail,
     downloadRecordMeta,
     downloadRecordStatus,
@@ -14,6 +15,7 @@
   export let canCancel = false;
   export let onCancel: () => void | Promise<void> = () => {};
   export let onClose: () => void | Promise<void> = () => {};
+  export let onOpenFolder: (record: DownloadRecord) => void | Promise<void> = () => {};
 
   function iconKind(record: DownloadRecord) {
     if (record.phase === "completed") {
@@ -67,10 +69,25 @@
               {downloadRecordDetail(record)}
             </div>
           </div>
-          {#if canCancel && isDownloadRecordActive(record)}
-            <button class="downloads-item-action" type="button" onclick={onCancel}>
-              Cancel
-            </button>
+          {#if downloadRecordCanOpenFolder(record) || (canCancel && isDownloadRecordActive(record))}
+            <div class="downloads-item-actions">
+              {#if downloadRecordCanOpenFolder(record)}
+                <button
+                  class="downloads-item-folder-action"
+                  type="button"
+                  title="Open containing folder"
+                  aria-label={`Open containing folder for ${downloadRecordTitle(record)}`}
+                  onclick={() => onOpenFolder(record)}
+                >
+                  <FolderOpen size={14} />
+                </button>
+              {/if}
+              {#if canCancel && isDownloadRecordActive(record)}
+                <button class="downloads-item-action" type="button" onclick={onCancel}>
+                  Cancel
+                </button>
+              {/if}
+            </div>
           {/if}
         </article>
       {/each}

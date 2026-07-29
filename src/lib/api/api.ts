@@ -396,6 +396,10 @@ export async function dismissDownloadTask(taskId: string): Promise<boolean> {
   return invoke<boolean>("dismiss_download_task", { taskId });
 }
 
+export async function openDownloadFolder(localPath: string): Promise<boolean> {
+  return invoke<boolean>("open_download_folder", { localPath });
+}
+
 export async function startDeleteEntry(
   connectionId: string,
   path: string,
