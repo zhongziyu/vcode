@@ -54,6 +54,7 @@
   export let onEnterDirectory: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onRename: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onDelete: (entry: RemoteEntry) => void | Promise<void> = () => {};
+  export let onDownload: (entry: RemoteEntry) => void | Promise<void> = () => {};
   export let onCreate: (kind: CreateEntryKind, parentPath: string) => void | Promise<void> = () => {};
   export let onOpenTerminal: (path: string) => void | Promise<void> = () => {};
   export let onOpenCodex: (path: string) => void | Promise<void> = () => {};
@@ -697,6 +698,8 @@
       await onOpenTerminal(entry.path);
     } else if (id === "openCodex" && entry.metadata.kind === "directory") {
       await onOpenCodex(entry.path);
+    } else if (id === "download") {
+      await onDownload(entry);
     } else if (id === "rename") {
       await onRename(entry);
     } else if (id === "delete") {

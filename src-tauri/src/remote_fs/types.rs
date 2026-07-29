@@ -44,6 +44,17 @@ pub struct RemoteEntry {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DownloadEntryResult {
+    pub path: String,
+    pub local_path: String,
+    pub files: u64,
+    pub directories: u64,
+    pub symlinks_skipped: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub enum TextEncoding {
     Utf8,

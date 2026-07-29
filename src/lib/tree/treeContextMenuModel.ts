@@ -37,11 +37,15 @@ export function createEntryTreeContextMenuItems({
     items.push(
       { id: "openTerminal", label: "Open in Integrated Terminal" },
       { id: "openCodex", label: "Open Codex Here" },
+      { id: "download", label: "Download" },
       { id: "newFile", label: "New File", separatorBefore: true },
       { id: "newDirectory", label: "New Folder" },
     );
   } else if (isFile) {
-    items.push({ id: "openViewer", label: "Open with Viewer" });
+    items.push(
+      { id: "openViewer", label: "Open with Viewer" },
+      { id: "download", label: "Download" },
+    );
   }
 
   items.push(

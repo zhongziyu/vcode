@@ -34,6 +34,7 @@
     createFile,
     deleteEntry,
     detectRemoteCodex,
+    downloadEntry,
     drainAgentOutput,
     dismissDeleteTask,
     disconnectHost,
@@ -61,6 +62,7 @@
     type AppInfo,
     type ConnectAttemptFinished,
     type DeleteTaskSnapshot,
+    type DownloadEntryResult,
     type FileWindowEncoding,
     type FileWindowResult,
     type OpenFileResult,
@@ -1495,6 +1497,54 @@
     } finally {
       finishOperation(operation);
     }
+  }
+
+  async function downloadRemoteEntry(entry: RemoteEntry) {
+    if (!connectionId || busy) {
+      return;
+    }
+
+    if (entry.metadata.kind !== "file" && entry.metadata.kind !== "directory") {
+      status = "Only files and folders can be downloaded";
+      return;
+    }
+
+    const operation = startOperation("downloadingEntry", `downloading ${entry.name}`);
+    if (!operation) {
+      return;
+    }
+
+    status = `Downloading ${entry.name}`;
+
+    try {
+      const result = await downloadEntry(connectionId, entry.path);
+      status = downloadEntryStatus(result);
+    } catch (error) {
+      status = errorMessage(error);
+    } finally {
+      finishOperation(operation);
+    }
+  }
+
+  function downloadEntryStatus(result: DownloadEntryResult) {
+    const counts = [];
+
+    if (result.files > 0) {
+      counts.push(`${result.files} file${result.files === 1 ? "" : "s"}`);
+    }
+    if (result.directories > 0) {
+      counts.push(`${result.directories} folder${result.directories === 1 ? "" : "s"}`);
+    }
+    if (result.symlinksSkipped > 0) {
+      counts.push(`${result.symlinksSkipped} symlink${result.symlinksSkipped === 1 ? "" : "s"} skipped`);
+    }
+    if (result.bytes > 0) {
+      counts.push(formatBytes(result.bytes));
+    }
+
+    return counts.length > 0
+      ? `Downloaded ${counts.join(", ")} to ${result.localPath}`
+      : `Downloaded empty folder to ${result.localPath}`;
   }
 
   async function cancelActiveDeleteTask() {
@@ -4567,6 +4617,7 @@
       onEnterDirectory={(entry) => loadDirectory(entry.path)}
       onRename={openRenameEntryPrompt}
       onDelete={openDeleteEntryPrompt}
+      onDownload={downloadRemoteEntry}
       onCreate={openCreateEntryPrompt}
       onOpenTerminal={openTerminalAt}
       onOpenCodex={openCodexAt}

@@ -147,6 +147,15 @@ export type DeleteTaskStarted = {
   snapshot: DeleteTaskSnapshot;
 };
 
+export type DownloadEntryResult = {
+  path: string;
+  localPath: string;
+  files: number;
+  directories: number;
+  symlinksSkipped: number;
+  bytes: number;
+};
+
 export type TerminalPhase = "starting" | "running" | "stopped" | "failed";
 
 export type TerminalSize = {
@@ -327,6 +336,13 @@ export async function deleteEntry(
   path: string,
 ): Promise<RemoteEntry> {
   return invoke<RemoteEntry>("delete_entry", { connectionId, path });
+}
+
+export async function downloadEntry(
+  connectionId: string,
+  path: string,
+): Promise<DownloadEntryResult> {
+  return invoke<DownloadEntryResult>("download_entry", { connectionId, path });
 }
 
 export async function startDeleteEntry(

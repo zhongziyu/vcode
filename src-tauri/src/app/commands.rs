@@ -8,8 +8,8 @@ use crate::app::errors::CommandError;
 use crate::app::state::AppState;
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
 use crate::remote_fs::types::{
-    FileWindowRequest, FileWindowResult, OpenFileResult, RemoteEntry, RemoteMetadata, SaveRequest,
-    SaveResult,
+    DownloadEntryResult, FileWindowRequest, FileWindowResult, OpenFileResult, RemoteEntry,
+    RemoteMetadata, SaveRequest, SaveResult,
 };
 use crate::ssh::config::{read_ssh_hosts, SshHost};
 use crate::ssh::session::connect_sftp;
@@ -404,6 +404,24 @@ pub async fn delete_entry(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
 
     crate::remote_fs::openssh_backend::delete_entry(&sftp, &path).await
+}
+
+#[tauri::command]
+pub async fn download_entry(
+    connection_id: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<DownloadEntryResult, CommandError> {
+    let sftp = state
+        .sftp(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let host_alias = state
+        .connection_host_alias(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+
+    crate::remote_fs::openssh_backend::download_entry(&sftp, &path, &host_alias).await
 }
 
 #[tauri::command]

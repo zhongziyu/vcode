@@ -50,6 +50,7 @@ describe("treeContextMenuModel", () => {
       "open",
       "openTerminal",
       "openCodex",
+      "download",
       "newFile",
       "newDirectory",
       "rename",
@@ -65,6 +66,10 @@ describe("treeContextMenuModel", () => {
     expect(items.find((item) => item.id === "openCodex")).toEqual({
       id: "openCodex",
       label: "Open Codex Here",
+    });
+    expect(items.find((item) => item.id === "download")).toEqual({
+      id: "download",
+      label: "Download",
     });
     expect(items.find((item) => item.id === "newFile")).toEqual({
       id: "newFile",
@@ -140,11 +145,23 @@ describe("treeContextMenuModel", () => {
       loading: false,
     });
 
-    expect(itemIds(items)).toEqual(["open", "openViewer", "rename", "delete", "copyPath", "refresh"]);
+    expect(itemIds(items)).toEqual([
+      "open",
+      "openViewer",
+      "download",
+      "rename",
+      "delete",
+      "copyPath",
+      "refresh",
+    ]);
     expect(items[0]).toEqual({ id: "open", label: "Open" });
     expect(items.find((item) => item.id === "openViewer")).toEqual({
       id: "openViewer",
       label: "Open with Viewer",
+    });
+    expect(items.find((item) => item.id === "download")).toEqual({
+      id: "download",
+      label: "Download",
     });
     expect(items.find((item) => item.id === "rename")).toEqual({
       id: "rename",
