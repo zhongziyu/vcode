@@ -21,6 +21,8 @@ const RUNTIME_CODEX_SOURCE: &str = "__VCODE_CODEX_SOURCE__";
 const RUNTIME_CODEX_STDIO_ARG: &str = "__VCODE_CODEX_STDIO_ARG__";
 const RUNTIME_CODEX_ERROR: &str = "__VCODE_CODEX_ERROR__";
 const REMOTE_CODEX_RUNTIME_PROBE: &str = r#"
+unsetopt nomatch 2>/dev/null || true
+
 printf "__VCODE_CODEX_PATH_ENV__=%s\n" "$PATH"
 
 vcode_codex_path=""

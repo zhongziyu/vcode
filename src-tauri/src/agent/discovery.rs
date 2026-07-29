@@ -15,6 +15,8 @@ const PROBE_VERSION: &str = "__VCODE_CODEX_VERSION__";
 const PROBE_APP_SERVER: &str = "__VCODE_CODEX_APP_SERVER__";
 const PROBE_ERROR: &str = "__VCODE_CODEX_ERROR__";
 const REMOTE_CODEX_PROBE: &str = r#"
+unsetopt nomatch 2>/dev/null || true
+
 vcode_codex_found_path=""
 vcode_codex_found_source=""
 vcode_codex_found_version=""
