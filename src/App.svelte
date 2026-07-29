@@ -1737,9 +1737,7 @@
     }
 
     if (agentWorkspace.sessionOrder.length > 0) {
-      agentWorkspace = showAgentWorkspace(agentWorkspace);
-      status = "Codex shown";
-      refreshActiveCodexHistoryIfIdle();
+      void showExistingCodexPanel();
       return;
     }
 
@@ -1775,12 +1773,7 @@
 
   async function openCodexAt(path: string) {
     if (agentWorkspace.sessionOrder.length > 0) {
-      agentWorkspace = showAgentWorkspace(agentWorkspace);
-      status = "Codex shown";
-      refreshActiveCodexHistoryIfIdle();
-      if (agentWorkspace.activeSessionId) {
-        refreshCodexModelsIfIdle(agentWorkspace.activeSessionId);
-      }
+      await showExistingCodexPanel();
       return;
     }
 
@@ -1800,6 +1793,41 @@
     if (await detectCodexIfNeeded()) {
       await startCodexAppServer(result.session.sessionId);
     }
+  }
+
+  async function showExistingCodexPanel() {
+    agentWorkspace = showAgentWorkspace(agentWorkspace);
+    status = "Codex shown";
+
+    const sessionId = agentWorkspace.activeSessionId;
+    if (!sessionId) {
+      return false;
+    }
+
+    const ready = await ensureCodexSessionStarted(sessionId);
+    if (ready) {
+      refreshCodexHistoryIfIdle(sessionId);
+      refreshCodexModelsIfIdle(sessionId);
+    }
+
+    return ready;
+  }
+
+  async function ensureCodexSessionStarted(sessionId: string) {
+    const session = agentWorkspace.sessionsById[sessionId];
+    if (!session) {
+      return false;
+    }
+
+    if (session.status === "starting" || session.status === "running") {
+      return true;
+    }
+
+    if (!await detectCodexIfNeeded()) {
+      return false;
+    }
+
+    return startCodexAppServer(sessionId);
   }
 
   async function detectCodex(force = false) {
