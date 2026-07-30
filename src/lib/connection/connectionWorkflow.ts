@@ -27,6 +27,15 @@ export type DisconnectRequest = {
   hostAlias: string;
 };
 
+export type ConnectionTransitionRequest = {
+  connect: ConnectStartRequest;
+  disconnect: DisconnectRequest | null;
+};
+
+export type BeginConnectionTransitionResult =
+  | { kind: "missingHost"; state: ConnectionWorkflowState }
+  | { kind: "ready"; state: ConnectionWorkflowState; request: ConnectionTransitionRequest };
+
 export type BeginConnectAttemptResult =
   | { kind: "missingHost"; state: ConnectionWorkflowState }
   | { kind: "ready"; state: ConnectionWorkflowState; request: ConnectStartRequest };
@@ -95,6 +104,32 @@ export function beginConnectAttempt(
     request: {
       hostAlias,
       generation,
+    },
+  };
+}
+
+export function beginConnectionTransition(
+  state: ConnectionWorkflowState,
+  connectionId: string,
+  connectedHostAlias: string,
+  targetHostAlias: string,
+): BeginConnectionTransitionResult {
+  const connect = beginConnectAttempt(state, targetHostAlias);
+  if (connect.kind === "missingHost") {
+    return connect;
+  }
+
+  return {
+    kind: "ready",
+    state: connect.state,
+    request: {
+      connect: connect.request,
+      disconnect: connectionId
+        ? {
+            connectionId,
+            hostAlias: connectedHostAlias || "host",
+          }
+        : null,
     },
   };
 }

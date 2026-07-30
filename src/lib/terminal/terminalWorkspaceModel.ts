@@ -41,6 +41,15 @@ export function createTerminalWorkspaceState(): TerminalWorkspaceState {
   };
 }
 
+export function resetTerminalWorkspace(
+  state: TerminalWorkspaceState,
+): TerminalWorkspaceState {
+  return {
+    ...createTerminalWorkspaceState(),
+    nextOrdinal: state.nextOrdinal,
+  };
+}
+
 export function terminalWorkspaceSessions(
   state: TerminalWorkspaceState,
 ): TerminalWorkspaceSession[] {

@@ -22,6 +22,7 @@ import {
   hasTerminalWorkspaceSessions,
   hideTerminalWorkspace,
   removeTerminalWorkspaceSession,
+  resetTerminalWorkspace,
   terminalWorkspaceSessionIdForTerminal,
   toggleTerminalWorkspaceVisibility,
   updateTerminalWorkspaceSession,
@@ -67,6 +68,7 @@ export type TerminalWorkspaceControllerOptions<TOutputChannel> = {
 
 export type TerminalWorkspaceController = {
   syncConnection: () => void;
+  resetWorkspace: () => void;
   toggleVisibilityOrCreate: () => void;
   createTerminal: (cwd?: string) => string;
   hidePanel: () => void;
@@ -176,6 +178,15 @@ export function createTerminalWorkspaceController<TOutputChannel>(
     for (const sessionId of getWorkspace().sessionOrder) {
       ensureRuntime(sessionId).controller.syncConnection();
     }
+  }
+
+  function resetWorkspace() {
+    for (const runtime of runtimes.values()) {
+      runtime.controller.stopRecoveryDrain();
+      runtime.inputQueue.reset();
+    }
+    runtimes.clear();
+    setWorkspace(resetTerminalWorkspace(getWorkspace()));
   }
 
   function toggleVisibilityOrCreate() {
@@ -309,6 +320,7 @@ export function createTerminalWorkspaceController<TOutputChannel>(
 
   return {
     syncConnection,
+    resetWorkspace,
     toggleVisibilityOrCreate,
     createTerminal,
     hidePanel,

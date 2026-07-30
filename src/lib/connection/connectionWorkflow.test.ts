@@ -3,6 +3,7 @@ import type { ConnectAttemptFinished } from "../api/api";
 import {
   applyConnectAttemptStarted,
   beginConnectAttempt,
+  beginConnectionTransition,
   beginDisconnect,
   beginStopConnect,
   canStopConnecting,
@@ -77,6 +78,51 @@ describe("connectionWorkflow", () => {
       expect(canStopConnecting(run.state)).toBe(true);
       expect(isConnectionAttemptInProgress(run.state)).toBe(true);
     }
+  });
+
+  it("plans a direct connection when no host is currently connected", () => {
+    const result = beginConnectionTransition(
+      createConnectionWorkflowState(),
+      "",
+      "",
+      "dev",
+    );
+
+    expect(result).toMatchObject({
+      kind: "ready",
+      state: { phase: "starting", connectingHost: "dev" },
+      request: {
+        connect: { hostAlias: "dev", generation: 1 },
+        disconnect: null,
+      },
+    });
+  });
+
+  it("plans disconnect before reconnecting or switching hosts", () => {
+    const result = beginConnectionTransition(
+      createConnectionWorkflowState(),
+      "conn-1",
+      "dev",
+      "prod",
+    );
+
+    expect(result).toMatchObject({
+      kind: "ready",
+      state: { phase: "starting", connectingHost: "prod" },
+      request: {
+        connect: { hostAlias: "prod", generation: 1 },
+        disconnect: { connectionId: "conn-1", hostAlias: "dev" },
+      },
+    });
+  });
+
+  it("does not start a transition without a target host", () => {
+    const state = createConnectionWorkflowState();
+
+    expect(beginConnectionTransition(state, "conn-1", "dev", "")).toEqual({
+      kind: "missingHost",
+      state,
+    });
   });
 
   it("ignores start success after a newer attempt begins", () => {

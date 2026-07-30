@@ -6,6 +6,7 @@ import {
   createTerminalWorkspaceState,
   hideTerminalWorkspace,
   removeTerminalWorkspaceSession,
+  resetTerminalWorkspace,
   terminalWorkspaceSessionDisplayName,
   terminalWorkspaceSessionIdForTerminal,
   terminalWorkspaceSessionTitle,
@@ -92,6 +93,18 @@ describe("terminalWorkspaceModel", () => {
     expect(hidden.sessionOrder).toEqual(["terminal-1"]);
     expect(shown.visible).toBe(true);
     expect(shown.sessionOrder).toEqual(["terminal-1"]);
+  });
+
+  it("clears connection-scoped sessions while preserving ordinals", () => {
+    const state = withSessions(2);
+
+    expect(resetTerminalWorkspace(state)).toEqual({
+      visible: false,
+      activeSessionId: "",
+      sessionOrder: [],
+      sessionsById: {},
+      nextOrdinal: 3,
+    });
   });
 
   it("does not toggle an empty workspace visible", () => {

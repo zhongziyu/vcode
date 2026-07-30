@@ -289,7 +289,7 @@
   } from "./lib/directory/directoryMutationWorkflow";
   import {
     applyConnectAttemptStarted,
-    beginConnectAttempt,
+    beginConnectionTransition,
     beginDisconnect,
     beginStopConnect,
     canStopConnecting,
@@ -1092,26 +1092,54 @@
       return;
     }
 
-    const connect = beginConnectAttempt(connectionWorkflow, selectedHost);
-    if (connect.kind === "missingHost") {
+    const transition = beginConnectionTransition(
+      connectionWorkflow,
+      connectionId,
+      connectedHostAlias,
+      selectedHost,
+    );
+    if (transition.kind === "missingHost") {
       return;
     }
 
-    let activeRequest: ConnectStartRequest | ConnectRunRequest = connect.request;
-    const operation = startOperation("connecting", `connecting to ${connect.request.hostAlias}`);
+    const connect = transition.request.connect;
+    let activeRequest: ConnectStartRequest | ConnectRunRequest = connect;
+    const disconnect = transition.request.disconnect;
+    const operation = startOperation(
+      disconnect ? "disconnecting" : "connecting",
+      disconnect
+        ? `disconnecting from ${disconnect.hostAlias}`
+        : `connecting to ${connect.hostAlias}`,
+    );
     if (!operation) {
       return;
     }
 
     connectionOperationToken = operation;
-    connectionWorkflow = connect.state;
-    status = `Connecting to ${connect.request.hostAlias}`;
+    connectionWorkflow = transition.state;
 
     try {
-      const result = await startConnectHost(connect.request.hostAlias);
+      if (disconnect) {
+        status = `Disconnecting from ${disconnect.hostAlias}`;
+        await disconnectHost(disconnect.connectionId);
+        resetConnection();
+
+        const connectingOperation = replaceOperation(
+          connectionOperationToken,
+          "connecting",
+          `connecting to ${connect.hostAlias}`,
+        );
+        if (!connectingOperation) {
+          throw new Error("Connection switch was interrupted");
+        }
+        connectionOperationToken = connectingOperation;
+      }
+
+      status = `Connecting to ${connect.hostAlias}`;
+      const result = await startConnectHost(connect.hostAlias);
       const started = applyConnectAttemptStarted(
         connectionWorkflow,
-        connect.request,
+        connect,
         result.attemptId,
       );
       if (started.kind === "stale") {
@@ -1214,7 +1242,7 @@
       return;
     }
 
-    const disconnect = beginDisconnect(connectionId, selectedHost);
+    const disconnect = beginDisconnect(connectionId, connectedHostAlias || selectedHost);
     if (disconnect.kind === "notConnected") {
       return;
     }
@@ -4667,7 +4695,7 @@
     downloadTaskSnapshot = null;
     downloadTaskTerminalHandledTaskId = "";
     stopDownloadTaskPoll();
-    syncTerminalConnection();
+    terminalController.resetWorkspace();
     agentWorkspace = resetAgentWorkspace(agentWorkspace);
     clearActiveFile("");
   }
