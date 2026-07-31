@@ -1,131 +1,122 @@
 # vcode
 
-vcode is a lightweight, SSH-first remote file editor.
+vcode is a lightweight, SSH-first desktop workbench for editing files on remote
+Linux servers. It reuses the local OpenSSH configuration and keeps the normal
+file workflow local, without installing a VS Code server, extension host, or
+project indexer on the remote machine.
 
-As an algorithm engineer, I was frequently troubled by VS Code's sluggish performance, bloated extensions, and inaccessible remote servers under poor network conditions. To solve these pain points, I developed this SSH-first remote file editor for VS Code, which covers all essential operations for my daily algorithm development workflow.
+The project is usable but still under active development. Linux is the primary
+platform.
 
-The first version is not a VS Code replacement and not a full IDE. Its job is
-smaller and sharper:
+## Current Features
 
-- connect to a remote server quickly through SSH
-- browse remote files lazily through SFTP
-- open text files safely
-- edit with a fast local editor
-- save remote files reliably
-- avoid remote extension hosts, project indexing, and large server downloads
+### Remote workspace
 
-Python execution and notebook support are future extensions. The MVP optimizes
-for a stable and efficient remote file editing workflow.
+- Lists concrete host aliases from `~/.ssh/config`; authentication, keys,
+  jump hosts, agents, and connection behavior are delegated to OpenSSH.
+- Connects through SFTP and browses directories lazily.
+- Supports expandable tree rows, keyboard navigation, direct folder entry, and
+  a resizable file-tree pane.
+- Provides context-menu actions for create, rename, recursive delete, download,
+  Open with Viewer, and Open in Integrated Terminal.
+- Switches hosts by disconnecting the current connection and all resources it
+  owns before starting the new connection.
 
-## Product Position
+### Editing
 
-vcode should feel closer to a fast remote workbench than a general IDE.
+- Uses Monaco with multiple tabs, minimap support, find/replace, and lazy syntax
+  contributions for common source and configuration formats.
+- Detects likely binary files and rejects unsupported text encodings instead of
+  silently corrupting them.
+- Preserves UTF-8 BOM and detected line endings.
+- Detects remote changes using the metadata captured when a file was opened.
+- Saves through a same-directory temporary file and rename, with explicit
+  reload/overwrite handling on conflicts.
+- Prompts before losing dirty buffers during close, rename, delete, disconnect,
+  or host switching.
 
-It intentionally avoids these default behaviors:
+### Large files and logs
 
-- no mandatory remote agent
-- no automatic recursive project scan
-- no automatic language server startup
-- no default notebook or Python environment probing
-- no extension host
-- no background package installation on the remote server
+- Prompts at 5 MiB and defaults confirmed files to a readonly Viewer.
+- Uses 128 KiB pages, a 32 KiB first read, direct page jumps, and nearby-page
+  prefetching for fast initial display.
+- Provides an SFTP-polled stream mode with pause, resume, follow, truncation
+  handling, bounded reads, and a bounded frontend buffer.
 
-The default remote dependency should be only:
+### Terminal and Codex
 
-- `ssh`
-- SFTP subsystem
-- basic POSIX shell commands where needed
+- Provides multiple integrated xterm terminals over SSH, including resize,
+  process titles, session switching, and Ctrl/Cmd+Backquote panel toggling.
+- Runs the remote Codex CLI through `codex app-server` when available on the
+  selected server.
+- Reuses remote Codex history, supports resume, model/reasoning/approval
+  controls, approval prompts, Markdown rendering, file links, and file-change
+  summaries.
+- Keeps Codex credentials and configuration on the remote host.
 
-## MVP Scope
+### Downloads and destructive tasks
 
-The MVP focuses on these workflows:
+- Downloads files or directories to `~/Downloads/vcode/<host>/` without
+  overwriting existing local paths.
+- Shows cancellable progress and recent results in a Downloads panel.
+- Skips symlinks while recursively downloading directories and refuses a
+  symlink as the download root.
+- Deletes directories recursively through SFTP with a confirmation boundary,
+  progress, cancellation, and no symlink traversal.
 
-1. Select an SSH host.
-2. Connect using the user's existing OpenSSH configuration.
-3. Browse remote directories on demand.
-4. Open a text file after size, binary, and encoding checks.
-5. Edit the file locally.
-6. Save with conflict detection and remote atomic replacement.
-7. Recover clearly from connection, permission, disk, and conflict errors.
+## Deliberate Boundaries
 
-See [docs/mvp.md](docs/mvp.md) for the full MVP plan.
+vcode does not currently provide notebooks, Python execution commands, LSP,
+debugging, a plugin marketplace, Git source-control UI, workspace-wide search,
+or automatic remote tool installation. No language server or project scan is
+started on connect.
 
-## Architecture
+These boundaries are intentional: reliable file editing remains the baseline,
+and optional features must not slow it down.
 
-The proposed architecture is:
+## Requirements
 
-```text
-Tauri desktop app
-  |
-  | commands/events
-  v
-Rust core
-  |
-  | OpenSSH / SFTP
-  v
-Remote server
-```
-
-Frontend:
-
-- Tauri WebView
-- Svelte or React
-- Monaco Editor
-- virtualized file tree
-
-Backend:
-
-- Rust
-- system OpenSSH through `openssh`
-- SFTP through `openssh-sftp-client`
-- explicit remote file editing model
-
-See [docs/architecture.md](docs/architecture.md).
-
-## Documentation
-
-- [Setup](docs/setup.md)
-- [Product Notes](docs/product.md)
-- [Architecture](docs/architecture.md)
-- [MVP Plan](docs/mvp.md)
-- [Remote File Editing Design](docs/remote-file-editing.md)
-- [Language Agent Strategy](docs/language-agent-strategy.md)
-- [Technology Stack](docs/tech-stack.md)
-- [Risks](docs/risks.md)
-- [ADR 0001: Use OpenSSH for MVP](docs/adr/0001-use-openssh-for-mvp.md)
+- Node.js and npm
+- Rust and Cargo
+- Tauri 2 system prerequisites for the local platform
+- Local OpenSSH client and a usable `~/.ssh/config`
+- An SSH server with SFTP enabled
+- Optional: a remote Codex CLI with `app-server` support
 
 ## Development
 
-Install the Tauri system prerequisites first:
-
-- [Setup](docs/setup.md)
-
-Install frontend dependencies:
+Install dependencies and start the desktop app:
 
 ```sh
-npm install
+npm ci
+npm run tauri dev
 ```
 
-Run the frontend only:
+Run the main verification commands:
 
 ```sh
-npm run dev
-```
-
-Build the frontend:
-
-```sh
+npm test
 npm run build
-```
-
-Check the Rust backend:
-
-```sh
+cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
-Run the Tauri app during development:
+See [Development](docs/development.md) for native prerequisites, proxy behavior,
+and contribution checks. See [Architecture](docs/architecture.md) for current
+module ownership, runtime flows, and safety invariants.
 
-```sh
-npm run tauri dev
-```
+## Documentation Policy
+
+The repository intentionally keeps documentation small:
+
+- `README.md` is the product and usage entry point.
+- `docs/architecture.md` describes the current implementation and invariants.
+- `docs/development.md` describes how to build, test, and maintain it.
+
+Temporary implementation plans belong in issues or commits, not permanent
+documents. Code and colocated tests are the source of truth for detailed state
+transitions and protocol payloads.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

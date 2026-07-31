@@ -1,333 +1,248 @@
-# vcode Architecture
+# Architecture
 
-## Overview
+This document describes the current implementation. It records stable module
+ownership and safety invariants; detailed state transitions belong in the
+colocated tests next to each model.
 
-vcode is a local desktop app. It keeps the UI and editing state local, and uses
-SSH/SFTP to interact with the remote server.
+## Runtime Shape
 
-```text
-+------------------------------+
-| Tauri WebView Frontend       |
-| - file tree                  |
-| - editor tabs                |
-| - Monaco editor              |
-| - dialogs/status             |
-+--------------+---------------+
-               | Tauri commands/events
-+--------------v---------------+
-| Rust Core                    |
-| - app state                  |
-| - SSH sessions               |
-| - RemoteFs abstraction       |
-| - document model             |
-| - save/conflict logic        |
-| - error translation          |
-+--------------+---------------+
-               | OpenSSH / SFTP
-+--------------v---------------+
-| Remote Server                |
-| - sshd                       |
-| - SFTP subsystem             |
-| - shell commands on demand   |
-+------------------------------+
-```
-
-## Frontend Responsibilities
-
-The frontend owns interactive UI state:
-
-- selected connection
-- visible file tree rows
-- open tabs
-- editor focus and cursor
-- dirty markers
-- dialogs and toasts
-- keyboard shortcuts
-
-It does not implement remote file safety. Save validation, conflict checks, and
-remote atomic replacement are backend responsibilities.
-
-Recommended frontend building blocks:
-
-- Tauri WebView
-- Svelte 5 or React
-- TypeScript
-- Monaco Editor
-- TanStack Virtual or equivalent virtual list
-- lucide icons
-
-## Rust Core Responsibilities
-
-The Rust core owns correctness-sensitive behavior:
-
-- SSH session lifecycle
-- SFTP handles
-- remote path normalization
-- remote directory listing
-- remote file open pipeline
-- binary and size protection
-- encoding detection and conversion
-- conflict detection
-- atomic save implementation
-- user-facing error classification
-- logs and diagnostics
-
-## Module Layout
-
-Planned Rust module layout:
+vcode is a local Tauri 2 application. Svelte and Monaco own the interactive UI;
+Rust owns remote I/O and correctness-sensitive operations.
 
 ```text
-src-tauri/src/
-  main.rs
-  app/
-    mod.rs
-    state.rs
-    commands.rs
-    events.rs
-    errors.rs
-  ssh/
-    mod.rs
-    config.rs
-    session.rs
-    command.rs
-  remote_fs/
-    mod.rs
-    types.rs
-    backend.rs
-    openssh_backend.rs
-    list.rs
-    open.rs
-    save.rs
-    encoding.rs
-    binary.rs
-  document/
-    mod.rs
-    model.rs
-    line_endings.rs
-  search/
-    mod.rs
-    ripgrep.rs
+Svelte 5 / Monaco / xterm
+        |
+        | Tauri commands, Channel output, lifecycle events
+        v
+Rust application state and command boundary
+        |
+        +-- OpenSSH session + SFTP ---------- remote files
+        +-- local ssh + PTY ----------------- remote shell
+        +-- local ssh + JSON-RPC stdio ------ remote Codex app-server
 ```
 
-Current frontend layout:
+There is no mandatory vcode process installed on the remote server. Terminal
+and Codex are optional processes started through the user's existing SSH setup.
+
+## Frontend Ownership
+
+`src/App.svelte` is the composition root. It owns Tauri calls, browser events,
+dialogs, and coordination between domains. State rules and request freshness
+checks should remain in pure TypeScript modules under `src/lib/`.
+
+| Directory | Responsibility |
+| --- | --- |
+| `active-file/` | Editor/Viewer sessions, tab registry, dirty state, feedback |
+| `agent/` | Codex workspace, app-server protocol, transcript and approvals |
+| `api/` | Stable TypeScript types and Tauri command wrappers |
+| `app/` | Application-wide operation lock and reactivity checks |
+| `connection/` | Connect, cancel, disconnect, and host-switch transitions |
+| `directory/` | Current directory state and mutation refresh decisions |
+| `dialogs/` | Destructive, dirty, large-file, rename, and conflict prompts |
+| `downloads/` | Recent download records and Downloads panel |
+| `editor/` | Monaco lifecycle, document models, lazy language/worker loading |
+| `large-file/` | Paged Viewer cache, incremental fill, stream state and runners |
+| `layout/` | Pure resize constraints for sidebar, agent, and terminal panes |
+| `open-file/` | Open intent, dirty-buffer coordination, stale request handling |
+| `save/` | Save, retry, remote-change, dirty prompt, and conflict workflows |
+| `shared/` | Small formatting and remote-path helpers shared across domains |
+| `status/` | Bottom status-bar projection |
+| `terminal/` | Multi-session workspace, PTY lifecycle, input and output recovery |
+| `tree/` | Lazy file-tree state, context menus, selection and keyboard behavior |
+
+Svelte components render state and emit intent. They should not duplicate
+enablement rules, remote safety decisions, or asynchronous freshness checks
+already represented by a model.
+
+## Backend Ownership
+
+The Rust command surface is registered in `src-tauri/src/lib.rs`.
+
+| Module | Responsibility |
+| --- | --- |
+| `app/state.rs` | Registries for connections, connect attempts, tasks, terminals, and agents |
+| `app/commands.rs` | Coarse Tauri commands and resource ownership checks |
+| `app/local_open.rs` | Restricted opening of local download directories |
+| `ssh/` | SSH host discovery and SFTP connection creation |
+| `remote_fs/` | Listing, metadata, open, paged reads, save, delete, and download |
+| `terminal/` | Remote PTY processes, input writers, output channels, recovery buffer |
+| `agent/` | Remote Codex discovery, process lifecycle, JSON-RPC byte transport |
+| `platform.rs` | Linux WebKitGTK setup, including local development proxy isolation |
+
+Backend resources carry a `connection_id`. Disconnecting a connection cancels
+its delete/download tasks, stops its terminals and Codex processes, and then
+removes its SFTP handle.
+
+## Connection Lifecycle
+
+Only one connection is presented as active in the frontend.
 
 ```text
-src/
-  App.svelte
-  main.ts
-  styles.css
-  lib/
-    active-file/
-      fileSession.ts
-      fileSessionRegistry.ts
-      fileSessionFeedback.ts
-      activeFileEffects.ts
-    api/
-      api.ts
-    app/
-      appOperation.ts
-      appReactivity.test.ts
-    connection/
-      connectionWorkflow.ts
-    directory/
-      directorySession.ts
-    dialogs/
-      *Dialog.svelte
-      types.ts
-    editor/
-      Editor.svelte
-      EditorToolbar.svelte
-      editorLiveText.ts
-      editorToolbarModel.ts
-    large-file/
-      LargeFileViewer.svelte
-      LargeFileToolbar.svelte
-      largeFile*Model.ts
-      largeFile*Controller.ts
-      largeFile*Runner.ts
-      largeFileLoadPlan.ts
-      largeFileTypes.ts
-    open-file/
-      fileOpenIntent.ts
-      fileOpenCoordinator.ts
-      openFileWorkflow.ts
-    save/
-      dirtyActionWorkflow.ts
-      promptWorkflow.ts
-      remoteChange*.ts
-      save*Workflow.ts
-    shared/
-      format.ts
-    status/
-      StatusBar.svelte
-      statusBarModel.ts
-    terminal/
-      TerminalPanel.svelte
-      TerminalView.svelte
-      terminalWorkspaceModel.ts
-      terminalWorkspaceController.ts
-      terminalSessionModel.ts
-      terminalSessionController.ts
-      terminalOutputModel.ts
-      terminalInputQueue.ts
-    tree/
-      FileTree.svelte
-      ContextMenu.svelte
-      fileTreeModel.ts
-      treeContextMenuModel.ts
-      fileTreeTypes.ts
+idle -> starting -> connecting -> connected
+                    |              |
+                    v              v
+                 stopping      disconnecting
+                                   |
+                                   v
+                                  idle
 ```
 
-Frontend tests are colocated next to the module they cover. `src/App.svelte`
-keeps browser/Tauri side effects and wires domain models together; pure state
-and workflow rules should live in the relevant domain folder under `src/lib/`.
+Starting Connect while already connected is a switch, including when the same
+host is selected:
 
-## Terminal Architecture
+1. Resolve every dirty editor session.
+2. Call `disconnect_host` with the captured old `connection_id`.
+3. Clear frontend state owned by that connection, including file, Terminal, and
+   Codex sessions.
+4. Start the target host connection.
+5. Publish the new `connection_id` only after SFTP is ready.
 
-The terminal panel is modeled as a small workspace rather than a single global
-terminal. `terminalWorkspaceModel.ts` owns session ordering, active selection,
-and panel visibility. Each workspace session contains a single
-`terminalSessionModel.ts` state machine for start/stop/output lifecycle.
+If old-host disconnect fails, the target connection is not started. If the old
+host disconnects but the target fails, the app remains explicitly disconnected.
 
-`TerminalPanel.svelte` renders the VS Code-like shell: header actions, hidden
-panel state, and the right-side session list when more than one terminal exists.
-`TerminalView.svelte` owns one xterm instance and stays mounted while inactive
-so scrollback and emulator state are preserved across terminal switching.
+Connection attempts, directory loads, file opens, saves, and Codex requests use
+generation/request identifiers. A late result is ignored unless it still
+matches the captured connection, path, session, and generation.
 
-The Rust backend already treats terminals as per-terminal resources. Every
-terminal is started with a backend `terminal_id`, has its own PTY writer, output
-ring buffer, and output channel. Frontend sessions keep local ids such as
-`terminal-1` until the backend id is known, then route output and exit events by
-backend id.
+## Remote File Tree
 
-Terminal output uses push delivery through Tauri channels as the main path.
-`drain_terminal_output` remains a recovery path for startup races, missed
-chunks, and reconnect-style catch-up. Fixed frontend polling should not be the
-default output strategy.
+The tree lists only requested directories. Expanded children are cached with a
+soft limit of 24 loaded directories and pruned when detached from the visible
+tree. There is no recursive workspace scan or watcher.
 
-## Core Types
+Selection and activation are separate: a single click selects, the directory
+chevron expands, and a double click enters a directory or opens a file. Context
+menus are derived from the current pointer target so blank-tree and entry
+actions cannot reuse stale menu state.
 
-The UI should not depend directly on `openssh` or SFTP library types. Rust core
-should expose stable app-level types.
+Remote paths are passed as structured command parameters. Rust validates child
+names and destructive targets. Shell command strings are not used for SFTP file
+operations.
 
-```rust
-pub struct ConnectionId(String);
+## Open, Edit, and Save
 
-pub struct RemotePath {
-    pub raw: String,
-}
+The open pipeline is:
 
-pub enum RemoteFileKind {
-    File,
-    Directory,
-    Symlink,
-    Other,
-}
-
-pub struct RemoteMetadata {
-    pub kind: RemoteFileKind,
-    pub size: u64,
-    pub mtime_ms: Option<i64>,
-    pub permissions: Option<u32>,
-    pub uid: Option<u32>,
-    pub gid: Option<u32>,
-}
-
-pub struct RemoteEntry {
-    pub path: RemotePath,
-    pub name: String,
-    pub metadata: RemoteMetadata,
-}
-
-pub struct OpenFileResult {
-    pub path: RemotePath,
-    pub text: String,
-    pub metadata: RemoteMetadata,
-    pub encoding: TextEncoding,
-    pub line_ending: LineEnding,
-    pub readonly: bool,
-    pub warnings: Vec<FileWarning>,
-}
-
-pub struct SaveRequest {
-    pub path: RemotePath,
-    pub text: String,
-    pub expected_metadata: RemoteMetadata,
-    pub encoding: TextEncoding,
-    pub line_ending: LineEnding,
-    pub conflict_policy: ConflictPolicy,
-}
+```text
+listed metadata -> size decision -> backend stat/read -> binary check
+                -> UTF-8 decode -> line-ending detection -> file session
 ```
 
-## RemoteFs Trait
+Normal editing supports UTF-8 and UTF-8 with BOM. An invalid UTF-8 file is not
+opened in Monaco. Binary detection samples up to 8 KiB and rejects NUL or a high
+ratio of suspicious control bytes.
 
-All remote file operations should go through a trait-like abstraction.
+Each tab is a file session containing path, metadata, encoding, line ending,
+mode, editor text, document/change versions, and dirty state. Monaco model text
+is mirrored separately so inactive tabs preserve undo history and view state.
 
-```rust
-#[async_trait::async_trait]
-pub trait RemoteFs {
-    async fn list_dir(&self, path: &RemotePath) -> Result<Vec<RemoteEntry>>;
-    async fn stat(&self, path: &RemotePath) -> Result<RemoteMetadata>;
-    async fn read_prefix(&self, path: &RemotePath, max_bytes: u64) -> Result<Vec<u8>>;
-    async fn read_file_limited(&self, path: &RemotePath, max_bytes: u64) -> Result<Vec<u8>>;
-    async fn save_file_atomic(&self, request: SaveRequest) -> Result<SaveResult>;
-    async fn rename(&self, from: &RemotePath, to: &RemotePath) -> Result<()>;
-    async fn create_dir(&self, path: &RemotePath) -> Result<()>;
-    async fn remove_file(&self, path: &RemotePath) -> Result<()>;
-}
-```
+Saving is correctness-sensitive and stays in Rust:
 
-The first implementation should be `OpenSshRemoteFs`.
+1. Stat the target and require a regular file.
+2. Compare current size and available mtime with metadata captured on open or
+   the last successful save.
+3. Stop with a structured conflict unless the user explicitly chose overwrite.
+4. Encode text while preserving UTF-8 BOM and the selected line-ending mode.
+5. Write a uniquely named temporary file in the target directory.
+6. Apply the original permission bits when available.
+7. Rename the temporary file over the target.
+8. Return fresh metadata to the owning file session.
 
-## Command Boundary
+Failures before rename attempt best-effort temporary-file cleanup. The current
+implementation does not fsync the remote temporary file and does not use a
+content hash for conflict detection.
 
-Tauri commands should be coarse enough to preserve invariants:
+## Large File Viewer
 
-- `connect`
-- `disconnect`
-- `list_dir`
-- `open_file`
-- `save_file`
-- `create_file`
-- `create_dir`
-- `rename_entry`
-- `delete_entry`
-- `refresh_metadata`
+Files at or above 5 MiB require an explicit View/Edit/Cancel decision. Viewer is
+readonly and avoids loading the complete file into Monaco.
 
-Avoid exposing low-level SFTP operations directly to the frontend.
+Page mode uses:
 
-## State Model
+- 128 KiB logical pages
+- 32 KiB initial and incremental reads
+- tail-first opening for the last page
+- direct page jumps
+- up to three cached neighboring pages in each direction
+- a 512 KiB backend cap per window request
 
-Rust core stores connection/session state. Frontend stores view state.
+Stream mode polls metadata every second. It reads at most 256 KiB per poll and
+keeps at most 2 MiB in the frontend buffer. Growth appends data; truncation or
+rotation resets to the current tail. Pause/Resume controls polling, while Follow
+controls scroll behavior.
 
-Rust:
+## Delete and Download Tasks
 
-- connection registry
-- active SSH sessions
-- SFTP clients
-- recent connection metadata
-- log sink
+Recursive delete uses SFTP and never invokes `rm -rf`. The UI first requests a
+non-destructive preview that counts the selected directory's immediate files,
+folders, and symlinks, then requires explicit confirmation before execution.
+The execution walks the full tree, checks cancellation between operations,
+removes files and symlinks as entries, and removes directories after their
+children. It never follows a symlink target. Root-like and traversal-shaped
+destructive paths are rejected in Rust.
 
-Frontend:
+Downloads are written below `~/Downloads/vcode/<host>/`. Existing local names
+are not overwritten; unique suffixes are generated instead. Directory downloads
+are iterative and cancellable. Symlink roots are rejected and nested symlinks
+are counted and skipped. The local "open folder" command canonicalizes the
+directory and rejects paths escaping the vcode download root, including symlink
+escapes.
 
-- expanded directories
-- selected rows
-- open tabs
-- dirty documents
-- editor cursor/scroll state
+Task events provide the normal progress path. Snapshot polling remains a
+recovery mechanism for missed events. Disconnect requests cancellation for all
+active tasks owned by the connection.
 
-The open document payload lives in frontend memory after open, but every save
-roundtrip includes the backend metadata from the last known successful state.
+## Integrated Terminal
 
-## No Mandatory Remote Agent
+The frontend models Terminal as a workspace of independent sessions. Each
+session has a stable frontend id, optional backend terminal id, cwd, title,
+emulator output state, and lifecycle generation. xterm instances remain mounted
+while inactive so switching sessions preserves emulator state.
 
-The MVP should not upload or start a remote daemon.
+Rust starts an SSH PTY through `portable-pty`. Output is pushed through a Tauri
+Channel. A bounded ring buffer and `drain_terminal_output` recover startup races
+or missed chunks; fixed polling is not the normal output transport. Input is
+serialized per session and terminal resize requests are clamped in Rust.
 
-A future optional `vcode-agent` may help with:
+## Remote Codex
 
-- batch stat
-- fast hash
-- file watching
-- search
+Codex is optional and scoped to the active SSH connection. Discovery checks the
+remote interactive/login environment for a CLI that supports `app-server`,
+including compatible binaries bundled with a remote VS Code extension.
 
-But the default path must remain SSH/SFTP only.
+Rust starts the remote app-server over SSH and transports its newline-delimited
+JSON-RPC messages. The frontend owns protocol state: initialization, persistent
+thread start/resume, history/model pagination, turns, approvals, token usage,
+streamed transcript items, and diagnostics. Unknown protocol messages remain
+visible in diagnostics instead of crashing the session.
+
+Normal Codex settings default to workspace-write with network enabled. Approval
+profile, model, and reasoning effort are explicit UI settings. Credentials and
+history stay on the server; vcode does not copy or edit remote authentication
+files. Codex writes are treated as external changes, so the normal save conflict
+rules still protect dirty editor buffers.
+
+## Safety Invariants
+
+Changes must preserve these rules:
+
+- The frontend never decides that a remote write or destructive path is safe;
+  Rust validates it again.
+- Destructive recursion uses symlink metadata and never follows symlink targets.
+- A save does not write directly into the target file.
+- Stale asynchronous results cannot update a newer connection, path, or tab.
+- Disconnect cleans every backend resource owned by that connection.
+- Large files do not enter Monaco without an explicit user choice.
+- Non-UTF-8 and likely binary files are not silently edited or rewritten.
+- Terminal and Codex output use push delivery with bounded recovery buffers.
+- Optional remote processes are user initiated and stopped on disconnect.
+- Normal connection and file browsing do not trigger indexing, package
+  installation, language servers, Git scans, or Python environment probing.
+
+## Current Boundaries
+
+There is no LSP, notebook runtime, Python runner, debugger, extension host,
+workspace search, file watcher, automatic recovery persistence, or Git UI.
+Monaco contributes local editing and syntax services only. A future remote
+capability must remain optional and must not enlarge the baseline connect/open
+path.
