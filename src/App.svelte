@@ -75,16 +75,12 @@
   } from "./lib/api/api";
   import type { CreateEntryKind, DirectoryChange } from "./lib/tree/fileTreeTypes";
   import {
-    createDeleteEntryIntent,
-    shouldUseDeleteTask,
-    type DeleteEntryPromptState,
-  } from "./lib/tree/deleteEntryModel";
-  import {
-    canConfirmDeleteTask,
-    canStopDeleteTask,
-    deleteTaskProgressLabel,
-    isDeleteTaskTerminal,
-  } from "./lib/tree/deleteTaskProgressModel";
+    createDeleteWorkspaceController,
+    createDeleteWorkspaceState,
+    createDeleteWorkspaceViewState,
+    type DeleteWorkspaceState,
+    type DeleteWorkspaceViewState,
+  } from "./lib/tree/deleteWorkspaceController";
   import {
     canStopDownloadTask,
     downloadTaskCompletionLabel,
@@ -109,10 +105,7 @@
     type LargeFileWorkspaceState,
   } from "./lib/large-file/largeFileWorkspaceController";
   import { formatBytes } from "./lib/shared/format";
-  import {
-    basenameRemotePath,
-    parentRemotePath,
-  } from "./lib/shared/remotePath";
+  import { parentRemotePath } from "./lib/shared/remotePath";
   import {
     discardFileSessionChanges,
     markFileSessionDirty,
@@ -318,8 +311,6 @@
     resolve: (choice: LargeFileChoice) => void;
   };
 
-  const DELETE_TASK_INITIAL_POLL_MS = 100;
-  const DELETE_TASK_POLL_MS = 400;
   const DOWNLOAD_TASK_INITIAL_POLL_MS = 100;
   const DOWNLOAD_TASK_POLL_MS = 400;
   let connectionWorkspace: ConnectionWorkspaceState = createConnectionWorkspaceState();
@@ -461,12 +452,10 @@
   let createEntryError = "";
   let renameEntryTarget: RemoteEntry | null = null;
   let renameEntryError = "";
-  let deleteEntryTarget: RemoteEntry | null = null;
-  let deleteEntryPrompt: DeleteEntryPromptState | null = null;
-  let deleteEntryError = "";
-  let deleteTaskSnapshot: DeleteTaskSnapshot | null = null;
-  let deleteTaskTerminalHandledTaskId = "";
-  let deleteTaskPollTimer: ReturnType<typeof window.setTimeout> | null = null;
+  let deleteWorkspace: DeleteWorkspaceState = createDeleteWorkspaceState();
+  let deleteWorkspaceView: DeleteWorkspaceViewState = createDeleteWorkspaceViewState(
+    deleteWorkspace,
+  );
   let downloadTaskSnapshot: DownloadTaskSnapshot | null = null;
   let downloadTaskTerminalHandledTaskId = "";
   let downloadTaskPollTimer: ReturnType<typeof window.setTimeout> | null = null;
@@ -489,11 +478,6 @@
   let resizingAgentPanel = false;
   let terminalHeight = DEFAULT_TERMINAL_HEIGHT;
   let resizingTerminal = false;
-  let deleteTaskProgressText = "";
-  let deleteTaskCanConfirm = false;
-  let deleteTaskCanStop = false;
-  let deleteTaskReady = false;
-  let deleteTaskRunning = false;
   let downloadTaskCanStop = false;
   let downloadsActive = false;
 
@@ -546,6 +530,35 @@
     setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
     clearTimeout: (timerId) => window.clearTimeout(timerId),
   });
+  const deleteController = createDeleteWorkspaceController({
+    getWorkspace: () => deleteWorkspace,
+    setWorkspace: (nextWorkspace) => {
+      deleteWorkspace = nextWorkspace;
+    },
+    getContext: () => ({
+      connectionId: connectionWorkspace.directory.connectionId,
+      busy: isAppOperationBusy(appOperation),
+    }),
+    resolveDirtyBeforeDeleting,
+    startOperation: (label) => startOperation("deletingEntry", label),
+    finishOperation,
+    deleteEntry,
+    startDeleteEntry,
+    confirmDeleteTask,
+    getDeleteTask,
+    cancelDeleteTask,
+    dismissDeleteTask,
+    refreshAfterDelete: async (path) => {
+      await connectionController.refreshAfterMutation({ kind: "delete", path });
+    },
+    applyDeletedPath: applyDeletedActivePath,
+    setStatus: (message) => {
+      status = message;
+    },
+    errorMessage,
+    setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
+    clearTimeout: (timerId) => window.clearTimeout(timerId),
+  });
 
   $: appInfo = connectionWorkspace.appInfo;
   $: hosts = connectionWorkspace.hosts;
@@ -590,15 +603,7 @@
   $: activeEditorDocumentVersion = activeMode === "editor" ? editorDocumentVersion : 0;
   $: canStopConnection = connectionWorkspaceCanStop(connectionWorkspace);
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
-  $: deleteTaskProgressText = deleteTaskProgressLabel(deleteTaskSnapshot);
-  $: deleteTaskCanConfirm = canConfirmDeleteTask(deleteTaskSnapshot);
-  $: deleteTaskCanStop = canStopDeleteTask(deleteTaskSnapshot);
-  $: deleteTaskReady = Boolean(deleteTaskSnapshot?.phase === "readyToDelete");
-  $: deleteTaskRunning = Boolean(
-    deleteTaskSnapshot
-      && !deleteTaskReady
-      && !isDeleteTaskTerminal(deleteTaskSnapshot),
-  );
+  $: deleteWorkspaceView = createDeleteWorkspaceViewState(deleteWorkspace);
   $: downloadTaskCanStop = canStopDownloadTask(downloadTaskSnapshot);
   $: downloadsActive = hasActiveDownload(downloadHistory);
   $: editorToolbarState = createEditorToolbarState({
@@ -685,7 +690,7 @@
     window.addEventListener("keydown", handleKeydown, true);
     window.addEventListener("pointerdown", handleWindowPointerDown, true);
     void listen<DeleteTaskSnapshot>("delete_task_progress", (event) => {
-      void handleDeleteTaskProgress(event.payload);
+      void deleteController.handleProgress(event.payload);
     })
       .then((unlisten) => {
         if (!alive) {
@@ -1179,109 +1184,6 @@
     }
   }
 
-  async function openDeleteEntryPrompt(entry: RemoteEntry) {
-    if (!connectionId || busy) {
-      return;
-    }
-
-    const intent = createDeleteEntryIntent(entry);
-    if (intent.kind === "blocked") {
-      status = intent.reason;
-      return;
-    }
-
-    if (!(await resolveDirtyBeforeDeleting(entry, intent.prompt.actionLabel))) {
-      return;
-    }
-
-    deleteEntryTarget = entry;
-    deleteEntryPrompt = intent.prompt;
-    deleteEntryError = "";
-    deleteTaskSnapshot = null;
-    deleteTaskTerminalHandledTaskId = "";
-    stopDeleteTaskPoll();
-  }
-
-  async function closeDeleteEntryPrompt() {
-    if (busy && !deleteTaskSnapshot) {
-      return;
-    }
-
-    if (deleteTaskSnapshot && !isDeleteTaskTerminal(deleteTaskSnapshot)) {
-      if (deleteTaskSnapshot.phase === "readyToDelete") {
-        await cancelActiveDeleteTask();
-        return;
-      }
-
-      status = "Cancel the delete task before closing";
-      return;
-    }
-
-    const taskId = deleteTaskSnapshot?.taskId ?? "";
-    await dismissDeleteTaskSafely(taskId);
-
-    deleteEntryTarget = null;
-    deleteEntryPrompt = null;
-    deleteEntryError = "";
-    deleteTaskSnapshot = null;
-    deleteTaskTerminalHandledTaskId = "";
-    stopDeleteTaskPoll();
-  }
-
-  async function submitDeleteEntry() {
-    if (!connectionId || !deleteEntryTarget || !deleteEntryPrompt || busy) {
-      return;
-    }
-
-    const target = deleteEntryTarget;
-    const prompt = deleteEntryPrompt;
-    const intent = createDeleteEntryIntent(target);
-    if (intent.kind === "blocked") {
-      deleteEntryError = intent.reason;
-      status = intent.reason;
-      return;
-    }
-
-    if (!(await resolveDirtyBeforeDeleting(target, prompt.actionLabel))) {
-      return;
-    }
-
-    const operation = startOperation("deletingEntry", `deleting ${target.name}`);
-    if (!operation) {
-      return;
-    }
-
-    deleteEntryError = "";
-    status = shouldUseDeleteTask(target) ? `Scanning ${target.name}` : `Deleting ${target.name}`;
-
-    try {
-      if (shouldUseDeleteTask(target)) {
-        const started = await startDeleteEntry(connectionId, target.path);
-        deleteTaskSnapshot = started.snapshot;
-        deleteTaskTerminalHandledTaskId = "";
-        status = deleteTaskProgressLabel(started.snapshot);
-        await handleDeleteTaskProgress(started.snapshot);
-        await syncDeleteTaskSnapshot(started.taskId);
-      } else {
-        const deleted = await deleteEntry(connectionId, target.path);
-        await connectionController.refreshAfterMutation({ kind: "delete", path: deleted.path });
-        applyDeletedActivePath(deleted.path);
-        deleteEntryTarget = null;
-        deleteEntryPrompt = null;
-        deleteEntryError = "";
-        deleteTaskSnapshot = null;
-        deleteTaskTerminalHandledTaskId = "";
-        stopDeleteTaskPoll();
-        status = `Deleted ${deleted.name}`;
-      }
-    } catch (error) {
-      deleteEntryError = errorMessage(error);
-      status = deleteEntryError;
-    } finally {
-      finishOperation(operation);
-    }
-  }
-
   async function downloadRemoteEntry(entry: RemoteEntry) {
     if (!connectionId || busy) {
       return;
@@ -1310,186 +1212,6 @@
     } catch (error) {
       status = errorMessage(error);
     }
-  }
-
-  async function cancelActiveDeleteTask() {
-    if (!deleteTaskSnapshot || (!deleteTaskCanStop && !deleteTaskReady)) {
-      return;
-    }
-
-    const wasReady = deleteTaskSnapshot.phase === "readyToDelete";
-
-    try {
-      const snapshot = await cancelDeleteTask(deleteTaskSnapshot.taskId);
-      await handleDeleteTaskProgress(snapshot);
-      if (wasReady) {
-        await dismissDeleteTaskSafely(snapshot.taskId);
-        deleteEntryTarget = null;
-        deleteEntryPrompt = null;
-        deleteEntryError = "";
-        deleteTaskSnapshot = null;
-        deleteTaskTerminalHandledTaskId = "";
-        stopDeleteTaskPoll();
-        status = `Canceled delete for ${basenameRemotePath(snapshot.rootPath)}`;
-      }
-    } catch (error) {
-      deleteEntryError = errorMessage(error);
-      status = deleteEntryError;
-    }
-  }
-
-  async function confirmActiveDeleteTask() {
-    if (!deleteTaskSnapshot || !deleteTaskCanConfirm || busy) {
-      return;
-    }
-
-    const taskId = deleteTaskSnapshot.taskId;
-    const operation = startOperation(
-      "deletingEntry",
-      `deleting ${basenameRemotePath(deleteTaskSnapshot.rootPath)}`,
-    );
-    if (!operation) {
-      return;
-    }
-
-    deleteEntryError = "";
-    status = `Deleting ${basenameRemotePath(deleteTaskSnapshot.rootPath)}`;
-
-    try {
-      const snapshot = await confirmDeleteTask(taskId);
-      await handleDeleteTaskProgress(snapshot);
-    } catch (error) {
-      deleteEntryError = errorMessage(error);
-      status = deleteEntryError;
-    } finally {
-      finishOperation(operation);
-    }
-  }
-
-  async function syncDeleteTaskSnapshot(taskId: string) {
-    try {
-      const snapshot = await getDeleteTask(taskId);
-      await handleDeleteTaskProgress(snapshot);
-    } catch (error) {
-      if (deleteTaskSnapshot?.taskId === taskId) {
-        const message = errorMessage(error);
-        deleteEntryError = message;
-        status = message;
-      }
-    }
-  }
-
-  function scheduleDeleteTaskPoll(taskId: string, delay = DELETE_TASK_POLL_MS) {
-    if (deleteTaskPollTimer !== null) {
-      return;
-    }
-
-    deleteTaskPollTimer = window.setTimeout(() => {
-      deleteTaskPollTimer = null;
-      void pollDeleteTaskSnapshot(taskId);
-    }, delay);
-  }
-
-  function stopDeleteTaskPoll() {
-    if (deleteTaskPollTimer !== null) {
-      window.clearTimeout(deleteTaskPollTimer);
-      deleteTaskPollTimer = null;
-    }
-  }
-
-  async function pollDeleteTaskSnapshot(taskId: string) {
-    if (
-      !deleteTaskSnapshot
-      || deleteTaskSnapshot.taskId !== taskId
-      || isDeleteTaskTerminal(deleteTaskSnapshot)
-    ) {
-      return;
-    }
-
-    try {
-      const snapshot = await getDeleteTask(taskId);
-      await handleDeleteTaskProgress(snapshot);
-    } catch (error) {
-      if (deleteTaskSnapshot?.taskId === taskId) {
-        deleteEntryError = errorMessage(error);
-        status = deleteEntryError;
-        scheduleDeleteTaskPoll(taskId, DELETE_TASK_POLL_MS * 2);
-      }
-    }
-  }
-
-  async function handleDeleteTaskProgress(snapshot: DeleteTaskSnapshot) {
-    if (!deleteTaskSnapshot || snapshot.taskId !== deleteTaskSnapshot.taskId) {
-      return;
-    }
-
-    deleteTaskSnapshot = snapshot;
-    deleteEntryError = snapshot.phase === "failed" ? (snapshot.error ?? "Delete failed") : "";
-    status = deleteTaskProgressLabel(snapshot);
-
-    if (snapshot.phase === "readyToDelete") {
-      stopDeleteTaskPoll();
-      return;
-    }
-
-    if (!isDeleteTaskTerminal(snapshot)) {
-      scheduleDeleteTaskPoll(snapshot.taskId, deleteTaskPollDelay(snapshot));
-      return;
-    }
-
-    stopDeleteTaskPoll();
-
-    if (deleteTaskTerminalHandledTaskId === snapshot.taskId) {
-      return;
-    }
-
-    deleteTaskTerminalHandledTaskId = snapshot.taskId;
-
-    try {
-      await connectionController.refreshAfterMutation({ kind: "delete", path: snapshot.rootPath });
-    } catch (error) {
-      status = errorMessage(error);
-    }
-
-    if (snapshot.phase === "completed") {
-      await dismissDeleteTaskSafely(snapshot.taskId);
-      applyDeletedActivePath(snapshot.rootPath);
-      deleteEntryTarget = null;
-      deleteEntryPrompt = null;
-      deleteEntryError = "";
-      deleteTaskSnapshot = null;
-      deleteTaskTerminalHandledTaskId = "";
-      stopDeleteTaskPoll();
-      status = `Deleted ${basenameRemotePath(snapshot.rootPath)}`;
-      return;
-    }
-
-    if (snapshot.phase === "canceled") {
-      status = `Canceled delete for ${basenameRemotePath(snapshot.rootPath)}`;
-      return;
-    }
-
-    if (snapshot.phase === "failed") {
-      status = deleteEntryError || "Delete failed";
-    }
-  }
-
-  async function dismissDeleteTaskSafely(taskId: string) {
-    if (!taskId) {
-      return;
-    }
-
-    try {
-      await dismissDeleteTask(taskId);
-    } catch {
-      // Terminal delete tasks are best-effort to dismiss.
-    }
-  }
-
-  function deleteTaskPollDelay(snapshot: DeleteTaskSnapshot) {
-    return snapshot.phase === "queued" || snapshot.progress.scannedEntries === 0
-      ? DELETE_TASK_INITIAL_POLL_MS
-      : DELETE_TASK_POLL_MS;
   }
 
   async function cancelActiveDownloadTask() {
@@ -3423,6 +3145,7 @@
   }
 
   function resetConnectionDependents() {
+    deleteController.reset();
     if (downloadTaskSnapshot && !isDownloadTaskTerminal(downloadTaskSnapshot)) {
       recordDownloadSnapshot(canceledDownloadSnapshot(downloadTaskSnapshot));
     }
@@ -3612,7 +3335,7 @@
       onOpenWithViewer={openFileWithViewer}
       onEnterDirectory={(entry) => connectionController.loadDirectory(entry.path)}
       onRename={openRenameEntryPrompt}
-      onDelete={openDeleteEntryPrompt}
+      onDelete={deleteController.openPrompt}
       onDownload={downloadRemoteEntry}
       onCreate={openCreateEntryPrompt}
       onOpenTerminal={openTerminalAt}
@@ -3789,21 +3512,21 @@
     />
   {/if}
 
-  {#if deleteEntryPrompt}
+  {#if deleteWorkspace.prompt}
     <DeleteEntryDialog
-      prompt={deleteEntryPrompt}
-      error={deleteEntryError}
-      taskSnapshot={deleteTaskSnapshot}
-      progressLabel={deleteTaskProgressText}
-      taskRunning={deleteTaskRunning}
-      taskReady={deleteTaskReady}
-      canConfirmTask={deleteTaskCanConfirm}
-      canStopTask={deleteTaskCanStop}
+      prompt={deleteWorkspace.prompt}
+      error={deleteWorkspace.error}
+      taskSnapshot={deleteWorkspace.snapshot}
+      progressLabel={deleteWorkspaceView.progressLabel}
+      taskRunning={deleteWorkspaceView.taskRunning}
+      taskReady={deleteWorkspaceView.taskReady}
+      canConfirmTask={deleteWorkspaceView.canConfirmTask}
+      canStopTask={deleteWorkspaceView.canStopTask}
       {busy}
-      onCancel={closeDeleteEntryPrompt}
-      onConfirm={submitDeleteEntry}
-      onCancelTask={cancelActiveDeleteTask}
-      onConfirmTask={confirmActiveDeleteTask}
+      onCancel={deleteController.closePrompt}
+      onConfirm={deleteController.submit}
+      onCancelTask={deleteController.cancelActiveTask}
+      onConfirmTask={deleteController.confirmActiveTask}
     />
   {/if}
 </main>

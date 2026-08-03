@@ -80,6 +80,13 @@ freshness checks for delayed fill, prefetch, initial stream reads, and polls.
 App injects remote stat/read functions, operation locking, status output, and
 two narrow file-session callbacks; it does not mirror cache or Stream fields.
 
+The delete workspace owns the selected destructive target, confirmation prompt,
+task snapshot, error, terminal-task deduplication, and its single recovery poll
+timer. It rejects progress from another task or connection and invalidates late
+direct-delete results when the connection or prompt lifecycle changes. App only
+injects the remote commands, operation lock, directory refresh, and file-session
+cleanup callback. Connection reset clears the entire delete workspace and timer.
+
 ## Backend Ownership
 
 The Rust command surface is registered in `src-tauri/src/lib.rs`.
@@ -236,6 +243,22 @@ The direct `delete_entry` backend command accepts only regular files and
 symlinks. It rejects directories, so recursive deletion cannot bypass the
 preview and confirmed delete-task transition even if a caller skips the normal
 frontend workflow.
+
+The frontend delete controller preserves the same gate explicitly:
+
+```text
+prompt -> queued/scanning -> readyToDelete -> deleting -> terminal
+                               |                 |
+                               +-- cancel -------+-- request stop
+```
+
+Files and symlinks use the direct non-recursive command. Directories always use
+the task path, and `confirm_delete_task` is callable from the UI only while the
+accepted snapshot is `readyToDelete`. Tauri events are primary; monotonic
+snapshot acceptance and paced polling recover missed events without allowing
+an older poll response to replace newer progress. Completed, canceled, and
+failed tasks refresh the affected directory once; duplicate terminal events do
+not repeat cleanup.
 
 Downloads are written below `~/Downloads/vcode/<host>/`. Existing local names
 are not overwritten; unique suffixes are generated instead. Directory downloads
