@@ -5,6 +5,7 @@ export type OpenFileRequestKind = "editorOpen" | "editorReload" | "largeFilePage
 export type OpenFileWorkflowState = {
   generation: number;
   active: OpenFileRequest | null;
+  pending: OpenFileRequest[];
 };
 
 export type OpenFileRequest = {
@@ -20,7 +21,12 @@ export type BeginOpenFileRequestResult =
   | { kind: "ready"; state: OpenFileWorkflowState; request: OpenFileRequest };
 
 export type ResolveEditorOpenSuccessResult =
-  | { kind: "loaded"; state: OpenFileWorkflowState; result: OpenFileResult }
+  | {
+      kind: "loaded";
+      state: OpenFileWorkflowState;
+      result: OpenFileResult;
+      activation: "foreground" | "background";
+    }
   | { kind: "stale"; state: OpenFileWorkflowState };
 
 export type ResolveLargeFileWindowSuccessResult =
@@ -28,13 +34,18 @@ export type ResolveLargeFileWindowSuccessResult =
   | { kind: "stale"; state: OpenFileWorkflowState };
 
 export type ResolveOpenFileFailureResult =
-  | { kind: "failed"; state: OpenFileWorkflowState }
+  | {
+      kind: "failed";
+      state: OpenFileWorkflowState;
+      activation: "foreground" | "background";
+    }
   | { kind: "stale"; state: OpenFileWorkflowState };
 
 export function createOpenFileWorkflowState(): OpenFileWorkflowState {
   return {
     generation: 0,
     active: null,
+    pending: [],
   };
 }
 
@@ -70,6 +81,7 @@ export function beginOpenFileRequest({
     state: {
       generation,
       active: request,
+      pending: [...state.pending, request],
     },
     request,
   };
@@ -89,16 +101,23 @@ export function resolveEditorOpenSuccess(
   }
 
   if (
-    !isOpenFileRequestCurrent(state, request, currentConnectionId)
+    !isOpenFileRequestPending(state, request)
+    || currentConnectionId !== request.connectionId
     || result.path !== request.path
   ) {
-    return { kind: "stale", state: clearMatchingOpenFileRequest(state, request) };
+    return { kind: "stale", state: settleOpenFileRequest(state, request) };
+  }
+
+  const foreground = isOpenFileRequestCurrent(state, request, currentConnectionId);
+  if (!foreground && request.kind !== "editorOpen") {
+    return { kind: "stale", state: settleOpenFileRequest(state, request) };
   }
 
   return {
     kind: "loaded",
-    state: clearActiveOpenFileRequest(state),
+    state: settleOpenFileRequest(state, request),
     result,
+    activation: foreground ? "foreground" : "background",
   };
 }
 
@@ -116,12 +135,12 @@ export function resolveLargeFileWindowSuccess(
     !isOpenFileRequestCurrent(state, request, currentConnectionId)
     || result.path !== request.path
   ) {
-    return { kind: "stale", state: clearMatchingOpenFileRequest(state, request) };
+    return { kind: "stale", state: settleOpenFileRequest(state, request) };
   }
 
   return {
     kind: "loaded",
-    state: clearActiveOpenFileRequest(state),
+    state: settleOpenFileRequest(state, request),
     result,
   };
 }
@@ -131,13 +150,22 @@ export function resolveOpenFileFailure(
   request: OpenFileRequest,
   currentConnectionId: string,
 ): ResolveOpenFileFailureResult {
-  if (!isOpenFileRequestCurrent(state, request, currentConnectionId)) {
-    return { kind: "stale", state: clearMatchingOpenFileRequest(state, request) };
+  if (
+    !isOpenFileRequestPending(state, request)
+    || currentConnectionId !== request.connectionId
+  ) {
+    return { kind: "stale", state: settleOpenFileRequest(state, request) };
+  }
+
+  const foreground = isOpenFileRequestCurrent(state, request, currentConnectionId);
+  if (!foreground && request.kind !== "editorOpen") {
+    return { kind: "stale", state: settleOpenFileRequest(state, request) };
   }
 
   return {
     kind: "failed",
-    state: clearActiveOpenFileRequest(state),
+    state: settleOpenFileRequest(state, request),
+    activation: foreground ? "foreground" : "background",
   };
 }
 
@@ -147,6 +175,7 @@ export function invalidateOpenFileRequests(
   return {
     generation: state.generation + 1,
     active: null,
+    pending: [],
   };
 }
 
@@ -161,24 +190,15 @@ export function isOpenFileRequestCurrent(
   );
 }
 
-function clearActiveOpenFileRequest(
-  state: OpenFileWorkflowState,
-): OpenFileWorkflowState {
-  return {
-    ...state,
-    active: null,
-  };
-}
-
-function clearMatchingOpenFileRequest(
+function settleOpenFileRequest(
   state: OpenFileWorkflowState,
   request: OpenFileRequest,
 ): OpenFileWorkflowState {
-  if (!isMatchingOpenFileRequest(state, request)) {
-    return state;
-  }
-
-  return clearActiveOpenFileRequest(state);
+  return {
+    ...state,
+    active: isMatchingOpenFileRequest(state, request) ? null : state.active,
+    pending: state.pending.filter((candidate) => !isSameOpenFileRequest(candidate, request)),
+  };
 }
 
 function isMatchingOpenFileRequest(
@@ -190,5 +210,24 @@ function isMatchingOpenFileRequest(
     && state.active.kind === request.kind
     && state.active.connectionId === request.connectionId
     && state.active.path === request.path
+  );
+}
+
+function isOpenFileRequestPending(
+  state: OpenFileWorkflowState,
+  request: OpenFileRequest,
+) {
+  return state.pending.some((candidate) => isSameOpenFileRequest(candidate, request));
+}
+
+function isSameOpenFileRequest(
+  candidate: OpenFileRequest,
+  request: OpenFileRequest,
+) {
+  return (
+    candidate.generation === request.generation
+    && candidate.kind === request.kind
+    && candidate.connectionId === request.connectionId
+    && candidate.path === request.path
   );
 }

@@ -129,6 +129,44 @@ describe("fileSessionRegistry", () => {
     });
   });
 
+  it("adds completed background opens without changing the active session", () => {
+    const active = openEditorFileInRegistry(
+      createFileSessionRegistry(),
+      openFileResult({ path: "/tmp/active.py" }),
+    );
+    const background = openEditorFileInRegistry(
+      active.state,
+      openFileResult({ path: "/tmp/background.py" }),
+      { activate: false },
+    );
+
+    expect(background.kind).toBe("created");
+    expect(background.state.sessionOrder).toEqual([active.sessionId, background.sessionId]);
+    expect(background.state.activeSessionId).toBe(active.sessionId);
+    expect(activeFileSession(background.state).path).toBe("/tmp/active.py");
+
+    const existing = openEditorFileInRegistry(
+      background.state,
+      openFileResult({ path: "/tmp/background.py" }),
+      { activate: false },
+    );
+    expect(existing.kind).toBe("existing");
+    expect(existing.state).toBe(background.state);
+    expect(existing.state.activeSessionId).toBe(active.sessionId);
+  });
+
+  it("activates a background result when no other tab can own focus", () => {
+    const background = openEditorFileInRegistry(
+      createFileSessionRegistry(),
+      openFileResult({ path: "/tmp/background.py" }),
+      { activate: false },
+    );
+
+    expect(background.kind).toBe("created");
+    expect(background.state.activeSessionId).toBe(background.sessionId);
+    expect(activeFileSession(background.state).path).toBe("/tmp/background.py");
+  });
+
   it("reuses an existing editor session for the same path without overwriting dirty edits", () => {
     let state = createFileSessionRegistry();
     const opened = openEditorFileInRegistry(state, openFileResult({ text: "remote\n" }));

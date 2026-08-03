@@ -242,9 +242,12 @@ describe("largeFilePageController", () => {
       getCurrentConnectionId: () => "conn-1",
     });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       kind: "stale",
-      openFileWorkflow: second.state,
+      openFileWorkflow: {
+        active: second.request,
+        pending: [second.request],
+      },
     });
   });
 
@@ -303,9 +306,12 @@ describe("largeFilePageController", () => {
       getCurrentConnectionId: () => "conn-1",
     });
 
-    expect(staleFailure).toEqual({
+    expect(staleFailure).toMatchObject({
       kind: "stale",
-      openFileWorkflow: newer.state,
+      openFileWorkflow: {
+        active: newer.request,
+        pending: [newer.request],
+      },
     });
   });
 

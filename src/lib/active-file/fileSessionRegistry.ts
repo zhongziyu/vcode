@@ -40,7 +40,17 @@ export type OpenFileSessionRegistryResult =
     state: FileSessionRegistryState;
     sessionId: FileSessionId;
     session: FileSession;
+  }
+  | {
+    kind: "existing";
+    state: FileSessionRegistryState;
+    sessionId: FileSessionId;
+    session: FileSession;
   };
+
+export type OpenFileSessionRegistryOptions = {
+  activate?: boolean;
+};
 
 export type ActivateFileSessionResult =
   | {
@@ -174,15 +184,27 @@ export function findFileSessionId(
 export function openEditorFileInRegistry(
   state: FileSessionRegistryState,
   result: OpenFileResult,
+  options: OpenFileSessionRegistryOptions = {},
 ): OpenFileSessionRegistryResult {
+  const activate = options.activate ?? true;
   const existingSessionId = findFileSessionId(state, result.path, "editor");
   if (existingSessionId) {
-    return activateExistingSession(state, existingSessionId);
+    if (activate) {
+      return activateExistingSession(state, existingSessionId);
+    }
+
+    return {
+      kind: "existing",
+      state,
+      sessionId: existingSessionId,
+      session: state.sessionsById[existingSessionId],
+    };
   }
 
   return addFileSessionToRegistry(
     state,
     openEditorFileSession(createFileSession(), result),
+    activate,
   );
 }
 
@@ -430,14 +452,18 @@ export function applyFileSessionSaveSuccessInRegistry(
 function addFileSessionToRegistry(
   state: FileSessionRegistryState,
   session: FileSession,
+  activate = true,
 ): Extract<OpenFileSessionRegistryResult, { kind: "created" }> {
   const { sessionId, nextSessionOrdinal } = nextFileSessionId(state);
+  const hasActiveSession = Boolean(
+    state.activeSessionId && state.sessionsById[state.activeSessionId],
+  );
 
   return {
     kind: "created",
     state: {
       ...state,
-      activeSessionId: sessionId,
+      activeSessionId: activate || !hasActiveSession ? sessionId : state.activeSessionId,
       sessionOrder: [...state.sessionOrder, sessionId],
       sessionsById: {
         ...state.sessionsById,

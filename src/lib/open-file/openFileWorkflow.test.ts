@@ -16,6 +16,11 @@ import {
   resolveLargeFileWindowSuccess,
   resolveOpenFileFailure,
 } from "./openFileWorkflow";
+import {
+  activeFileSession,
+  createFileSessionRegistry,
+  openEditorFileInRegistry,
+} from "../active-file/fileSessionRegistry";
 
 function metadata(size = 12): RemoteMetadata {
   return {
@@ -78,6 +83,7 @@ describe("openFileWorkflow", () => {
     expect(createOpenFileWorkflowState()).toEqual({
       generation: 0,
       active: null,
+      pending: [],
     });
   });
 
@@ -128,6 +134,7 @@ describe("openFileWorkflow", () => {
       generation: 1,
     });
     expect(opened.state.active).toEqual(opened.request);
+    expect(opened.state.pending).toEqual([opened.request]);
     expect(isOpenFileRequestCurrent(opened.state, opened.request, "conn-1")).toBe(true);
   });
 
@@ -150,10 +157,12 @@ describe("openFileWorkflow", () => {
     );
 
     expect(result.kind).toBe("loaded");
+    expect(result).toMatchObject({ activation: "foreground" });
     expect(result.state.active).toBeNull();
+    expect(result.state.pending).toEqual([]);
   });
 
-  it("treats old editor results as stale after a newer request starts", () => {
+  it("loads older editor results in the background after a newer request starts", () => {
     const first = beginOpenFileRequest({
       state: createOpenFileWorkflowState(),
       kind: "editorOpen",
@@ -174,18 +183,132 @@ describe("openFileWorkflow", () => {
       throw new Error("expected second request");
     }
 
-    const stale = resolveEditorOpenSuccess(
+    const background = resolveEditorOpenSuccess(
       second.state,
       first.request,
       "conn-1",
       openFileResult({ path: "/tmp/a.py" }),
     );
 
-    expect(stale).toEqual({
-      kind: "stale",
-      state: second.state,
+    expect(background).toMatchObject({
+      kind: "loaded",
+      activation: "background",
+      state: {
+        active: second.request,
+        pending: [second.request],
+      },
     });
   });
+
+  it("keeps older editor requests valid when the newer result finishes first", () => {
+    const first = beginOpenFileRequest({
+      state: createOpenFileWorkflowState(),
+      kind: "editorOpen",
+      connectionId: "conn-1",
+      path: "/tmp/a.py",
+    });
+    if (first.kind !== "ready") {
+      throw new Error("expected first request");
+    }
+    const second = beginOpenFileRequest({
+      state: first.state,
+      kind: "editorOpen",
+      connectionId: "conn-1",
+      path: "/tmp/b.py",
+    });
+    if (second.kind !== "ready") {
+      throw new Error("expected second request");
+    }
+
+    const foreground = resolveEditorOpenSuccess(
+      second.state,
+      second.request,
+      "conn-1",
+      openFileResult({ path: "/tmp/b.py" }),
+    );
+    expect(foreground).toMatchObject({
+      kind: "loaded",
+      activation: "foreground",
+      state: {
+        active: null,
+        pending: [first.request],
+      },
+    });
+    if (foreground.kind !== "loaded") {
+      throw new Error("expected foreground result");
+    }
+
+    const background = resolveEditorOpenSuccess(
+      foreground.state,
+      first.request,
+      "conn-1",
+      openFileResult({ path: "/tmp/a.py" }),
+    );
+    expect(background).toMatchObject({
+      kind: "loaded",
+      activation: "background",
+      state: {
+        active: null,
+        pending: [],
+      },
+    });
+  });
+
+  it.each(["older-first", "newer-first"] as const)(
+    "keeps both tabs and the newer request active when results finish %s",
+    (completionOrder) => {
+      const first = beginOpenFileRequest({
+        state: createOpenFileWorkflowState(),
+        kind: "editorOpen",
+        connectionId: "conn-1",
+        path: "/tmp/a.py",
+      });
+      if (first.kind !== "ready") {
+        throw new Error("expected first request");
+      }
+      const second = beginOpenFileRequest({
+        state: first.state,
+        kind: "editorOpen",
+        connectionId: "conn-1",
+        path: "/tmp/b.py",
+      });
+      if (second.kind !== "ready") {
+        throw new Error("expected second request");
+      }
+
+      let workflow = second.state;
+      let registry = createFileSessionRegistry();
+      const requests = completionOrder === "older-first"
+        ? [first.request, second.request]
+        : [second.request, first.request];
+
+      for (const request of requests) {
+        const outcome = resolveEditorOpenSuccess(
+          workflow,
+          request,
+          "conn-1",
+          openFileResult({ path: request.path }),
+        );
+        expect(outcome.kind).toBe("loaded");
+        if (outcome.kind !== "loaded") {
+          throw new Error("expected loaded result");
+        }
+
+        workflow = outcome.state;
+        registry = openEditorFileInRegistry(
+          registry,
+          outcome.result,
+          { activate: outcome.activation === "foreground" },
+        ).state;
+      }
+
+      expect(
+        registry.sessionOrder.map((sessionId) => registry.sessionsById[sessionId].path).sort(),
+      ).toEqual(["/tmp/a.py", "/tmp/b.py"]);
+      expect(activeFileSession(registry).path).toBe("/tmp/b.py");
+      expect(workflow.pending).toEqual([]);
+    },
+  );
 
   it("treats editor results as stale after connection or result path changes", () => {
     const opened = beginOpenFileRequest({
@@ -236,6 +359,7 @@ describe("openFileWorkflow", () => {
 
     expect(stale.kind).toBe("stale");
     expect(stale.state.active).toBeNull();
+    expect(stale.state.pending).toEqual([]);
   });
 
   it("clears current failures but keeps newer requests on stale failures", () => {
@@ -251,6 +375,7 @@ describe("openFileWorkflow", () => {
 
     const failed = resolveOpenFileFailure(opened.state, opened.request, "conn-1");
     expect(failed.kind).toBe("failed");
+    expect(failed).toMatchObject({ activation: "foreground" });
     expect(failed.state.active).toBeNull();
 
     const newer = beginOpenFileRequest({
@@ -263,9 +388,42 @@ describe("openFileWorkflow", () => {
       throw new Error("expected newer open request");
     }
 
-    expect(resolveOpenFileFailure(newer.state, opened.request, "conn-1")).toEqual({
+    expect(resolveOpenFileFailure(newer.state, opened.request, "conn-1")).toMatchObject({
       kind: "stale",
-      state: newer.state,
+      state: {
+        active: newer.request,
+        pending: [newer.request],
+      },
+    });
+  });
+
+  it("settles older editor failures without disturbing the foreground request", () => {
+    const first = beginOpenFileRequest({
+      state: createOpenFileWorkflowState(),
+      kind: "editorOpen",
+      connectionId: "conn-1",
+      path: "/tmp/a.py",
+    });
+    if (first.kind !== "ready") {
+      throw new Error("expected first request");
+    }
+    const second = beginOpenFileRequest({
+      state: first.state,
+      kind: "editorOpen",
+      connectionId: "conn-1",
+      path: "/tmp/b.py",
+    });
+    if (second.kind !== "ready") {
+      throw new Error("expected second request");
+    }
+
+    expect(resolveOpenFileFailure(second.state, first.request, "conn-1")).toMatchObject({
+      kind: "failed",
+      activation: "background",
+      state: {
+        active: second.request,
+        pending: [second.request],
+      },
     });
   });
 
@@ -283,6 +441,7 @@ describe("openFileWorkflow", () => {
     const invalidated = invalidateOpenFileRequests(opened.state);
 
     expect(invalidated.active).toBeNull();
+    expect(invalidated.pending).toEqual([]);
     expect(invalidated.generation).toBe(2);
     expect(isOpenFileRequestCurrent(invalidated, opened.request, "conn-1")).toBe(false);
   });

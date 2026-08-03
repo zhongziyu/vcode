@@ -165,6 +165,10 @@ ratio of suspicious control bytes.
 Each tab is a file session containing path, metadata, encoding, line ending,
 mode, editor text, document/change versions, and dirty state. Monaco model text
 is mirrored separately so inactive tabs preserve undo history and view state.
+Normal editor opens may be pending concurrently. Every request remains valid
+until it settles or the connection is invalidated, while only the newest request
+may take focus. Older successful results add background tabs without replacing
+the active tab, regardless of network completion order.
 
 Saving is correctness-sensitive and stays in Rust:
 

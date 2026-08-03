@@ -2656,10 +2656,16 @@
 
       if (request.kind === "editorReload") {
         applyEditorReloadResult(outcome.result);
+      } else if (outcome.activation === "background") {
+        applyBackgroundOpenFileResult(outcome.result);
       } else {
         applyOpenFileResult(outcome.result);
       }
-      return { kind: "loaded" as const, result: outcome.result };
+      return {
+        kind: "loaded" as const,
+        result: outcome.result,
+        activation: outcome.activation,
+      };
     } catch (error) {
       const failure = resolveOpenFileFailure(openFileWorkflow, request, connectionId);
       openFileWorkflow = failure.state;
@@ -2668,7 +2674,11 @@
         return { kind: "stale" as const };
       }
 
-      return { kind: "failed" as const, message: openFileErrorMessage(error) };
+      return {
+        kind: "failed" as const,
+        message: openFileErrorMessage(error),
+        activation: failure.activation,
+      };
     }
   }
 
@@ -2824,11 +2834,15 @@
     }
 
     if (result.kind === "failed") {
-      status = result.message;
+      if (result.activation === "foreground") {
+        status = result.message;
+      }
       return false;
     }
 
-    status = `Opened ${formatBytes(result.result.metadata.size)}`;
+    if (result.activation === "foreground") {
+      status = `Opened ${formatBytes(result.result.metadata.size)}`;
+    }
     return true;
   }
 
@@ -4248,6 +4262,27 @@
     largeFileWindow = null;
     largeFilePageIndex = 1;
     largeFileScrollTarget = "none";
+  }
+
+  function applyBackgroundOpenFileResult(result: OpenFileResult) {
+    if (!fileSessionRegistry.sessionsById[fileSessionRegistry.activeSessionId]) {
+      applyOpenFileResult(result);
+      return;
+    }
+
+    syncActiveEditorLiveText();
+    const opened = openEditorFileInRegistry(
+      fileSessionRegistry,
+      result,
+      { activate: false },
+    );
+    applyFileSessionRegistry(opened.state, { syncLargeView: false });
+    if (opened.kind !== "created") {
+      return;
+    }
+
+    editorLiveTextState = clearEditorLiveText(editorLiveTextState, opened.sessionId);
+    setFileSessionFeedbackForSession(opened.sessionId, createFileSessionFeedback());
   }
 
   function applyEditorReloadResult(result: OpenFileResult) {
