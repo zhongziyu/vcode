@@ -14,6 +14,7 @@
     createFileTreeModelState,
     currentFileTreeRowIndex,
     fileTreeRowKey as treeRowKey,
+    fileTreeRowIndex,
     findFileTreeParentRowIndex,
     findVisibleFileTreeRow,
     hasLoadedFileTreeChildren,
@@ -27,6 +28,11 @@
     treeItemTabIndex,
     type FileTreeModelState,
   } from "./fileTreeModel";
+  import {
+    FILE_TREE_ROW_HEIGHT,
+    fileTreeScrollTopForIndex,
+    fileTreeVirtualRange,
+  } from "./fileTreeViewport";
   import {
     createBlankTreeContextMenuItems,
     createEntryTreeContextMenuItems,
@@ -64,6 +70,10 @@
   let treeState: FileTreeModelState = createFileTreeModelState();
   let selectedTreeKey = treeState.selectedTreeKey;
   let treeRows: TreeRow[] = treeState.treeRows;
+  let visibleTreeRows: TreeRow[] = [];
+  let visibleTreeStart = 0;
+  let treeScrollTop = 0;
+  let treeViewportHeight = 0;
   let contextMenu: TreeMenu | null = null;
   let activeContextMenuItems: ContextMenuItem[] = [];
   let previousEntries: RemoteEntry[] | null = null;
@@ -72,9 +82,15 @@
   let previousCanNavigateUp = false;
   let previousDirectoryChangeVersion = 0;
   let treeElement: HTMLDivElement | null = null;
+  let treeScrollFrame: number | null = null;
 
   $: selectedTreeKey = treeState.selectedTreeKey;
   $: treeRows = treeState.treeRows;
+  $: {
+    const range = fileTreeVirtualRange(treeRows.length, treeScrollTop, treeViewportHeight);
+    visibleTreeStart = range.start;
+    visibleTreeRows = treeRows.slice(range.start, range.end);
+  }
 
   onMount(() => {
     const handleKeydown = (event: KeyboardEvent) => {
@@ -88,10 +104,19 @@
 
     window.addEventListener("keydown", handleKeydown);
     window.addEventListener("click", handleWindowClick);
+    updateTreeViewportMetrics();
+    const resizeObserver = new ResizeObserver(updateTreeViewportMetrics);
+    if (treeElement) {
+      resizeObserver.observe(treeElement);
+    }
 
     return () => {
       window.removeEventListener("keydown", handleKeydown);
       window.removeEventListener("click", handleWindowClick);
+      resizeObserver.disconnect();
+      if (treeScrollFrame !== null) {
+        cancelAnimationFrame(treeScrollFrame);
+      }
     };
   });
 
@@ -330,10 +355,24 @@
   }
 
   async function focusTreeRow(key: string) {
+    const index = fileTreeRowIndex(treeState, key);
+    if (index < 0 || !treeElement) {
+      return;
+    }
+
+    const nextScrollTop = fileTreeScrollTopForIndex(
+      index,
+      treeElement.scrollTop,
+      treeElement.clientHeight,
+    );
+    if (nextScrollTop !== treeElement.scrollTop) {
+      treeElement.scrollTop = nextScrollTop;
+      treeScrollTop = nextScrollTop;
+    }
+
     await tick();
     const element = findTreeItemElement(key);
     element?.focus({ preventScroll: true });
-    element?.scrollIntoView({ block: "nearest" });
   }
 
   function findTreeItemElement(key: string) {
@@ -344,6 +383,26 @@
     return Array.from(treeElement.querySelectorAll<HTMLElement>(".tree-item")).find(
       (element) => element.dataset.treeKey === key,
     ) ?? null;
+  }
+
+  function handleTreeScroll() {
+    if (treeScrollFrame !== null) {
+      return;
+    }
+
+    treeScrollFrame = requestAnimationFrame(() => {
+      treeScrollFrame = null;
+      updateTreeViewportMetrics();
+    });
+  }
+
+  function updateTreeViewportMetrics() {
+    if (!treeElement) {
+      return;
+    }
+
+    treeScrollTop = treeElement.scrollTop;
+    treeViewportHeight = treeElement.clientHeight;
   }
 
   async function openTreeEntry(entry: RemoteEntry) {
@@ -781,6 +840,7 @@
     role="tree"
     tabindex="-1"
     aria-label="Remote files"
+    onscroll={handleTreeScroll}
     oncontextmenu={openBlankContextMenu}
   >
     {#if !connected}
@@ -788,47 +848,59 @@
     {:else if treeRows.length === 0}
       <div class="empty-tree">No entries</div>
     {:else}
-      {#each treeRows as row, index (treeRowKey(row))}
+      <div
+        class="tree-virtual-space"
+        style={`height: ${treeRows.length * FILE_TREE_ROW_HEIGHT}px`}
+      >
         <div
-          class="tree-item"
-          class:file-row={row.kind === "entry" && row.entry.metadata.kind === "file"}
-          class:parent-row={row.kind === "parent"}
-          class:selected={selectedTreeKey === treeRowKey(row)}
-          style={`--tree-indent: ${row.depth * 16}px`}
-          data-tree-key={treeRowKey(row)}
-          role="treeitem"
-          tabindex={treeItemTabIndex(treeState, treeRowKey(row), index)}
-          aria-level={row.depth + 1}
-          aria-selected={selectedTreeKey === treeRowKey(row)}
-          aria-expanded={row.kind === "entry" && row.entry.metadata.kind === "directory"
-            ? isTreePathExpanded(row.entry.path)
-            : undefined}
-          onclick={(event) => handleTreeItemClick(event, row)}
-          onkeydown={(event) => void handleTreeItemKeydown(event, row)}
-          oncontextmenu={(event) =>
-            row.kind === "entry" ? openEntryContextMenu(event, row.entry) : openBlankContextMenu(event)}
+          class="tree-visible-rows"
+          style={`transform: translateY(${visibleTreeStart * FILE_TREE_ROW_HEIGHT}px)`}
         >
-          {#if row.kind === "parent"}
-            <span class="tree-disclosure-placeholder"></span>
-          {:else if row.entry.metadata.kind === "directory"}
-            <button
-              class="tree-disclosure"
-              class:expanded={isTreePathExpanded(row.entry.path) && !isTreePathLoading(row.entry.path)}
-              type="button"
-              tabindex="-1"
-              title={isTreePathExpanded(row.entry.path) ? "Collapse" : "Expand"}
-              onclick={(event) => toggleTreeDirectory(event, row.entry)}
+          {#each visibleTreeRows as row, index (treeRowKey(row))}
+            <div
+              class="tree-item"
+              class:file-row={row.kind === "entry" && row.entry.metadata.kind === "file"}
+              class:parent-row={row.kind === "parent"}
+              class:selected={selectedTreeKey === treeRowKey(row)}
+              style={`--tree-indent: ${row.depth * 16}px`}
+              data-tree-key={treeRowKey(row)}
+              role="treeitem"
+              tabindex={treeItemTabIndex(treeState, treeRowKey(row), visibleTreeStart + index)}
+              aria-level={row.depth + 1}
+              aria-selected={selectedTreeKey === treeRowKey(row)}
+              aria-expanded={row.kind === "entry" && row.entry.metadata.kind === "directory"
+                ? isTreePathExpanded(row.entry.path)
+                : undefined}
+              onclick={(event) => handleTreeItemClick(event, row)}
+              onkeydown={(event) => void handleTreeItemKeydown(event, row)}
+              oncontextmenu={(event) =>
+                row.kind === "entry"
+                  ? openEntryContextMenu(event, row.entry)
+                  : openBlankContextMenu(event)}
             >
-              {isTreePathLoading(row.entry.path) ? "..." : ">"}
-            </button>
-          {:else}
-            <span class="tree-disclosure-placeholder"></span>
-          {/if}
-          <span class="tree-row">
-            <span class="tree-name">{row.kind === "parent" ? ".." : row.entry.name}</span>
-          </span>
+              {#if row.kind === "parent"}
+                <span class="tree-disclosure-placeholder"></span>
+              {:else if row.entry.metadata.kind === "directory"}
+                <button
+                  class="tree-disclosure"
+                  class:expanded={isTreePathExpanded(row.entry.path) && !isTreePathLoading(row.entry.path)}
+                  type="button"
+                  tabindex="-1"
+                  title={isTreePathExpanded(row.entry.path) ? "Collapse" : "Expand"}
+                  onclick={(event) => toggleTreeDirectory(event, row.entry)}
+                >
+                  {isTreePathLoading(row.entry.path) ? "..." : ">"}
+                </button>
+              {:else}
+                <span class="tree-disclosure-placeholder"></span>
+              {/if}
+              <span class="tree-row">
+                <span class="tree-name">{row.kind === "parent" ? ".." : row.entry.name}</span>
+              </span>
+            </div>
+          {/each}
         </div>
-      {/each}
+      </div>
     {/if}
     {#if connected}
       <div

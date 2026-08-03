@@ -19,6 +19,7 @@ export type FileTreeModelState = {
   childEntriesByPath: Record<string, RemoteEntry[]>;
   loadedTreePathOrder: string[];
   treeRows: TreeRow[];
+  treeRowIndexByKey: Map<string, number>;
 };
 
 export type FileTreeChildrenLoadRequest = {
@@ -48,6 +49,7 @@ export function createFileTreeModelState(): FileTreeModelState {
     childEntriesByPath: {},
     loadedTreePathOrder: [],
     treeRows: [],
+    treeRowIndexByKey: new Map(),
   };
 }
 
@@ -60,9 +62,10 @@ export function rebuildFileTreeRows(
   input: FileTreeModelInput,
 ): FileTreeModelState {
   const rows = buildVisibleTreeRows(input.entries, input.canNavigateUp, state);
+  const treeRowIndexByKey = buildFileTreeRowIndex(rows);
   const pruned = pruneDetachedDirectoryState(state, rows);
   const selectedTreeKey =
-    pruned.selectedTreeKey && findFileTreeRowInRows(rows, pruned.selectedTreeKey)
+    pruned.selectedTreeKey && treeRowIndexByKey.has(pruned.selectedTreeKey)
       ? pruned.selectedTreeKey
       : "";
 
@@ -70,6 +73,7 @@ export function rebuildFileTreeRows(
     ...pruned,
     selectedTreeKey,
     treeRows: rows,
+    treeRowIndexByKey,
   };
 }
 
@@ -265,12 +269,17 @@ export function hasLoadedFileTreeChildren(state: FileTreeModelState, path: strin
 }
 
 export function findVisibleFileTreeRow(state: FileTreeModelState, key: string) {
-  return findFileTreeRowInRows(state.treeRows, key);
+  const index = fileTreeRowIndex(state, key);
+  return index >= 0 ? state.treeRows[index] ?? null : null;
+}
+
+export function fileTreeRowIndex(state: FileTreeModelState, key: string) {
+  return state.treeRowIndexByKey.get(key) ?? -1;
 }
 
 export function currentFileTreeRowIndex(state: FileTreeModelState, fallbackKey = "") {
   const preferredKey = state.selectedTreeKey || fallbackKey;
-  const index = state.treeRows.findIndex((row) => fileTreeRowKey(row) === preferredKey);
+  const index = fileTreeRowIndex(state, preferredKey);
   return index >= 0 ? index : 0;
 }
 
@@ -318,6 +327,16 @@ function buildVisibleTreeRows(
 
   appendTreeRows(entries, 0, rows, state);
   return rows;
+}
+
+function buildFileTreeRowIndex(rows: TreeRow[]) {
+  const indexByKey = new Map<string, number>();
+
+  rows.forEach((row, index) => {
+    indexByKey.set(fileTreeRowKey(row), index);
+  });
+
+  return indexByKey;
 }
 
 function appendTreeRows(
@@ -453,8 +472,4 @@ function enforceLoadedTreePathLimit(
     childEntriesByPath: nextChildEntriesByPath,
     loadedTreePathOrder: nextLoadedTreePathOrder,
   };
-}
-
-function findFileTreeRowInRows(rows: TreeRow[], key: string) {
-  return rows.find((row) => fileTreeRowKey(row) === key) ?? null;
 }

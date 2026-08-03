@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -44,16 +45,18 @@ pub async fn list_dir(sftp: &Arc<Sftp>, path: &str) -> Result<Vec<RemoteEntry>, 
 
     resolve_list_symlink_metadata(sftp, &mut entries, symlink_entries).await;
 
-    entries.sort_by(|left, right| {
-        let left_is_dir = matches!(left.metadata.kind, RemoteFileKind::Directory);
-        let right_is_dir = matches!(right.metadata.kind, RemoteFileKind::Directory);
-
-        right_is_dir
-            .cmp(&left_is_dir)
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-    });
+    sort_directory_entries(&mut entries);
 
     Ok(entries)
+}
+
+fn sort_directory_entries(entries: &mut [RemoteEntry]) {
+    entries.sort_by_cached_key(|entry| {
+        (
+            Reverse(matches!(entry.metadata.kind, RemoteFileKind::Directory)),
+            entry.name.to_lowercase(),
+        )
+    });
 }
 
 async fn resolve_list_symlink_metadata(
@@ -85,6 +88,46 @@ async fn resolve_list_symlink_metadata(
     for (index, metadata) in resolved {
         if let (Some(entry), Some(metadata)) = (entries.get_mut(index), metadata) {
             entry.metadata = metadata;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote_fs::types::RemoteMetadata;
+
+    #[test]
+    fn sorts_directories_first_by_case_folded_name() {
+        let mut entries = vec![
+            entry("zeta.log", RemoteFileKind::File),
+            entry("Zoo", RemoteFileKind::Directory),
+            entry("Alpha.py", RemoteFileKind::File),
+            entry("alpha.py", RemoteFileKind::File),
+            entry("assets", RemoteFileKind::Directory),
+        ];
+
+        sort_directory_entries(&mut entries);
+
+        let names = entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["assets", "Zoo", "Alpha.py", "alpha.py", "zeta.log"]);
+    }
+
+    fn entry(name: &str, kind: RemoteFileKind) -> RemoteEntry {
+        RemoteEntry {
+            path: format!("/work/{name}"),
+            name: name.to_string(),
+            metadata: RemoteMetadata {
+                kind,
+                size: 0,
+                mtime_ms: None,
+                permissions: None,
+                uid: None,
+                gid: None,
+            },
         }
     }
 }

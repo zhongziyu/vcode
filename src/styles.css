@@ -548,6 +548,18 @@ textarea {
   font-size: 12px;
 }
 
+.tree-virtual-space {
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+}
+
+.tree-visible-rows {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+}
+
 .tree-item {
   display: flex;
   flex: 0 0 28px;

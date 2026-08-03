@@ -7,6 +7,7 @@ import {
   createFileTreeModelState,
   currentFileTreeRowIndex,
   fileTreeRowKey,
+  fileTreeRowIndex,
   findFileTreeParentRowIndex,
   hasLoadedFileTreeChildren,
   isFileTreeChildrenLoadCurrent,
@@ -63,6 +64,9 @@ describe("fileTreeModel", () => {
 
     expect(rowKeys(state.treeRows)).toEqual([parentTreeKey, src.path, main.path, readme.path]);
     expect(state.treeRows.find((row) => fileTreeRowKey(row) === main.path)?.depth).toBe(1);
+    expect(fileTreeRowIndex(state, parentTreeKey)).toBe(0);
+    expect(fileTreeRowIndex(state, main.path)).toBe(2);
+    expect(fileTreeRowIndex(state, "/work/missing.py")).toBe(-1);
   });
 
   it("resets expansion and selection for a new directory view", () => {
