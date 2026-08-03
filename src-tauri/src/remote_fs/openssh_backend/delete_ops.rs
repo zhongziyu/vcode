@@ -32,7 +32,7 @@ pub async fn delete_entry(sftp: &Arc<Sftp>, path: &str) -> Result<RemoteEntry, C
                 .map_err(|error| delete_sftp_error("delete file", &target_path, error))?;
         }
         RemoteFileKind::Directory => {
-            delete_directory_recursive(sftp, &target_path).await?;
+            return Err(direct_directory_delete_error(&target_path));
         }
         RemoteFileKind::Other => {
             return Err(remote_fs_error(format!(
@@ -46,6 +46,12 @@ pub async fn delete_entry(sftp: &Arc<Sftp>, path: &str) -> Result<RemoteEntry, C
         name,
         metadata,
     })
+}
+
+fn direct_directory_delete_error(path: &str) -> CommandError {
+    remote_fs_error(format!(
+        "Cannot delete folder {path} directly; use the confirmed delete task"
+    ))
 }
 
 pub async fn run_delete_task_scan<F>(
@@ -148,90 +154,6 @@ where
             failed
         }
     }
-}
-
-async fn delete_directory_recursive(sftp: &Arc<Sftp>, root_path: &str) -> Result<(), CommandError> {
-    let mut directories_to_visit = vec![root_path.to_string()];
-    let mut directories_to_remove = Vec::new();
-    let mut files_to_remove = Vec::new();
-
-    while let Some(directory_path) = directories_to_visit.pop() {
-        let mut fs = sftp.fs();
-        let metadata = metadata_to_remote(
-            fs.symlink_metadata(Path::new(&directory_path))
-                .await
-                .map_err(|error| delete_sftp_error("inspect entry", &directory_path, error))?,
-        );
-
-        match metadata.kind {
-            RemoteFileKind::File | RemoteFileKind::Symlink => {
-                files_to_remove.push(directory_path);
-                continue;
-            }
-            RemoteFileKind::Directory => {}
-            RemoteFileKind::Other => {
-                return Err(remote_fs_error(format!(
-                    "cannot delete {directory_path}; unsupported entry type"
-                )));
-            }
-        }
-
-        let dir = fs
-            .open_dir(Path::new(&directory_path))
-            .await
-            .map_err(|error| delete_sftp_error("read folder", &directory_path, error))?;
-        let read_dir = dir.read_dir();
-        pin_mut!(read_dir);
-        directories_to_remove.push(directory_path.clone());
-
-        while let Some(entry) = read_dir.next().await {
-            let entry =
-                entry.map_err(|error| delete_sftp_error("read folder", &directory_path, error))?;
-            let name = entry.filename().to_string_lossy().to_string();
-
-            if name == "." || name == ".." {
-                continue;
-            }
-
-            let child_path = join_remote_path(&directory_path, &name);
-            let mut fs = sftp.fs();
-            let metadata = metadata_to_remote(
-                fs.symlink_metadata(Path::new(&child_path))
-                    .await
-                    .map_err(|error| delete_sftp_error("inspect entry", &child_path, error))?,
-            );
-
-            match metadata.kind {
-                RemoteFileKind::File | RemoteFileKind::Symlink => {
-                    files_to_remove.push(child_path);
-                }
-                RemoteFileKind::Directory => {
-                    directories_to_visit.push(child_path);
-                }
-                RemoteFileKind::Other => {
-                    return Err(remote_fs_error(format!(
-                        "cannot delete {child_path}; unsupported entry type"
-                    )));
-                }
-            }
-        }
-    }
-
-    for file_path in files_to_remove {
-        let mut fs = sftp.fs();
-        fs.remove_file(Path::new(&file_path))
-            .await
-            .map_err(|error| delete_sftp_error("delete file", &file_path, error))?;
-    }
-
-    for directory_path in directories_to_remove.iter().rev() {
-        let mut fs = sftp.fs();
-        fs.remove_dir(Path::new(directory_path))
-            .await
-            .map_err(|error| delete_sftp_error("delete folder", directory_path, error))?;
-    }
-
-    Ok(())
 }
 
 async fn delete_directory_recursive_for_task<F>(
@@ -411,4 +333,19 @@ async fn symlink_metadata_for_delete(
             .await
             .map_err(|error| delete_sftp_error("inspect entry", path, error))?,
     ))
+}
+
+#[cfg(test)]
+mod direct_delete_tests {
+    use super::direct_directory_delete_error;
+
+    #[test]
+    fn directs_folders_to_the_confirmed_delete_task() {
+        let error = direct_directory_delete_error("/work/output");
+
+        assert_eq!(
+            error.to_string(),
+            "Cannot delete folder /work/output directly; use the confirmed delete task"
+        );
+    }
 }

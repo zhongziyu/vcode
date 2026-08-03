@@ -80,17 +80,26 @@ pub async fn run_connect_host(
                     return;
                 }
 
-                state
+                match state
                     .insert_connection(connection_id.clone(), task_host_alias.clone(), sftp)
-                    .await;
-
-                ConnectAttemptFinished {
-                    attempt_id: task_attempt_id.clone(),
-                    host_alias: task_host_alias.clone(),
-                    status: ConnectAttemptStatus::Connected,
-                    connection_id: Some(connection_id),
-                    root_path: Some(".".to_string()),
-                    error: None,
+                    .await
+                {
+                    Ok(()) => ConnectAttemptFinished {
+                        attempt_id: task_attempt_id.clone(),
+                        host_alias: task_host_alias.clone(),
+                        status: ConnectAttemptStatus::Connected,
+                        connection_id: Some(connection_id),
+                        root_path: Some(".".to_string()),
+                        error: None,
+                    },
+                    Err(error) => ConnectAttemptFinished {
+                        attempt_id: task_attempt_id.clone(),
+                        host_alias: task_host_alias.clone(),
+                        status: ConnectAttemptStatus::Failed,
+                        connection_id: None,
+                        root_path: None,
+                        error: Some(error.to_string()),
+                    },
                 }
             }
             Err(error) => {
@@ -141,7 +150,10 @@ pub async fn connect_host(
 
     state
         .insert_connection(connection_id.clone(), host_alias.clone(), sftp)
-        .await;
+        .await
+        .map_err(|error| CommandError::RemoteFs {
+            message: error.to_string(),
+        })?;
 
     Ok(ConnectResult {
         connection_id,
@@ -179,20 +191,11 @@ pub async fn start_agent_session(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<AgentStarted, CommandError> {
-    let host_alias = state
-        .connection_host_alias(&connection_id)
+    let agent_id = uuid::Uuid::new_v4().to_string();
+    let (_, host_alias) = state
+        .register_agent(agent_id.clone(), connection_id.clone(), cwd.clone())
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
-    let agent_id = uuid::Uuid::new_v4().to_string();
-
-    state
-        .create_agent(
-            agent_id.clone(),
-            connection_id,
-            host_alias.clone(),
-            cwd.clone(),
-        )
-        .await;
     let process = match AgentProcess::spawn_remote_codex(
         agent_id.clone(),
         host_alias,
@@ -439,21 +442,14 @@ pub async fn start_download_entry(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<DownloadTaskStarted, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
-        .await
-        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
-    let host_alias = state
-        .connection_host_alias(&connection_id)
-        .await
-        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let task_id = uuid::Uuid::new_v4().to_string();
     let cancel_token = DownloadTaskCancelToken::new();
     let snapshot = DownloadTaskSnapshot::new(task_id.clone(), connection_id.clone(), path.clone());
 
-    state
-        .create_download_task(snapshot.clone(), cancel_token.clone())
-        .await;
+    let (sftp, host_alias) = state
+        .register_download_task(snapshot.clone(), cancel_token.clone())
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
 
     let snapshot_tx = spawn_download_task_snapshot_updater(app);
     let task_sftp = sftp;
@@ -524,17 +520,14 @@ pub async fn start_delete_entry(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<DeleteTaskStarted, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
-        .await
-        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let task_id = uuid::Uuid::new_v4().to_string();
     let cancel_token = DeleteTaskCancelToken::new();
     let snapshot = DeleteTaskSnapshot::new(task_id.clone(), connection_id.clone(), path.clone());
 
-    state
-        .create_delete_task(snapshot.clone(), cancel_token.clone())
-        .await;
+    let sftp = state
+        .register_delete_task(snapshot.clone(), cancel_token.clone())
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
 
     let snapshot_tx = spawn_delete_task_snapshot_updater(app.clone());
 
@@ -720,16 +713,13 @@ pub async fn start_terminal(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<TerminalStarted, CommandError> {
-    let host_alias = state
-        .connection_host_alias(&connection_id)
-        .await
-        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let terminal_id = uuid::Uuid::new_v4().to_string();
     let size = TerminalSize::clamped(cols, rows);
 
-    state
-        .create_terminal(terminal_id.clone(), connection_id, host_alias.clone(), size)
-        .await;
+    let (_, host_alias) = state
+        .register_terminal(terminal_id.clone(), connection_id.clone(), size)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let process = match TerminalProcess::spawn_ssh(
         terminal_id.clone(),
         host_alias,

@@ -7,6 +7,7 @@ use tokio::sync::RwLock;
 use crate::agent::manager::AgentState;
 use crate::agent::process::{AgentProcess, AgentWriter};
 use crate::agent::types::{AgentOutput, AgentOutputDrain, AgentOutputStream, AgentSnapshot};
+use crate::app::connection_manager::{ActiveConnectionError, ConnectionManager};
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
 use crate::remote_fs::download_task::{
     DownloadTaskCancelToken, DownloadTaskPhase, DownloadTaskSnapshot,
@@ -17,19 +18,12 @@ use crate::terminal::types::{TerminalOutput, TerminalOutputDrain, TerminalSize, 
 
 #[derive(Default)]
 pub struct AppState {
-    pub connections: RwLock<HashMap<String, ConnectionState>>,
+    connections: ConnectionManager<Sftp>,
     pub connect_attempts: RwLock<HashMap<String, ConnectAttemptState>>,
     pub delete_tasks: RwLock<HashMap<String, DeleteTaskState>>,
     pub download_tasks: RwLock<HashMap<String, DownloadTaskState>>,
     pub terminals: RwLock<HashMap<String, TerminalState>>,
     pub agents: RwLock<HashMap<String, AgentState>>,
-}
-
-#[allow(dead_code)]
-pub struct ConnectionState {
-    pub id: String,
-    pub host_alias: String,
-    pub sftp: Arc<Sftp>,
 }
 
 #[allow(dead_code)]
@@ -60,39 +54,39 @@ pub struct DownloadTaskState {
 }
 
 impl AppState {
-    pub async fn insert_connection(&self, id: String, host_alias: String, sftp: Sftp) {
-        self.connections.write().await.insert(
-            id.clone(),
-            ConnectionState {
-                id,
-                host_alias,
-                sftp: Arc::new(sftp),
-            },
-        );
+    pub async fn insert_connection(
+        &self,
+        id: String,
+        host_alias: String,
+        sftp: Sftp,
+    ) -> Result<(), ActiveConnectionError> {
+        self.connections.insert_open(id, host_alias, sftp).await
     }
 
     pub async fn sftp(&self, id: &str) -> Option<Arc<Sftp>> {
         self.connections
-            .read()
+            .open(id)
             .await
-            .get(id)
-            .map(|connection| Arc::clone(&connection.sftp))
+            .map(|connection| connection.resource)
     }
 
     pub async fn connection_host_alias(&self, id: &str) -> Option<String> {
         self.connections
-            .read()
+            .open(id)
             .await
-            .get(id)
-            .map(|connection| connection.host_alias.clone())
+            .map(|connection| connection.host_alias)
     }
 
     pub async fn remove_connection(&self, id: &str) -> bool {
+        if self.connections.begin_close(id).await.is_none() {
+            return false;
+        }
+
         self.cancel_delete_tasks_for_connection(id).await;
         self.cancel_download_tasks_for_connection(id).await;
         self.stop_terminals_for_connection(id).await;
         self.stop_agents_for_connection(id).await;
-        self.connections.write().await.remove(id).is_some()
+        self.connections.finish_close(id).await
     }
 
     pub async fn create_connect_attempt(&self, id: String, host_alias: String) {
@@ -140,7 +134,18 @@ impl AppState {
         }
     }
 
-    pub async fn create_delete_task(
+    pub async fn register_delete_task(
+        &self,
+        snapshot: DeleteTaskSnapshot,
+        cancel_token: DeleteTaskCancelToken,
+    ) -> Option<Arc<Sftp>> {
+        let connection = self.connections.open_guard(&snapshot.connection_id).await?;
+        let sftp = connection.resource();
+        self.insert_delete_task(snapshot, cancel_token).await;
+        Some(sftp)
+    }
+
+    async fn insert_delete_task(
         &self,
         snapshot: DeleteTaskSnapshot,
         cancel_token: DeleteTaskCancelToken,
@@ -156,6 +161,15 @@ impl AppState {
                 handle: None,
             },
         );
+    }
+
+    #[cfg(test)]
+    async fn create_delete_task(
+        &self,
+        snapshot: DeleteTaskSnapshot,
+        cancel_token: DeleteTaskCancelToken,
+    ) {
+        self.insert_delete_task(snapshot, cancel_token).await;
     }
 
     pub async fn start_delete_task(&self, id: &str, handle: JoinHandle<()>) -> bool {
@@ -232,7 +246,19 @@ impl AppState {
         tasks.remove(id).is_some()
     }
 
-    pub async fn create_download_task(
+    pub async fn register_download_task(
+        &self,
+        snapshot: DownloadTaskSnapshot,
+        cancel_token: DownloadTaskCancelToken,
+    ) -> Option<(Arc<Sftp>, String)> {
+        let connection = self.connections.open_guard(&snapshot.connection_id).await?;
+        let sftp = connection.resource();
+        let host_alias = connection.host_alias().to_string();
+        self.insert_download_task(snapshot, cancel_token).await;
+        Some((sftp, host_alias))
+    }
+
+    async fn insert_download_task(
         &self,
         snapshot: DownloadTaskSnapshot,
         cancel_token: DownloadTaskCancelToken,
@@ -248,6 +274,15 @@ impl AppState {
                 handle: None,
             },
         );
+    }
+
+    #[cfg(test)]
+    async fn create_download_task(
+        &self,
+        snapshot: DownloadTaskSnapshot,
+        cancel_token: DownloadTaskCancelToken,
+    ) {
+        self.insert_download_task(snapshot, cancel_token).await;
     }
 
     pub async fn start_download_task(&self, id: &str, handle: JoinHandle<()>) -> bool {
@@ -300,7 +335,21 @@ impl AppState {
         tasks.remove(id).is_some()
     }
 
-    pub async fn create_terminal(
+    pub async fn register_terminal(
+        &self,
+        id: String,
+        connection_id: String,
+        size: TerminalSize,
+    ) -> Option<(TerminalSnapshot, String)> {
+        let connection = self.connections.open_guard(&connection_id).await?;
+        let host_alias = connection.host_alias().to_string();
+        let snapshot = self
+            .insert_terminal(id, connection_id, host_alias.clone(), size)
+            .await;
+        Some((snapshot, host_alias))
+    }
+
+    async fn insert_terminal(
         &self,
         id: String,
         connection_id: String,
@@ -311,6 +360,18 @@ impl AppState {
         let snapshot = terminal.snapshot();
         self.terminals.write().await.insert(id, terminal);
         snapshot
+    }
+
+    #[cfg(test)]
+    async fn create_test_terminal(
+        &self,
+        id: String,
+        connection_id: String,
+        host_alias: String,
+        size: TerminalSize,
+    ) -> TerminalSnapshot {
+        self.insert_terminal(id, connection_id, host_alias, size)
+            .await
     }
 
     pub async fn terminal_snapshot(&self, id: &str) -> Option<TerminalSnapshot> {
@@ -396,7 +457,21 @@ impl AppState {
             .map(|terminal| terminal.is_active())
     }
 
-    pub async fn create_agent(
+    pub async fn register_agent(
+        &self,
+        id: String,
+        connection_id: String,
+        cwd: String,
+    ) -> Option<(AgentSnapshot, String)> {
+        let connection = self.connections.open_guard(&connection_id).await?;
+        let host_alias = connection.host_alias().to_string();
+        let snapshot = self
+            .insert_agent(id, connection_id, host_alias.clone(), cwd)
+            .await;
+        Some((snapshot, host_alias))
+    }
+
+    async fn insert_agent(
         &self,
         id: String,
         connection_id: String,
@@ -407,6 +482,17 @@ impl AppState {
         let snapshot = agent.snapshot();
         self.agents.write().await.insert(id, agent);
         snapshot
+    }
+
+    #[cfg(test)]
+    async fn create_test_agent(
+        &self,
+        id: String,
+        connection_id: String,
+        host_alias: String,
+        cwd: String,
+    ) -> AgentSnapshot {
+        self.insert_agent(id, connection_id, host_alias, cwd).await
     }
 
     #[allow(dead_code)]
@@ -733,7 +819,7 @@ mod tests {
         let state = AppState::default();
 
         let snapshot = state
-            .create_terminal(
+            .create_test_terminal(
                 "term-1".to_string(),
                 "connection-1".to_string(),
                 "dev".to_string(),
@@ -752,7 +838,7 @@ mod tests {
     async fn resizes_terminal_sessions_with_clamped_dimensions() {
         let state = AppState::default();
         state
-            .create_terminal(
+            .create_test_terminal(
                 "term-1".to_string(),
                 "connection-1".to_string(),
                 "dev".to_string(),
@@ -777,7 +863,7 @@ mod tests {
     async fn stops_and_removes_terminal_sessions() {
         let state = AppState::default();
         state
-            .create_terminal(
+            .create_test_terminal(
                 "term-1".to_string(),
                 "connection-1".to_string(),
                 "dev".to_string(),
@@ -796,7 +882,7 @@ mod tests {
     async fn finishes_and_retains_terminal_sessions_for_output_drain() {
         let state = AppState::default();
         state
-            .create_terminal(
+            .create_test_terminal(
                 "term-1".to_string(),
                 "connection-1".to_string(),
                 "dev".to_string(),
@@ -821,7 +907,7 @@ mod tests {
     async fn drains_terminal_output_after_serial() {
         let state = AppState::default();
         state
-            .create_terminal(
+            .create_test_terminal(
                 "term-1".to_string(),
                 "connection-1".to_string(),
                 "dev".to_string(),
@@ -852,7 +938,7 @@ mod tests {
     async fn removes_terminals_for_disconnected_connections() {
         let state = AppState::default();
         state
-            .create_terminal(
+            .create_test_terminal(
                 "term-1".to_string(),
                 "connection-1".to_string(),
                 "dev".to_string(),
@@ -860,7 +946,7 @@ mod tests {
             )
             .await;
         state
-            .create_terminal(
+            .create_test_terminal(
                 "term-2".to_string(),
                 "connection-2".to_string(),
                 "prod".to_string(),
@@ -878,7 +964,7 @@ mod tests {
     async fn stores_agent_sessions_and_buffers_output() {
         let state = AppState::default();
         let snapshot = state
-            .create_agent(
+            .create_test_agent(
                 "agent-1".to_string(),
                 "connection-1".to_string(),
                 "dev".to_string(),
@@ -914,7 +1000,7 @@ mod tests {
     async fn removes_agents_for_disconnected_connections() {
         let state = AppState::default();
         state
-            .create_agent(
+            .create_test_agent(
                 "agent-1".to_string(),
                 "connection-1".to_string(),
                 "dev".to_string(),
@@ -922,7 +1008,7 @@ mod tests {
             )
             .await;
         state
-            .create_agent(
+            .create_test_agent(
                 "agent-2".to_string(),
                 "connection-2".to_string(),
                 "prod".to_string(),

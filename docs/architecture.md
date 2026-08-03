@@ -60,7 +60,8 @@ The Rust command surface is registered in `src-tauri/src/lib.rs`.
 
 | Module | Responsibility |
 | --- | --- |
-| `app/state.rs` | Registries for connections, connect attempts, tasks, terminals, and agents |
+| `app/connection_manager.rs` | Single active connection and `Open -> Closing` registration boundary |
+| `app/state.rs` | Registries for connect attempts, tasks, terminals, and agents |
 | `app/commands.rs` | Coarse Tauri commands and resource ownership checks |
 | `app/local_open.rs` | Restricted opening of local download directories |
 | `ssh/` | SSH host discovery and SFTP connection creation |
@@ -69,13 +70,17 @@ The Rust command surface is registered in `src-tauri/src/lib.rs`.
 | `agent/` | Remote Codex discovery, process lifecycle, JSON-RPC byte transport |
 | `platform.rs` | Linux WebKitGTK setup, including local development proxy isolation |
 
-Backend resources carry a `connection_id`. Disconnecting a connection cancels
-its delete/download tasks, stops its terminals and Codex processes, and then
-removes its SFTP handle.
+Backend resources carry a `connection_id`. Long-lived delete/download tasks,
+terminals, and Codex processes are registered while holding an open-connection
+guard. Disconnect first marks the connection Closing, which blocks new SFTP
+access and waits for any registration guard to finish, then requests task
+cancellation, stops processes, and removes the SFTP handle.
 
 ## Connection Lifecycle
 
-Only one connection is presented as active in the frontend.
+Only one connection is allowed by both the frontend and the backend. A second
+SFTP connection cannot be published until the previous connection has finished
+Closing.
 
 ```text
 idle -> starting -> connecting -> connected
@@ -103,6 +108,19 @@ host disconnects but the target fails, the app remains explicitly disconnected.
 Connection attempts, directory loads, file opens, saves, and Codex requests use
 generation/request identifiers. A late result is ignored unless it still
 matches the captured connection, path, session, and generation.
+
+The backend connection lifecycle is deliberately smaller than the frontend
+workflow:
+
+```text
+Open -> Closing -> removed
+```
+
+`Open` permits SFTP access and long-lived resource registration. `Closing`
+rejects both. A one-shot SFTP command that cloned the open handle before Closing
+may finish while disconnect cleanup runs; frontend generation checks prevent its
+late result from entering a new connection. Delete/download workers receive a
+cancellation request, but disconnect does not yet await every worker handle.
 
 ## Remote File Tree
 
@@ -180,6 +198,11 @@ The execution walks the full tree, checks cancellation between operations,
 removes files and symlinks as entries, and removes directories after their
 children. It never follows a symlink target. Root-like and traversal-shaped
 destructive paths are rejected in Rust.
+
+The direct `delete_entry` backend command accepts only regular files and
+symlinks. It rejects directories, so recursive deletion cannot bypass the
+preview and confirmed delete-task transition even if a caller skips the normal
+frontend workflow.
 
 Downloads are written below `~/Downloads/vcode/<host>/`. Existing local names
 are not overwritten; unique suffixes are generated instead. Directory downloads
