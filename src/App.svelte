@@ -82,16 +82,12 @@
     type DeleteWorkspaceViewState,
   } from "./lib/tree/deleteWorkspaceController";
   import {
-    canStopDownloadTask,
-    downloadTaskCompletionLabel,
-    downloadTaskProgressLabel,
-    isDownloadTaskTerminal,
-  } from "./lib/tree/downloadTaskProgressModel";
-  import {
-    hasActiveDownload,
-    upsertDownloadRecord,
-    type DownloadRecord,
-  } from "./lib/downloads/downloadHistoryModel";
+    createDownloadWorkspaceController,
+    createDownloadWorkspaceState,
+    createDownloadWorkspaceViewState,
+    type DownloadWorkspaceState,
+    type DownloadWorkspaceViewState,
+  } from "./lib/downloads/downloadWorkspaceController";
   import {
     largeFileTotalPages,
   } from "./lib/large-file/largeFileModel";
@@ -311,8 +307,6 @@
     resolve: (choice: LargeFileChoice) => void;
   };
 
-  const DOWNLOAD_TASK_INITIAL_POLL_MS = 100;
-  const DOWNLOAD_TASK_POLL_MS = 400;
   let connectionWorkspace: ConnectionWorkspaceState = createConnectionWorkspaceState();
   let appInfo = connectionWorkspace.appInfo;
   let hosts = connectionWorkspace.hosts;
@@ -456,12 +450,10 @@
   let deleteWorkspaceView: DeleteWorkspaceViewState = createDeleteWorkspaceViewState(
     deleteWorkspace,
   );
-  let downloadTaskSnapshot: DownloadTaskSnapshot | null = null;
-  let downloadTaskTerminalHandledTaskId = "";
-  let downloadTaskPollTimer: ReturnType<typeof window.setTimeout> | null = null;
-  let downloadHistory: DownloadRecord[] = [];
-  let downloadUnreadCount = 0;
-  let downloadPanelOpen = false;
+  let downloadWorkspace: DownloadWorkspaceState = createDownloadWorkspaceState();
+  let downloadWorkspaceView: DownloadWorkspaceViewState = createDownloadWorkspaceViewState(
+    downloadWorkspace,
+  );
   let editorComponent: { getText: () => string } | null = null;
   let editorDocumentVersion = fileSession.editorDocumentVersion;
   let editorSessionIds: FileSessionId[] = [];
@@ -478,8 +470,6 @@
   let resizingAgentPanel = false;
   let terminalHeight = DEFAULT_TERMINAL_HEIGHT;
   let resizingTerminal = false;
-  let downloadTaskCanStop = false;
-  let downloadsActive = false;
 
   let largeFileController: ReturnType<typeof createLargeFileWorkspaceController>;
   const fileController = createFileWorkspaceController({
@@ -559,6 +549,28 @@
     setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
     clearTimeout: (timerId) => window.clearTimeout(timerId),
   });
+  const downloadController = createDownloadWorkspaceController({
+    getWorkspace: () => downloadWorkspace,
+    setWorkspace: (nextWorkspace) => {
+      downloadWorkspace = nextWorkspace;
+    },
+    getContext: () => ({
+      connectionId: connectionWorkspace.directory.connectionId,
+      busy: isAppOperationBusy(appOperation),
+    }),
+    startDownloadEntry,
+    getDownloadTask,
+    cancelDownloadTask,
+    dismissDownloadTask,
+    openDownloadFolder,
+    setStatus: (message) => {
+      status = message;
+    },
+    errorMessage,
+    now: Date.now,
+    setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
+    clearTimeout: (timerId) => window.clearTimeout(timerId),
+  });
 
   $: appInfo = connectionWorkspace.appInfo;
   $: hosts = connectionWorkspace.hosts;
@@ -604,8 +616,7 @@
   $: canStopConnection = connectionWorkspaceCanStop(connectionWorkspace);
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
   $: deleteWorkspaceView = createDeleteWorkspaceViewState(deleteWorkspace);
-  $: downloadTaskCanStop = canStopDownloadTask(downloadTaskSnapshot);
-  $: downloadsActive = hasActiveDownload(downloadHistory);
+  $: downloadWorkspaceView = createDownloadWorkspaceViewState(downloadWorkspace);
   $: editorToolbarState = createEditorToolbarState({
     session: fileSession,
     registry: fileSessionRegistry,
@@ -652,8 +663,8 @@
     restoreTerminalHeight();
 
     const handleKeydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && downloadPanelOpen) {
-        downloadPanelOpen = false;
+      if (event.key === "Escape" && downloadWorkspace.panelOpen) {
+        downloadController.closePanel();
         return;
       }
 
@@ -670,7 +681,7 @@
       }
     };
     const handleWindowPointerDown = (event: PointerEvent) => {
-      if (!downloadPanelOpen || !downloadsMenuElement) {
+      if (!downloadWorkspace.panelOpen || !downloadsMenuElement) {
         return;
       }
 
@@ -678,7 +689,7 @@
         return;
       }
 
-      downloadPanelOpen = false;
+      downloadController.closePanel();
     };
     let alive = true;
     let unlistenClose: (() => void) | undefined;
@@ -702,7 +713,7 @@
       })
       .catch(() => {});
     void listen<DownloadTaskSnapshot>("download_task_progress", (event) => {
-      void handleDownloadTaskProgress(event.payload);
+      void downloadController.handleProgress(event.payload);
     })
       .then((unlisten) => {
         if (!alive) {
@@ -1182,188 +1193,6 @@
     } finally {
       finishOperation(operation);
     }
-  }
-
-  async function downloadRemoteEntry(entry: RemoteEntry) {
-    if (!connectionId || busy) {
-      return;
-    }
-
-    if (downloadTaskSnapshot && !isDownloadTaskTerminal(downloadTaskSnapshot)) {
-      status = "A download is already running";
-      return;
-    }
-
-    if (entry.metadata.kind !== "file" && entry.metadata.kind !== "directory") {
-      status = "Only files and folders can be downloaded";
-      return;
-    }
-
-    status = `Downloading ${entry.name}`;
-
-    try {
-      const started = await startDownloadEntry(connectionId, entry.path);
-      downloadTaskSnapshot = started.snapshot;
-      downloadTaskTerminalHandledTaskId = "";
-      recordDownloadSnapshot(started.snapshot);
-      status = downloadTaskProgressLabel(started.snapshot);
-      await handleDownloadTaskProgress(started.snapshot);
-      await syncDownloadTaskSnapshot(started.taskId);
-    } catch (error) {
-      status = errorMessage(error);
-    }
-  }
-
-  async function cancelActiveDownloadTask() {
-    if (!downloadTaskSnapshot || !downloadTaskCanStop) {
-      return;
-    }
-
-    try {
-      const snapshot = await cancelDownloadTask(downloadTaskSnapshot.taskId);
-      await handleDownloadTaskProgress(snapshot);
-    } catch (error) {
-      status = errorMessage(error);
-    }
-  }
-
-  async function syncDownloadTaskSnapshot(taskId: string) {
-    try {
-      const snapshot = await getDownloadTask(taskId);
-      await handleDownloadTaskProgress(snapshot);
-    } catch (error) {
-      if (downloadTaskSnapshot?.taskId === taskId) {
-        status = errorMessage(error);
-      }
-    }
-  }
-
-  function scheduleDownloadTaskPoll(taskId: string, delay = DOWNLOAD_TASK_POLL_MS) {
-    if (downloadTaskPollTimer !== null) {
-      return;
-    }
-
-    downloadTaskPollTimer = window.setTimeout(() => {
-      downloadTaskPollTimer = null;
-      void pollDownloadTaskSnapshot(taskId);
-    }, delay);
-  }
-
-  function stopDownloadTaskPoll() {
-    if (downloadTaskPollTimer !== null) {
-      window.clearTimeout(downloadTaskPollTimer);
-      downloadTaskPollTimer = null;
-    }
-  }
-
-  async function pollDownloadTaskSnapshot(taskId: string) {
-    if (
-      !downloadTaskSnapshot
-      || downloadTaskSnapshot.taskId !== taskId
-      || isDownloadTaskTerminal(downloadTaskSnapshot)
-    ) {
-      return;
-    }
-
-    try {
-      const snapshot = await getDownloadTask(taskId);
-      await handleDownloadTaskProgress(snapshot);
-    } catch (error) {
-      if (downloadTaskSnapshot?.taskId === taskId) {
-        status = errorMessage(error);
-        scheduleDownloadTaskPoll(taskId, DOWNLOAD_TASK_POLL_MS * 2);
-      }
-    }
-  }
-
-  async function handleDownloadTaskProgress(snapshot: DownloadTaskSnapshot) {
-    if (!downloadTaskSnapshot || snapshot.taskId !== downloadTaskSnapshot.taskId) {
-      return;
-    }
-
-    downloadTaskSnapshot = snapshot;
-    recordDownloadSnapshot(snapshot);
-    status = downloadTaskProgressLabel(snapshot);
-
-    if (!isDownloadTaskTerminal(snapshot)) {
-      scheduleDownloadTaskPoll(snapshot.taskId, downloadTaskPollDelay(snapshot));
-      return;
-    }
-
-    stopDownloadTaskPoll();
-
-    if (downloadTaskTerminalHandledTaskId === snapshot.taskId) {
-      return;
-    }
-
-    downloadTaskTerminalHandledTaskId = snapshot.taskId;
-    status = downloadTaskCompletionLabel(snapshot);
-    await dismissDownloadTaskSafely(snapshot.taskId);
-    downloadTaskSnapshot = null;
-    downloadTaskTerminalHandledTaskId = "";
-  }
-
-  function recordDownloadSnapshot(snapshot: DownloadTaskSnapshot) {
-    const isNewDownload = !downloadHistory.some((record) => record.taskId === snapshot.taskId);
-    downloadHistory = upsertDownloadRecord(downloadHistory, snapshot);
-    if (isNewDownload && !downloadPanelOpen) {
-      downloadUnreadCount += 1;
-    }
-  }
-
-  function canceledDownloadSnapshot(snapshot: DownloadTaskSnapshot): DownloadTaskSnapshot {
-    return {
-      ...snapshot,
-      phase: "canceled",
-      cancelRequested: true,
-      progress: {
-        ...snapshot.progress,
-        currentPath: null,
-      },
-    };
-  }
-
-  function toggleDownloadsPanel() {
-    downloadPanelOpen = !downloadPanelOpen;
-    if (downloadPanelOpen) {
-      downloadUnreadCount = 0;
-    }
-  }
-
-  function closeDownloadsPanel() {
-    downloadPanelOpen = false;
-  }
-
-  async function openDownloadedFolder(record: DownloadRecord) {
-    if (!record.localPath) {
-      status = "Download has no local folder yet";
-      return;
-    }
-
-    try {
-      await openDownloadFolder(record.localPath);
-      status = `Opened ${record.localPath}`;
-    } catch (error) {
-      status = errorMessage(error);
-    }
-  }
-
-  async function dismissDownloadTaskSafely(taskId: string) {
-    if (!taskId) {
-      return;
-    }
-
-    try {
-      await dismissDownloadTask(taskId);
-    } catch {
-      // Download task cleanup is best-effort after the final status is shown.
-    }
-  }
-
-  function downloadTaskPollDelay(snapshot: DownloadTaskSnapshot) {
-    return snapshot.phase === "queued" || snapshot.progress.downloadedBytes === 0
-      ? DOWNLOAD_TASK_INITIAL_POLL_MS
-      : DOWNLOAD_TASK_POLL_MS;
   }
 
   async function loadParentDirectory() {
@@ -3146,12 +2975,7 @@
 
   function resetConnectionDependents() {
     deleteController.reset();
-    if (downloadTaskSnapshot && !isDownloadTaskTerminal(downloadTaskSnapshot)) {
-      recordDownloadSnapshot(canceledDownloadSnapshot(downloadTaskSnapshot));
-    }
-    downloadTaskSnapshot = null;
-    downloadTaskTerminalHandledTaskId = "";
-    stopDownloadTaskPoll();
+    downloadController.resetConnection();
     terminalController.resetWorkspace();
     agentWorkspace = resetAgentWorkspace(agentWorkspace);
     clearActiveFile("");
@@ -3280,28 +3104,28 @@
     >
       <button
         class="icon-button downloads-toolbar-button"
-        class:active={downloadPanelOpen}
-        class:downloading={downloadsActive}
+        class:active={downloadWorkspace.panelOpen}
+        class:downloading={downloadWorkspaceView.active}
         type="button"
         title="Downloads"
         aria-haspopup="dialog"
-        aria-expanded={downloadPanelOpen}
-        onclick={toggleDownloadsPanel}
+        aria-expanded={downloadWorkspace.panelOpen}
+        onclick={downloadController.togglePanel}
       >
         <DownloadIcon size={16} />
-        {#if downloadUnreadCount > 0}
+        {#if downloadWorkspace.unreadCount > 0}
           <span class="downloads-badge">
-            {downloadUnreadCount > 9 ? "9+" : downloadUnreadCount}
+            {downloadWorkspace.unreadCount > 9 ? "9+" : downloadWorkspace.unreadCount}
           </span>
         {/if}
       </button>
-      {#if downloadPanelOpen}
+      {#if downloadWorkspace.panelOpen}
         <DownloadsPanel
-          records={downloadHistory}
-          canCancel={downloadTaskCanStop}
-          onCancel={cancelActiveDownloadTask}
-          onClose={closeDownloadsPanel}
-          onOpenFolder={openDownloadedFolder}
+          records={downloadWorkspace.history}
+          canCancel={downloadWorkspaceView.canCancel}
+          onCancel={downloadController.cancelActive}
+          onClose={downloadController.closePanel}
+          onOpenFolder={downloadController.openFolder}
         />
       {/if}
     </div>
@@ -3336,7 +3160,7 @@
       onEnterDirectory={(entry) => connectionController.loadDirectory(entry.path)}
       onRename={openRenameEntryPrompt}
       onDelete={deleteController.openPrompt}
-      onDownload={downloadRemoteEntry}
+      onDownload={downloadController.start}
       onCreate={openCreateEntryPrompt}
       onOpenTerminal={openTerminalAt}
       onOpenCodex={openCodexAt}
@@ -3463,8 +3287,8 @@
 
   <StatusBar
     state={statusBarState}
-    canCancelDownload={downloadTaskCanStop}
-    onCancelDownload={cancelActiveDownloadTask}
+    canCancelDownload={downloadWorkspaceView.canCancel}
+    onCancelDownload={downloadController.cancelActive}
   />
 
   {#if dirtyPrompt}

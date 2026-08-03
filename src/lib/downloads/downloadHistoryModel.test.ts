@@ -10,6 +10,7 @@ import {
   hasActiveDownload,
   isDownloadRecordActive,
   upsertDownloadRecord,
+  type DownloadRecord,
 } from "./downloadHistoryModel";
 
 function snapshot(
@@ -48,7 +49,7 @@ describe("downloadHistoryModel", () => {
   });
 
   it("trims old records", () => {
-    let records = [];
+    let records: DownloadRecord[] = [];
     for (let index = 0; index < 5; index += 1) {
       records = upsertDownloadRecord(records, snapshot(`task-${index}`, "completed"), index, 3);
     }

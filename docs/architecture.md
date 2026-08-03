@@ -41,7 +41,7 @@ and request freshness checks remain in colocated TypeScript models.
 | `connection/` | Canonical host/directory workspace, connection effects, cancel, disconnect, and host-switch transitions |
 | `directory/` | Directory session state and mutation refresh decisions owned by the connection workspace |
 | `dialogs/` | Destructive, dirty, large-file, rename, and conflict prompts |
-| `downloads/` | Recent download records and Downloads panel |
+| `downloads/` | Download-task lifecycle, recent records, and Downloads panel |
 | `editor/` | Monaco lifecycle, document models, lazy language/worker loading |
 | `large-file/` | Paged Viewer cache, incremental fill, stream state and runners |
 | `layout/` | Pure resize constraints for sidebar, agent, and terminal panes |
@@ -86,6 +86,13 @@ timer. It rejects progress from another task or connection and invalidates late
 direct-delete results when the connection or prompt lifecycle changes. App only
 injects the remote commands, operation lock, directory refresh, and file-session
 cleanup callback. Connection reset clears the entire delete workspace and timer.
+
+The download workspace owns the pending start request, active task snapshot,
+terminal-task deduplication, recovery poll timer, bounded recent history, unread
+count, and Downloads panel visibility. A start-in-progress flag prevents a fast
+double action from registering two tasks before the first task id arrives.
+History remains available across host switches, while an active old-host task is
+recorded as canceled and all connection-bound task state is cleared.
 
 ## Backend Ownership
 
@@ -266,6 +273,12 @@ are iterative and cancellable. Symlink roots are rejected and nested symlinks
 are counted and skipped. The local "open folder" command canonicalizes the
 directory and rejects paths escaping the vcode download root, including symlink
 escapes.
+
+The frontend accepts download progress only when the task id, connection id,
+and remote root all match the active task. Progress counters and task phases
+advance monotonically, so a delayed poll cannot overwrite a newer event. The
+controller records terminal output before best-effort backend dismissal and
+keeps completed, canceled, and failed records available in the Downloads panel.
 
 Task events provide the normal progress path. Snapshot polling remains a
 recovery mechanism for missed events. Disconnect requests cancellation for all
