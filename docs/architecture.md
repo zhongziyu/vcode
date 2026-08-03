@@ -56,13 +56,22 @@ Svelte components render state and emit intent. They should not duplicate
 enablement rules, remote safety decisions, or asynchronous freshness checks
 already represented by a model.
 
-The connection workspace is the first fully controller-owned feature. Its
-single state contains host discovery, selected/connected host identity,
+Connection and file workspaces have controller-owned canonical state. The
+connection workspace contains host discovery, selected/connected host identity,
 connection workflow, and `DirectorySession`. `connectionId`, `currentPath`,
 entries, and directory-change notifications in App are read-only projections
 of that state. The controller owns connection operation tokens and the exact
 disconnect/reset/connect sequence, so those fields are never synchronized by
 independent App assignments.
+
+The file workspace atomically owns the tab registry, per-tab Monaco live text,
+per-tab save/remote-change feedback, concurrent open requests, and remote-change
+request freshness. Active session, editor text, remote notice, and retry state
+are selectors rather than writable App mirrors. Its controller retains or
+removes associated per-tab state whenever the registry changes and reports
+active-session changes to App through a narrow callback. Large Viewer cache,
+stream, and page presentation remain outside this controller because they have
+their own lifecycle and UI ownership.
 
 ## Backend Ownership
 
@@ -164,7 +173,8 @@ ratio of suspicious control bytes.
 
 Each tab is a file session containing path, metadata, encoding, line ending,
 mode, editor text, document/change versions, and dirty state. Monaco model text
-is mirrored separately so inactive tabs preserve undo history and view state.
+is retained per session inside the canonical file workspace so inactive tabs
+preserve undo history and view state.
 Normal editor opens may be pending concurrently. Every request remains valid
 until it settles or the connection is invalidated, while only the newest request
 may take focus. Older successful results add background tabs without replacing
