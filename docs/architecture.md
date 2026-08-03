@@ -69,9 +69,16 @@ per-tab save/remote-change feedback, concurrent open requests, and remote-change
 request freshness. Active session, editor text, remote notice, and retry state
 are selectors rather than writable App mirrors. Its controller retains or
 removes associated per-tab state whenever the registry changes and reports
-active-session changes to App through a narrow callback. Large Viewer cache,
-stream, and page presentation remain outside this controller because they have
-their own lifecycle and UI ownership.
+active-session changes to App through a narrow callback. Large Viewer state
+remains outside the file controller because it has its own lifecycle and UI
+ownership.
+
+The large-file workspace owns page mode, the visible window, page index,
+scroll requests, neighboring-page cache, incremental page fill, prefetch, and
+Stream state. Its controller also owns the single Stream polling timer and all
+freshness checks for delayed fill, prefetch, initial stream reads, and polls.
+App injects remote stat/read functions, operation locking, status output, and
+two narrow file-session callbacks; it does not mirror cache or Stream fields.
 
 ## Backend Ownership
 

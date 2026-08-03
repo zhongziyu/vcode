@@ -28,7 +28,6 @@
   import SaveConflictDialog from "./lib/dialogs/SaveConflictDialog.svelte";
   import type { DirtyChoice, LargeFileChoice, SaveConflictChoice } from "./lib/dialogs/types";
   import {
-    STREAM_POLL_MS,
     cancelConnectHost,
     cancelDeleteTask,
     confirmDeleteTask,
@@ -67,8 +66,6 @@
     type AgentOutput,
     type DeleteTaskSnapshot,
     type DownloadTaskSnapshot,
-    type FileWindowEncoding,
-    type FileWindowResult,
     type OpenFileResult,
     type RemoteEntry,
     type RemoteMetadata,
@@ -100,73 +97,20 @@
     type DownloadRecord,
   } from "./lib/downloads/downloadHistoryModel";
   import {
-    adjacentLargeFilePageRanges,
-    largeFilePageIndexFromResult,
-    largeFileSnapshotKey,
     largeFileTotalPages,
-    mergeLargeFileWindows,
-    nextLargeFileFillBytes,
-    sameLargeFileRange,
   } from "./lib/large-file/largeFileModel";
   import {
     createLargeFileViewerState,
     type LargeFileViewerState,
   } from "./lib/large-file/largeFileViewModel";
   import {
-    cacheLargeFileWindowResult,
-    completeLargeFilePrefetch,
-    createLargeFileCacheState,
-    finishLargeFileAutoFill,
-    finishLargeFilePrefetch,
-    getCachedLargeFileWindow,
-    resetLargeFileCacheState,
-    startLargeFileAutoFill,
-    startLargeFilePrefetch,
-    type LargeFileCacheState,
-  } from "./lib/large-file/largeFileCacheModel";
-  import {
-    createLargeFilePageLoadPlan,
-    type LargeFileFirstPaint,
-  } from "./lib/large-file/largeFileLoadPlan";
-  import {
-    beginLargeFilePageLoad,
-    loadLargeFilePageWindow,
-    readLargeFileRangeForConnection as readLargeFileRangeForConnectionController,
-  } from "./lib/large-file/largeFilePageController";
-  import {
-    addLargeFileStreamSkippedBytes,
-    appendLargeFileStreamResult,
-    createLargeFileStreamState,
-    resetLargeFileStreamBuffer,
-    resetLargeFileStreamForTruncate,
-    resumeLargeFileStreamState,
-    setLargeFileStreamFollow as setLargeFileStreamFollowState,
-    setLargeFileStreamMetadata,
-    setLargeFileStreamPolling,
-    setLargeFileStreamRunning,
-    startLargeFileStreamState,
-    stopLargeFileStreamState,
-    type LargeFileStreamState,
-    type LargeFileStreamStopMode,
-  } from "./lib/large-file/largeFileStreamModel";
-  import {
-    isLargeFileStreamCurrent,
-  } from "./lib/large-file/largeFileStreamController";
-  import {
-    pollLargeFileStreamRun,
-    startLargeFileStreamRun,
-    type LargeFileStreamPollResult,
-  } from "./lib/large-file/largeFileStreamRunner";
-  import type {
-    LargeFileFillDirection,
-    LargeFileScrollTarget,
-    LargeViewMode,
-    StreamBufferChunk,
-  } from "./lib/large-file/largeFileTypes";
+    createLargeFileWorkspaceController,
+    createLargeFileWorkspaceState,
+    type LargeFileWorkspaceState,
+  } from "./lib/large-file/largeFileWorkspaceController";
   import { formatBytes } from "./lib/shared/format";
   import {
     basenameRemotePath,
-    isRemotePathInside,
     parentRemotePath,
   } from "./lib/shared/remotePath";
   import {
@@ -285,9 +229,6 @@
     type OpenFileRequest,
     type OpenFileRequestKind,
   } from "./lib/open-file/openFileWorkflow";
-  import {
-    type ActiveFileEffect,
-  } from "./lib/active-file/activeFileEffects";
   import {
     resolveFileSelectionIntent,
     resolveLargeFilePromptIntent,
@@ -499,25 +440,12 @@
     scrollTarget: "none",
     scrollRequest: 0,
   });
-  let largeViewMode: LargeViewMode = "page";
-  let largeFileWindow: FileWindowResult | null = null;
-  let largeFilePageIndex = 1;
-  let largeFileScrollTarget: LargeFileScrollTarget = "none";
-  let largeFileScrollRequest = 0;
-  let largeFileCache: LargeFileCacheState = createLargeFileCacheState();
-  let streamState: LargeFileStreamState = createLargeFileStreamState();
-  let streamChunks: StreamBufferChunk[] = streamState.chunks;
-  let streamMetadata: RemoteMetadata | null = streamState.metadata;
-  let streamOffset = streamState.offset;
-  let streamBufferBytes = streamState.bufferBytes;
-  let streamDroppedBytes = streamState.droppedBytes;
-  let streamSkippedBytes = streamState.skippedBytes;
-  let streamRunning = streamState.running;
-  let streamFollow = streamState.follow;
-  let streamPolling = streamState.polling;
-  let streamGeneration = streamState.generation;
-  let streamTimer: ReturnType<typeof window.setTimeout> | null = null;
-  let streamEncoding: FileWindowEncoding = streamState.encoding;
+  let largeFileWorkspace: LargeFileWorkspaceState = createLargeFileWorkspaceState();
+  let largeViewMode = largeFileWorkspace.mode;
+  let largeFileWindow = largeFileWorkspace.window;
+  let largeFilePageIndex = largeFileWorkspace.pageIndex;
+  let largeFileScrollTarget = largeFileWorkspace.scrollTarget;
+  let largeFileScrollRequest = largeFileWorkspace.scrollRequest;
   let dirty = fileSession.dirty;
   let busy = isAppOperationBusy(appOperation);
   let closingWindow = false;
@@ -569,14 +497,54 @@
   let downloadTaskCanStop = false;
   let downloadsActive = false;
 
+  let largeFileController: ReturnType<typeof createLargeFileWorkspaceController>;
   const fileController = createFileWorkspaceController({
     getWorkspace: () => fileWorkspace,
     setWorkspace: (nextWorkspace) => {
       fileWorkspace = nextWorkspace;
     },
     onActiveSessionChanged: (_previousSession, nextSession) => {
-      syncLargeViewStateToActiveSession(nextSession);
+      largeFileController?.syncActiveSession(nextSession);
     },
+  });
+  largeFileController = createLargeFileWorkspaceController({
+    getWorkspace: () => largeFileWorkspace,
+    setWorkspace: (nextWorkspace) => {
+      largeFileWorkspace = nextWorkspace;
+    },
+    getContext: () => {
+      const activeSession = fileWorkspaceActiveSession(fileWorkspace);
+      return {
+        connectionId: connectionWorkspace.directory.connectionId,
+        activePath: activeSession.path,
+        activeMode: activeSession.mode,
+        activeMetadata: activeSession.metadata,
+        busy: isAppOperationBusy(appOperation),
+      };
+    },
+    getOpenRequests: () => fileWorkspace.openRequests,
+    replaceOpenRequests: fileController.replaceOpenRequests,
+    startOperation,
+    finishOperation,
+    statPath,
+    readFileWindow,
+    onWindowResult: (result) => {
+      syncActiveEditorLiveText();
+      fileController.invalidateRemoteChangeRequests();
+      fileController.openLargeFileResult(result);
+      fileController.updateActiveSession((session) =>
+        updateFileSessionMetadata(session, result.metadata));
+    },
+    updateActiveMetadata: (metadata) => {
+      fileController.updateActiveSession((session) =>
+        updateFileSessionMetadata(session, metadata));
+    },
+    setStatus: (message) => {
+      status = message;
+    },
+    errorMessage: openFileErrorMessage,
+    setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
+    clearTimeout: (timerId) => window.clearTimeout(timerId),
   });
 
   $: appInfo = connectionWorkspace.appInfo;
@@ -592,6 +560,11 @@
   $: editorText = fileWorkspaceEditorText(fileWorkspace);
   $: remoteChangeNotice = fileWorkspaceRemoteChangeNotice(fileWorkspace);
   $: lastSaveFailure = fileWorkspaceLastSaveFailure(fileWorkspace);
+  $: largeViewMode = largeFileWorkspace.mode;
+  $: largeFileWindow = largeFileWorkspace.window;
+  $: largeFilePageIndex = largeFileWorkspace.pageIndex;
+  $: largeFileScrollTarget = largeFileWorkspace.scrollTarget;
+  $: largeFileScrollRequest = largeFileWorkspace.scrollRequest;
   $: activePath = fileSession.path;
   $: activeMetadata = fileSession.metadata;
   $: if (agentWorkspace.visible) {
@@ -645,8 +618,8 @@
     largeViewMode,
     largeFileWindow,
     largeFilePageIndex,
-    streamOffset,
-    streamBufferBytes,
+    streamOffset: largeFileWorkspace.stream.offset,
+    streamBufferBytes: largeFileWorkspace.stream.bufferBytes,
     status,
   });
   $: largeFileViewerState = createLargeFileViewerState({
@@ -655,15 +628,15 @@
     mode: largeViewMode,
     pageIndex: largeFilePageIndex,
     metadata: activeMetadata,
-    streamChunks,
-    streamRunning,
-    streamFollow,
-    streamPolling,
-    streamBufferBytes,
-    streamOffset,
-    streamDroppedBytes,
-    streamSkippedBytes,
-    streamEncoding,
+    streamChunks: largeFileWorkspace.stream.chunks,
+    streamRunning: largeFileWorkspace.stream.running,
+    streamFollow: largeFileWorkspace.stream.follow,
+    streamPolling: largeFileWorkspace.stream.polling,
+    streamBufferBytes: largeFileWorkspace.stream.bufferBytes,
+    streamOffset: largeFileWorkspace.stream.offset,
+    streamDroppedBytes: largeFileWorkspace.stream.droppedBytes,
+    streamSkippedBytes: largeFileWorkspace.stream.skippedBytes,
+    streamEncoding: largeFileWorkspace.stream.encoding,
     scrollTarget: largeFileScrollTarget,
     scrollRequest: largeFileScrollRequest,
   });
@@ -2397,27 +2370,6 @@
     return true;
   }
 
-  function syncLargeViewStateToActiveSession(session = fileSession) {
-    if (session.mode !== "largeView") {
-      stopLargeFileStream("reset");
-      largeViewMode = "page";
-      largeFileWindow = null;
-      largeFilePageIndex = 1;
-      largeFileScrollTarget = "none";
-      resetLargeFileCache(null, { clearAutoFill: true });
-      return;
-    }
-
-    if (!largeFileWindow || largeFileWindow.path !== session.path) {
-      stopLargeFileStream("reset");
-      largeViewMode = "page";
-      largeFileWindow = null;
-      largeFilePageIndex = 1;
-      largeFileScrollTarget = "none";
-      resetLargeFileCache(session.metadata, { clearAutoFill: true });
-    }
-  }
-
   function updateActiveFileSession(update: (session: FileSession) => FileSession) {
     fileController.updateActiveSession(update);
   }
@@ -2955,246 +2907,41 @@
   async function loadLargeFilePage(
     path: string,
     requestedPageIndex: number,
-    scrollTarget: LargeFileScrollTarget,
+    scrollTarget: LargeFileWorkspaceState["scrollTarget"],
     metadata: RemoteMetadata | null,
-    firstPaint: LargeFileFirstPaint = "top",
+    firstPaint: "top" | "bottom" = "top",
   ) {
-    if (!connectionId || busy || !metadata) {
-      return false;
-    }
-
-    const plan = createLargeFilePageLoadPlan({
+    return largeFileController.loadPage({
+      path,
       requestedPageIndex,
+      scrollTarget,
       metadata,
       firstPaint,
     });
-
-    if (!plan.hasPageContent) {
-      status = "No page content to load";
-      return false;
-    }
-
-    const operation = startOperation("loadingLargeFile", `loading page ${plan.pageIndex}`);
-    if (!operation) {
-      return false;
-    }
-
-    const pageLoad = beginLargeFilePageLoad({
-      connectionId,
-      path,
-      openFileWorkflow: fileWorkspace.openRequests,
-      largeFileCache,
-    });
-    fileController.replaceOpenRequests(pageLoad.openFileWorkflow);
-    largeFileCache = pageLoad.largeFileCache;
-
-    if (pageLoad.kind === "notConnected") {
-      status = "Not connected";
-      finishOperation(operation);
-      return false;
-    }
-
-    if (pageLoad.kind === "missingPath") {
-      status = "No file to open";
-      finishOperation(operation);
-      return false;
-    }
-
-    status = `Loading page ${plan.pageIndex}`;
-
-    try {
-      const outcome = await loadLargeFilePageWindow({
-        request: pageLoad.request,
-        plan,
-        getCachedWindow: cachedLargeFileWindow,
-        readRange: (readConnectionId, readPath, startOffset, endOffset) =>
-          readLargeFileRangeForConnection(
-            readConnectionId,
-            readPath,
-            startOffset,
-            endOffset,
-            { cache: false },
-          ),
-        getOpenFileWorkflow: () => fileWorkspace.openRequests,
-        getCurrentConnectionId: () => connectionId,
-      });
-      fileController.replaceOpenRequests(outcome.openFileWorkflow);
-
-      if (outcome.kind === "stale") {
-        return false;
-      }
-
-      if (outcome.kind === "failed") {
-        status = openFileErrorMessage(outcome.error);
-        return false;
-      }
-
-      applyLargeFileWindowResult(outcome.result, outcome.pageIndex);
-      if (outcome.source === "remote") {
-        cacheLargeFileWindow(outcome.result);
-      }
-      requestLargeFileScroll(scrollTarget);
-      status = `Loaded page ${largeFilePageIndex}/${largeFileTotalPages(outcome.result.metadata)}`;
-
-      if (outcome.source === "cache") {
-        scheduleLargeFilePrefetch(outcome.result, outcome.pageIndex);
-        return true;
-      }
-
-      scheduleLargeFileAutoFill(outcome.result, plan.fillDirection, outcome.pageIndex);
-      return true;
-    } finally {
-      finishOperation(operation);
-    }
-  }
-
-  async function completeLargeFilePage(
-    path: string,
-    snapshot: string,
-    generation: number,
-    direction: LargeFileFillDirection,
-    pageIndex: number,
-  ) {
-    if (!connectionId) {
-      return;
-    }
-
-    const autoFill = startLargeFileAutoFill(largeFileCache, snapshot, path, pageIndex);
-    if (!autoFill.started) {
-      return;
-    }
-
-    const fillKey = autoFill.key;
-    largeFileCache = autoFill.state;
-
-    try {
-      while (
-        connectionId &&
-        activeMode === "largeView" &&
-        largeFileCache.generation === generation &&
-        largeFileCache.snapshot === snapshot &&
-        largeFileWindow &&
-        largeFileWindow.path === path &&
-        largeFilePageIndex === pageIndex
-      ) {
-        const current = largeFileWindow;
-        const bytesToRead = nextLargeFileFillBytes(current, direction, pageIndex);
-        if (bytesToRead <= 0) {
-          break;
-        }
-
-        const chunk = direction === "before"
-          ? await readLargeFileRange(current.path, current.startOffset - bytesToRead, current.startOffset)
-          : await readLargeFileRange(current.path, current.endOffset, current.endOffset + bytesToRead);
-
-        if (!largeFileWindow || !sameLargeFileRange(largeFileWindow, current)) {
-          return;
-        }
-
-        const merged = mergeLargeFileWindows(chunk, current, direction);
-        if (!merged) {
-          status = "Large file changed; refresh the view";
-          return;
-        }
-
-        largeFileWindow = merged;
-        updateActiveFileSession((session) => updateFileSessionMetadata(session, merged.metadata));
-        cacheLargeFileWindow(merged);
-        requestLargeFileScroll(direction === "before" ? "preserve" : "none");
-      }
-
-      if (
-        largeFileWindow &&
-        largeFileWindow.path === path &&
-        largeFileSnapshotKey(largeFileWindow.metadata) === snapshot
-      ) {
-        scheduleLargeFilePrefetch(largeFileWindow, pageIndex);
-        status = `Loaded page ${largeFilePageIndex}/${largeFileTotalPages(largeFileWindow.metadata)}`;
-      }
-    } catch (error) {
-      status = openFileErrorMessage(error);
-    } finally {
-      largeFileCache = finishLargeFileAutoFill(largeFileCache, fillKey);
-    }
   }
 
   async function loadLargeFileHead() {
-    if (!largeFileWindow) {
-      return;
-    }
-
-    await loadLargeFilePage(largeFileWindow.path, 1, "top", largeFileWindow.metadata, "top");
+    await largeFileController.loadHead();
   }
 
   async function loadLargeFilePrevious() {
-    if (!largeFileWindow) {
-      return;
-    }
-
-    await loadLargeFilePage(
-      largeFileWindow.path,
-      largeFilePageIndex - 1,
-      "top",
-      largeFileWindow.metadata,
-      "top",
-    );
+    await largeFileController.loadPrevious();
   }
 
   async function loadLargeFileNext() {
-    if (!largeFileWindow) {
-      return;
-    }
-
-    await loadLargeFilePage(
-      largeFileWindow.path,
-      largeFilePageIndex + 1,
-      "top",
-      largeFileWindow.metadata,
-      "top",
-    );
+    await largeFileController.loadNext();
   }
 
   async function loadLargeFileTail() {
-    if (!largeFileWindow) {
-      return;
-    }
-
-    await loadLargeFilePage(
-      largeFileWindow.path,
-      largeFileTotalPages(largeFileWindow.metadata),
-      "bottom",
-      largeFileWindow.metadata,
-      "bottom",
-    );
+    await largeFileController.loadTail();
   }
 
   async function refreshLargeFileWindow() {
-    if (!largeFileWindow) {
-      return;
-    }
-
-    const isTailPage = largeFilePageIndex === largeFileTotalPages(largeFileWindow.metadata);
-    await loadLargeFilePage(
-      largeFileWindow.path,
-      largeFilePageIndex,
-      isTailPage ? "bottom" : "top",
-      largeFileWindow.metadata,
-      isTailPage ? "bottom" : "top",
-    );
+    await largeFileController.refresh();
   }
 
   async function goToLargeFilePage(pageIndex: number) {
-    if (!largeFileWindow) {
-      return;
-    }
-
-    await loadLargeFilePage(
-      largeFileWindow.path,
-      pageIndex,
-      "top",
-      largeFileWindow.metadata,
-      "top",
-    );
+    await largeFileController.goToPage(pageIndex);
   }
 
   async function editLargeFileAnyway() {
@@ -3202,241 +2949,28 @@
       return;
     }
 
-    stopLargeFileStream("pause");
+    largeFileController.stopStream("pause");
     await openFileInEditor(activePath);
   }
 
-  function applyLargeFileStreamState(nextState: LargeFileStreamState) {
-    streamState = nextState;
-    streamChunks = nextState.chunks;
-    streamMetadata = nextState.metadata;
-    streamOffset = nextState.offset;
-    streamBufferBytes = nextState.bufferBytes;
-    streamDroppedBytes = nextState.droppedBytes;
-    streamSkippedBytes = nextState.skippedBytes;
-    streamRunning = nextState.running;
-    streamFollow = nextState.follow;
-    streamPolling = nextState.polling;
-    streamGeneration = nextState.generation;
-    streamEncoding = nextState.encoding;
-  }
-
   async function startLargeFileStream() {
-    if (!connectionId || !activePath || busy) {
-      return false;
-    }
-
-    const path = activePath;
-    const operation = startOperation("startingLargeFileStream", `starting stream ${path}`);
-    if (!operation) {
-      return false;
-    }
-
-    stopLargeFileStream("reset");
-    largeViewMode = "stream";
-    applyLargeFileStreamState(startLargeFileStreamState(streamState));
-    status = `Starting stream ${path}`;
-
-    try {
-      const outcome = await startLargeFileStreamRun({
-        connectionId,
-        path,
-        generation: streamGeneration,
-        statPath,
-        readFileWindow,
-        isCurrent: streamIsCurrent,
-      });
-
-      switch (outcome.kind) {
-        case "stale":
-          return false;
-        case "failed":
-          applyLargeFileStreamState(setLargeFileStreamRunning(streamState, false));
-          status = openFileErrorMessage(outcome.error);
-          return false;
-        case "empty":
-          applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
-          updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.metadata));
-          applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
-          break;
-        case "loaded":
-          applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
-          updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.metadata));
-          applyLargeFileStreamState(resetLargeFileStreamBuffer(streamState));
-          applyLargeFileStreamState(appendLargeFileStreamResult(streamState, outcome.result));
-          updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.result.metadata));
-          break;
-      }
-
-      requestLargeFileScroll("bottom");
-      scheduleStreamPoll(streamGeneration);
-      status = "Stream running";
-      return true;
-    } finally {
-      finishOperation(operation);
-    }
+    return largeFileController.startStream();
   }
 
   function pauseLargeFileStream() {
-    if (largeViewMode !== "stream") {
-      return;
-    }
-
-    stopLargeFileStream("pause");
-    status = "Stream paused";
+    largeFileController.pauseStream();
   }
 
   function resumeLargeFileStream() {
-    if (largeViewMode !== "stream" || streamRunning) {
-      return;
-    }
-
-    applyLargeFileStreamState(resumeLargeFileStreamState(streamState));
-    status = "Stream running";
-    scheduleStreamPoll(streamGeneration);
+    largeFileController.resumeStream();
   }
 
   function setLargeFileStreamFollow(nextFollow: boolean) {
-    applyLargeFileStreamState(setLargeFileStreamFollowState(streamState, nextFollow));
-    if (streamFollow) {
-      requestLargeFileScroll("bottom");
-    }
+    largeFileController.setStreamFollow(nextFollow);
   }
 
   async function backToLargeFilePage() {
-    if (!activePath) {
-      return;
-    }
-
-    const metadata = streamMetadata ?? activeMetadata ?? largeFileWindow?.metadata ?? null;
-    stopLargeFileStream("pause");
-    largeViewMode = "page";
-
-    if (!metadata) {
-      return;
-    }
-
-    await loadLargeFilePage(
-      activePath,
-      largeFileTotalPages(metadata),
-      "bottom",
-      metadata,
-      "bottom",
-    );
-  }
-
-  function stopLargeFileStream(mode: LargeFileStreamStopMode) {
-    clearStreamTimer();
-    applyLargeFileStreamState(stopLargeFileStreamState(streamState, mode));
-  }
-
-  function clearStreamTimer() {
-    if (streamTimer !== null) {
-      window.clearTimeout(streamTimer);
-      streamTimer = null;
-    }
-  }
-
-  function scheduleStreamPoll(generation: number, delay = STREAM_POLL_MS) {
-    clearStreamTimer();
-    if (!streamRunning || largeViewMode !== "stream") {
-      return;
-    }
-
-    streamTimer = window.setTimeout(() => {
-      streamTimer = null;
-      void pollLargeFileStream(generation);
-    }, delay);
-  }
-
-  async function pollLargeFileStream(generation: number) {
-    if (
-      streamPolling ||
-      !connectionId ||
-      !activePath ||
-      !streamRunning ||
-      largeViewMode !== "stream" ||
-      generation !== streamGeneration
-    ) {
-      return;
-    }
-
-    const path = activePath;
-    applyLargeFileStreamState(setLargeFileStreamPolling(streamState, true));
-
-    try {
-      const outcome = await pollLargeFileStreamRun({
-        connectionId,
-        path,
-        generation,
-        offset: streamOffset,
-        statPath,
-        readFileWindow,
-        isCurrent: streamIsCurrent,
-      });
-      applyLargeFileStreamPollOutcome(outcome);
-    } finally {
-      applyLargeFileStreamState(setLargeFileStreamPolling(streamState, false));
-      if (streamIsCurrent(generation, path) && streamRunning) {
-        scheduleStreamPoll(generation);
-      }
-    }
-  }
-
-  function applyLargeFileStreamPollOutcome(outcome: LargeFileStreamPollResult) {
-    switch (outcome.kind) {
-      case "stale":
-        return;
-      case "failed":
-        status = openFileErrorMessage(outcome.error);
-        return;
-      case "idle":
-        applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
-        updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.metadata));
-        return;
-      case "read":
-        applyLargeFileStreamState(setLargeFileStreamMetadata(streamState, outcome.metadata));
-        updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.metadata));
-        if (outcome.skippedBytes > 0) {
-          applyLargeFileStreamState(
-            addLargeFileStreamSkippedBytes(streamState, outcome.skippedBytes),
-          );
-        }
-        applyLargeFileStreamState(appendLargeFileStreamResult(streamState, outcome.result));
-        updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.result.metadata));
-        status = `Stream read ${formatBytes(outcome.result.endOffset - outcome.result.startOffset)}`;
-        if (streamFollow) {
-          requestLargeFileScroll("bottom");
-        }
-        return;
-      case "truncated":
-        applyLargeFileStreamState(resetLargeFileStreamForTruncate(streamState, outcome.metadata));
-        updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.metadata));
-        if (outcome.result) {
-          applyLargeFileStreamState(appendLargeFileStreamResult(streamState, outcome.result));
-          updateActiveFileSession((session) => updateFileSessionMetadata(session, outcome.result.metadata));
-        }
-        status = "Stream reset after remote truncation";
-        if (streamFollow) {
-          requestLargeFileScroll("bottom");
-        }
-        return;
-    }
-  }
-
-  function streamIsCurrent(generation: number, path: string) {
-    return isLargeFileStreamCurrent(
-      {
-        connectionId,
-        activePath,
-        activeMode,
-        largeViewMode,
-        streamRunning,
-        streamGeneration,
-      },
-      generation,
-      path,
-    );
+    await largeFileController.backToPage();
   }
 
   async function resolveSaveConflict(
@@ -3490,181 +3024,6 @@
     }
 
     fileController.setLiveText(sessionId, currentEditorText());
-  }
-
-  function requestLargeFileScroll(target: LargeFileScrollTarget) {
-    largeFileScrollTarget = target;
-    if (target !== "none") {
-      largeFileScrollRequest += 1;
-    }
-  }
-
-  async function readLargeFileRange(path: string, startOffset: number, endOffset: number) {
-    if (!connectionId) {
-      throw new Error("No large file range to read");
-    }
-
-    return readLargeFileRangeForConnection(connectionId, path, startOffset, endOffset);
-  }
-
-  async function readLargeFileRangeForConnection(
-    readConnectionId: string,
-    path: string,
-    startOffset: number,
-    endOffset: number,
-    options: { cache?: boolean } = {},
-  ) {
-    return readLargeFileRangeForConnectionController({
-      connectionId: readConnectionId,
-      path,
-      startOffset,
-      endOffset,
-      readFileWindow,
-      getCachedWindow: cachedLargeFileWindow,
-      cacheWindow: options.cache === false ? undefined : cacheLargeFileWindow,
-    });
-  }
-
-  function cachedLargeFileWindow(path: string, startOffset: number, endOffset: number) {
-    return getCachedLargeFileWindow(largeFileCache, path, startOffset, endOffset);
-  }
-
-  function cacheLargeFileWindow(result: FileWindowResult) {
-    largeFileCache = cacheLargeFileWindowResult(largeFileCache, result);
-  }
-
-  function resetLargeFileCache(
-    metadata: RemoteMetadata | null = null,
-    options: { clearAutoFill?: boolean } = {},
-  ) {
-    largeFileCache = resetLargeFileCacheState(largeFileCache, metadata, options);
-  }
-
-  function scheduleLargeFileAutoFill(
-    result: FileWindowResult,
-    direction: LargeFileFillDirection,
-    pageIndex = largeFilePageIndex,
-  ) {
-    if (nextLargeFileFillBytes(result, direction, pageIndex) <= 0) {
-      scheduleLargeFilePrefetch(result);
-      return;
-    }
-
-    const generation = largeFileCache.generation;
-    const snapshot = largeFileSnapshotKey(result.metadata);
-    window.setTimeout(() => {
-      void completeLargeFilePage(
-        result.path,
-        snapshot,
-        generation,
-        direction,
-        pageIndex,
-      );
-    }, 60);
-  }
-
-  function scheduleLargeFilePrefetch(result: FileWindowResult, pageIndex = largeFilePageIndex) {
-    const generation = largeFileCache.generation;
-    const path = result.path;
-    const snapshot = largeFileSnapshotKey(result.metadata);
-    const fileSize = result.metadata.size;
-
-    window.setTimeout(() => {
-      void prefetchLargeFileNeighbors(path, pageIndex, fileSize, snapshot, generation);
-    }, 80);
-  }
-
-  async function prefetchLargeFileNeighbors(
-    path: string,
-    pageIndex: number,
-    fileSize: number,
-    snapshot: string,
-    generation: number,
-  ) {
-    if (
-      !connectionId ||
-      activeMode !== "largeView" ||
-      largeFileCache.generation !== generation ||
-      largeFileCache.snapshot !== snapshot ||
-      !largeFileWindow ||
-      largeFileWindow.path !== path
-    ) {
-      return;
-    }
-
-    const ranges = adjacentLargeFilePageRanges(pageIndex, fileSize);
-
-    for (const range of ranges) {
-      if (
-        !connectionId ||
-        activeMode !== "largeView" ||
-        largeFileCache.generation !== generation ||
-        largeFileCache.snapshot !== snapshot ||
-        !largeFileWindow ||
-        largeFileWindow.path !== path
-      ) {
-        return;
-      }
-
-      await prefetchLargeFileRange(path, range.startOffset, range.endOffset, snapshot, generation);
-    }
-  }
-
-  async function prefetchLargeFileRange(
-    path: string,
-    startOffset: number,
-    endOffset: number,
-    snapshot: string,
-    generation: number,
-  ) {
-    if (!connectionId) {
-      return;
-    }
-
-    const prefetch = startLargeFilePrefetch(
-      largeFileCache,
-      snapshot,
-      path,
-      startOffset,
-      endOffset,
-    );
-    if (!prefetch.started) {
-      return;
-    }
-
-    const key = prefetch.key;
-    const prefetchConnectionId = connectionId;
-    largeFileCache = prefetch.state;
-
-    try {
-      const result = await readFileWindow(prefetchConnectionId, {
-        path: { raw: path },
-        anchor: "offset",
-        offset: startOffset,
-        maxBytes: endOffset - startOffset,
-      });
-
-      if (
-        connectionId !== prefetchConnectionId ||
-        largeFileCache.generation !== generation ||
-        largeFileCache.snapshot !== snapshot ||
-        largeFileSnapshotKey(result.metadata) !== snapshot ||
-        result.startOffset !== startOffset ||
-        result.endOffset !== endOffset
-      ) {
-        return;
-      }
-
-      largeFileCache = completeLargeFilePrefetch(largeFileCache, key, result, {
-        snapshot,
-        startOffset,
-        endOffset,
-      });
-    } catch {
-      // Prefetch is opportunistic; foreground reads will report failures.
-    } finally {
-      largeFileCache = finishLargeFilePrefetch(largeFileCache, key);
-    }
   }
 
   async function resolveDirtyBefore(actionLabel: string) {
@@ -4012,15 +3371,7 @@
   }
 
   function clearActiveFile(nextStatus: string) {
-    applyActiveFileEffects([
-      { kind: "resetLargeFileStream" },
-      { kind: "resetLargeFileCache", metadata: null, clearAutoFill: true },
-    ]);
     fileController.clear();
-    largeViewMode = "page";
-    largeFileWindow = null;
-    largeFilePageIndex = 1;
-    largeFileScrollTarget = "none";
     if (nextStatus) {
       status = nextStatus;
     }
@@ -4028,16 +3379,8 @@
 
   function applyOpenFileResult(result: OpenFileResult) {
     syncActiveEditorLiveText();
-    applyActiveFileEffects([
-      { kind: "invalidateRemoteChangeChecks" },
-      { kind: "resetLargeFileStream" },
-      { kind: "resetLargeFileCache", metadata: null, clearAutoFill: true },
-    ]);
+    fileController.invalidateRemoteChangeRequests();
     fileController.openEditorResult(result);
-    largeViewMode = "page";
-    largeFileWindow = null;
-    largeFilePageIndex = 1;
-    largeFileScrollTarget = "none";
   }
 
   function applyBackgroundOpenFileResult(result: OpenFileResult) {
@@ -4052,46 +3395,9 @@
   }
 
   function applyEditorReloadResult(result: OpenFileResult) {
-    applyActiveFileEffects([
-      { kind: "invalidateRemoteChangeChecks" },
-      { kind: "resetLargeFileStream" },
-      { kind: "resetLargeFileCache", metadata: null, clearAutoFill: true },
-    ]);
+    fileController.invalidateRemoteChangeRequests();
+    largeFileController.reset(null);
     fileController.reloadActiveEditor(result);
-    largeViewMode = "page";
-    largeFileWindow = null;
-    largeFilePageIndex = 1;
-    largeFileScrollTarget = "none";
-  }
-
-  function applyLargeFileWindowResult(
-    result: FileWindowResult,
-    pageIndex = largeFilePageIndexFromResult(result),
-  ) {
-    syncActiveEditorLiveText();
-    const previousPath = fileSession.path;
-    const effects: ActiveFileEffect[] = [
-      { kind: "invalidateRemoteChangeChecks" },
-      { kind: "resetLargeFileStream" },
-    ];
-
-    if (
-      previousPath !== result.path ||
-      largeFileCache.snapshot !== largeFileSnapshotKey(result.metadata)
-    ) {
-      effects.push({
-        kind: "resetLargeFileCache",
-        metadata: result.metadata,
-        clearAutoFill: false,
-      });
-    }
-
-    applyActiveFileEffects(effects);
-    fileController.openLargeFileResult(result);
-    largeViewMode = "page";
-    largeFileWindow = result;
-    largeFilePageIndex = pageIndex;
-    largeFileScrollTarget = "none";
   }
 
   function applyRenamedActivePath(oldPath: string, renamed: RemoteEntry) {
@@ -4100,54 +3406,19 @@
       return;
     }
 
-    applyActiveFileEffects([{ kind: "invalidateRemoteChangeChecks" }]);
-    if (largeFileWindow) {
-      if (largeFileWindow.path === oldPath) {
-        largeFileWindow = {
-          ...largeFileWindow,
-          path: renamed.path,
-          metadata: renamed.metadata,
-        };
-      } else if (isRemotePathInside(largeFileWindow.path, oldPath)) {
-        largeFileWindow = {
-          ...largeFileWindow,
-          path: `${renamed.path}${largeFileWindow.path.slice(oldPath.length)}`,
-        };
-      }
-    }
+    fileController.invalidateRemoteChangeRequests();
+    largeFileController.renamePath(oldPath, renamed.path, renamed.metadata);
     applyActiveFileFeedback(createFileSessionFeedback());
   }
 
   function applyDeletedActivePath(path: string) {
-    applyActiveFileEffects([
-      { kind: "invalidateOpenFileRequests" },
-      { kind: "invalidateRemoteChangeChecks" },
-    ]);
+    fileController.invalidateOpenRequests();
+    fileController.invalidateRemoteChangeRequests();
 
     const removedSessions = fileController.removeSessions(path, { force: true });
 
     if (removedSessions.kind !== "removed") {
       return;
-    }
-
-  }
-
-  function applyActiveFileEffects(effects: ActiveFileEffect[]) {
-    for (const effect of effects) {
-      switch (effect.kind) {
-        case "invalidateOpenFileRequests":
-          fileController.invalidateOpenRequests();
-          break;
-        case "invalidateRemoteChangeChecks":
-          fileController.invalidateRemoteChangeRequests();
-          break;
-        case "resetLargeFileStream":
-          stopLargeFileStream("reset");
-          break;
-        case "resetLargeFileCache":
-          resetLargeFileCache(effect.metadata, { clearAutoFill: effect.clearAutoFill });
-          break;
-      }
     }
   }
 
