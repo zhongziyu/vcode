@@ -3120,35 +3120,25 @@
       return false;
     }
 
-    const operation = startOperation("openingFile", `opening ${path}`);
-    if (!operation) {
-      return false;
-    }
-
     const request = beginRemoteOpenRequest("editorOpen", path);
     if (!request) {
-      finishOperation(operation);
       return false;
     }
 
     status = `Opening ${path}`;
 
-    try {
-      const result = await readEditorFileForRequest(request);
-      if (result.kind === "stale") {
-        return false;
-      }
-
-      if (result.kind === "failed") {
-        status = result.message;
-        return false;
-      }
-
-      status = `Opened ${formatBytes(result.result.metadata.size)}`;
-      return true;
-    } finally {
-      finishOperation(operation);
+    const result = await readEditorFileForRequest(request);
+    if (result.kind === "stale") {
+      return false;
     }
+
+    if (result.kind === "failed") {
+      status = result.message;
+      return false;
+    }
+
+    status = `Opened ${formatBytes(result.result.metadata.size)}`;
+    return true;
   }
 
   async function saveActiveFile(options: SaveActiveFileOptions = {}) {

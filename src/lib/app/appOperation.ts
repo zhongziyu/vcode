@@ -7,7 +7,6 @@ export type AppOperationKind =
   | "creatingEntry"
   | "renamingEntry"
   | "deletingEntry"
-  | "openingFile"
   | "savingFile"
   | "reloadingFile"
   | "loadingLargeFile"

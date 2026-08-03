@@ -43,7 +43,7 @@ describe("appOperation", () => {
     expect(isAppOperationBusy(started.state)).toBe(true);
     expect(appOperationBusyMessage(started.state)).toBe("Wait for saving /tmp/app.py");
 
-    expect(beginAppOperation(started.state, "openingFile", "opening /tmp/other.py")).toEqual({
+    expect(beginAppOperation(started.state, "reloadingFile", "reloading /tmp/other.py")).toEqual({
       kind: "busy",
       state: started.state,
       active: {
@@ -54,7 +54,7 @@ describe("appOperation", () => {
   });
 
   it("finishes only the matching operation token", () => {
-    const started = beginAppOperation(createAppOperationState(), "openingFile", "opening /tmp/app.py");
+    const started = beginAppOperation(createAppOperationState(), "reloadingFile", "reloading /tmp/app.py");
     if (started.kind !== "started") {
       throw new Error("expected started operation");
     }
