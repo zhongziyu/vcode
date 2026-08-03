@@ -119,8 +119,10 @@ Open -> Closing -> removed
 `Open` permits SFTP access and long-lived resource registration. `Closing`
 rejects both. A one-shot SFTP command that cloned the open handle before Closing
 may finish while disconnect cleanup runs; frontend generation checks prevent its
-late result from entering a new connection. Delete/download workers receive a
-cancellation request, but disconnect does not yet await every worker handle.
+late result from entering a new connection. Disconnect requests cancellation
+for every owned delete/download worker and waits for all handles concurrently
+for up to two seconds. Remaining workers are aborted and awaited before their
+task records and the SFTP connection are removed.
 
 ## Remote File Tree
 
@@ -213,7 +215,9 @@ escapes.
 
 Task events provide the normal progress path. Snapshot polling remains a
 recovery mechanism for missed events. Disconnect requests cancellation for all
-active tasks owned by the connection.
+active tasks owned by the connection, drains or aborts their worker handles,
+and removes their task records before the connection finishes Closing. A worker
+handle that arrives after cancellation is rejected and aborted at registration.
 
 ## Integrated Terminal
 
