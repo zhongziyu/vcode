@@ -26,9 +26,11 @@ and Codex are optional processes started through the user's existing SSH setup.
 
 ## Frontend Ownership
 
-`src/App.svelte` is the composition root. It owns Tauri calls, browser events,
-dialogs, and coordination between domains. State rules and request freshness
-checks should remain in pure TypeScript modules under `src/lib/`.
+`src/App.svelte` is the composition root. It owns layout, browser events,
+dialogs, and coordination between domains. Feature controllers own their
+canonical state transitions, asynchronous effects, and request cancellation;
+App injects Tauri APIs and cross-feature callbacks into them. Pure state rules
+and request freshness checks remain in colocated TypeScript models.
 
 | Directory | Responsibility |
 | --- | --- |
@@ -36,8 +38,8 @@ checks should remain in pure TypeScript modules under `src/lib/`.
 | `agent/` | Codex workspace, app-server protocol, transcript and approvals |
 | `api/` | Stable TypeScript types and Tauri command wrappers |
 | `app/` | Application-wide operation lock and reactivity checks |
-| `connection/` | Connect, cancel, disconnect, and host-switch transitions |
-| `directory/` | Current directory state and mutation refresh decisions |
+| `connection/` | Canonical host/directory workspace, connection effects, cancel, disconnect, and host-switch transitions |
+| `directory/` | Directory session state and mutation refresh decisions owned by the connection workspace |
 | `dialogs/` | Destructive, dirty, large-file, rename, and conflict prompts |
 | `downloads/` | Recent download records and Downloads panel |
 | `editor/` | Monaco lifecycle, document models, lazy language/worker loading |
@@ -53,6 +55,14 @@ checks should remain in pure TypeScript modules under `src/lib/`.
 Svelte components render state and emit intent. They should not duplicate
 enablement rules, remote safety decisions, or asynchronous freshness checks
 already represented by a model.
+
+The connection workspace is the first fully controller-owned feature. Its
+single state contains host discovery, selected/connected host identity,
+connection workflow, and `DirectorySession`. `connectionId`, `currentPath`,
+entries, and directory-change notifications in App are read-only projections
+of that state. The controller owns connection operation tokens and the exact
+disconnect/reset/connect sequence, so those fields are never synchronized by
+independent App assignments.
 
 ## Backend Ownership
 

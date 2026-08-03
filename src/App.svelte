@@ -65,8 +65,6 @@
     writeTerminal,
     type AgentExit,
     type AgentOutput,
-    type AppInfo,
-    type ConnectAttemptFinished,
     type DeleteTaskSnapshot,
     type DownloadTaskSnapshot,
     type FileWindowEncoding,
@@ -75,7 +73,6 @@
     type RemoteEntry,
     type RemoteMetadata,
     type SaveConflictDetails,
-    type SshHost,
     type TerminalExit,
     type TerminalOutput,
   } from "./lib/api/api";
@@ -275,33 +272,11 @@
     type StatusBarState,
   } from "./lib/status/statusBarModel";
   import {
-    applyDirectoryLoadSuccess,
-    beginDirectoryLoad,
-    connectDirectorySession,
-    createDirectorySession,
-    resetDirectorySession,
-    resolveDirectoryLoadFailure,
-    type DirectorySession,
-  } from "./lib/directory/directorySession";
-  import {
-    beginDirectoryRefreshAfterMutation,
-    type DirectoryMutation,
-  } from "./lib/directory/directoryMutationWorkflow";
-  import {
-    applyConnectAttemptStarted,
-    beginConnectionTransition,
-    beginDisconnect,
-    beginStopConnect,
-    canStopConnecting,
-    createConnectionWorkflowState,
-    resolveConnectAttemptFailure,
-    resolveConnectAttemptFinished,
-    resolveStopConnect,
-    resolveStopConnectFailure,
-    type ConnectionWorkflowState,
-    type ConnectRunRequest,
-    type ConnectStartRequest,
-  } from "./lib/connection/connectionWorkflow";
+    connectionWorkspaceCanStop,
+    createConnectionWorkspaceController,
+    createConnectionWorkspaceState,
+    type ConnectionWorkspaceState,
+  } from "./lib/connection/connectionWorkspaceController";
   import {
     appOperationBusyMessage,
     beginAppOperation,
@@ -434,18 +409,15 @@
   const DELETE_TASK_POLL_MS = 400;
   const DOWNLOAD_TASK_INITIAL_POLL_MS = 100;
   const DOWNLOAD_TASK_POLL_MS = 400;
-  let appInfo: AppInfo = { name: "vcode", version: "0.1.0" };
-  let hosts: SshHost[] = [];
-  let selectedHost = "";
-  let connectedHostAlias = "";
-  let directorySession: DirectorySession = createDirectorySession();
-  let connectionId = directorySession.connectionId;
-  let currentPath = directorySession.currentPath;
-  let entries: RemoteEntry[] = directorySession.entries;
-  let directoryChange: DirectoryChange | null = directorySession.directoryChange;
+  let connectionWorkspace: ConnectionWorkspaceState = createConnectionWorkspaceState();
+  let appInfo = connectionWorkspace.appInfo;
+  let hosts = connectionWorkspace.hosts;
+  let selectedHost = connectionWorkspace.selectedHost;
+  let connectionId = connectionWorkspace.directory.connectionId;
+  let currentPath = connectionWorkspace.directory.currentPath;
+  let entries: RemoteEntry[] = connectionWorkspace.directory.entries;
+  let directoryChange: DirectoryChange | null = connectionWorkspace.directory.directoryChange;
   let canGoUp = false;
-  let connectionWorkflow: ConnectionWorkflowState = createConnectionWorkflowState();
-  let connectionOperationToken: AppOperationToken | null = null;
   let appOperation: AppOperationState = createAppOperationState();
   let canStopConnection = false;
   let status = "Idle";
@@ -478,6 +450,33 @@
     setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
     clearTimeout: (timerId) => {
       window.clearTimeout(timerId as ReturnType<typeof window.setTimeout>);
+    },
+    errorMessage,
+  });
+  const connectionController = createConnectionWorkspaceController({
+    getWorkspace: () => connectionWorkspace,
+    setWorkspace: (nextWorkspace) => {
+      connectionWorkspace = nextWorkspace;
+    },
+    getBusy: () => busy,
+    setStatus: (message) => {
+      status = message;
+    },
+    resolveDirtyBefore: (actionLabel) => resolveAllDirtyBefore(actionLabel),
+    startOperation,
+    replaceOperation,
+    finishOperation,
+    getAppInfo,
+    listSshHosts,
+    startConnectHost,
+    runConnectHost,
+    cancelConnectHost,
+    disconnectHost,
+    listDir,
+    onConnectionReset: resetConnectionDependents,
+    onConnectionEstablished: () => {
+      terminalController.syncConnection();
+      clearActiveFile("");
     },
     errorMessage,
   });
@@ -601,6 +600,13 @@
   let downloadTaskCanStop = false;
   let downloadsActive = false;
 
+  $: appInfo = connectionWorkspace.appInfo;
+  $: hosts = connectionWorkspace.hosts;
+  $: selectedHost = connectionWorkspace.selectedHost;
+  $: connectionId = connectionWorkspace.directory.connectionId;
+  $: currentPath = connectionWorkspace.directory.currentPath;
+  $: entries = connectionWorkspace.directory.entries;
+  $: directoryChange = connectionWorkspace.directory.directoryChange;
   $: activeSessionId = fileSessionRegistry.activeSessionId;
   $: editorText = getEditorLiveText(
     editorLiveTextState,
@@ -630,7 +636,7 @@
   $: activeEditorPath = activeMode === "editor" ? activePath : "";
   $: activeEditorText = activeMode === "editor" ? editorText : "";
   $: activeEditorDocumentVersion = activeMode === "editor" ? editorDocumentVersion : 0;
-  $: canStopConnection = canStopConnecting(connectionWorkflow);
+  $: canStopConnection = connectionWorkspaceCanStop(connectionWorkspace);
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
   $: deleteTaskProgressText = deleteTaskProgressLabel(deleteTaskSnapshot);
   $: deleteTaskCanConfirm = canConfirmDeleteTask(deleteTaskSnapshot);
@@ -808,7 +814,7 @@
       // Browser preview does not expose the Tauri window close event.
     }
 
-    void initialize();
+    void connectionController.initialize();
 
     return () => {
       alive = false;
@@ -1072,274 +1078,8 @@
     return editorPaneElement?.getBoundingClientRect().height ?? window.innerHeight;
   }
 
-  async function initialize() {
-    try {
-      appInfo = await getAppInfo();
-      hosts = await listSshHosts();
-      selectedHost = hosts[0]?.alias ?? "";
-      status = hosts.length > 0 ? "Ready" : "No SSH hosts";
-    } catch (error) {
-      status = error instanceof Error ? error.message : String(error);
-    }
-  }
-
-  async function connectSelectedHost() {
-    if (!selectedHost || busy) {
-      return;
-    }
-
-    if (!(await resolveAllDirtyBefore("connecting to another host"))) {
-      return;
-    }
-
-    const transition = beginConnectionTransition(
-      connectionWorkflow,
-      connectionId,
-      connectedHostAlias,
-      selectedHost,
-    );
-    if (transition.kind === "missingHost") {
-      return;
-    }
-
-    const connect = transition.request.connect;
-    let activeRequest: ConnectStartRequest | ConnectRunRequest = connect;
-    const disconnect = transition.request.disconnect;
-    const operation = startOperation(
-      disconnect ? "disconnecting" : "connecting",
-      disconnect
-        ? `disconnecting from ${disconnect.hostAlias}`
-        : `connecting to ${connect.hostAlias}`,
-    );
-    if (!operation) {
-      return;
-    }
-
-    connectionOperationToken = operation;
-    connectionWorkflow = transition.state;
-
-    try {
-      if (disconnect) {
-        status = `Disconnecting from ${disconnect.hostAlias}`;
-        await disconnectHost(disconnect.connectionId);
-        resetConnection();
-
-        const connectingOperation = replaceOperation(
-          connectionOperationToken,
-          "connecting",
-          `connecting to ${connect.hostAlias}`,
-        );
-        if (!connectingOperation) {
-          throw new Error("Connection switch was interrupted");
-        }
-        connectionOperationToken = connectingOperation;
-      }
-
-      status = `Connecting to ${connect.hostAlias}`;
-      const result = await startConnectHost(connect.hostAlias);
-      const started = applyConnectAttemptStarted(
-        connectionWorkflow,
-        connect,
-        result.attemptId,
-      );
-      if (started.kind === "stale") {
-        return;
-      }
-
-      connectionWorkflow = started.state;
-      activeRequest = started.request;
-      status = `Connecting to ${started.request.hostAlias}`;
-
-      const outcome = await runConnectHost(started.request.attemptId);
-      await handleConnectAttemptFinished(outcome, started.request);
-    } catch (error) {
-      const failure = resolveConnectAttemptFailure(connectionWorkflow, activeRequest);
-      if (failure.kind === "stale") {
-        return;
-      }
-
-      connectionWorkflow = failure.state;
-      finishOperation(connectionOperationToken);
-      connectionOperationToken = null;
-      status = errorMessage(error);
-    }
-  }
-
-  async function stopConnecting() {
-    const stop = beginStopConnect(connectionWorkflow);
-    if (stop.kind === "notConnecting") {
-      return;
-    }
-
-    if (stop.kind === "alreadyStopping") {
-      status = "Connection stop already in progress";
-      return;
-    }
-
-    const hostAlias = stop.request.hostAlias || selectedHost;
-    const operation = replaceOperation(
-      connectionOperationToken,
-      "stoppingConnection",
-      `stopping connection to ${hostAlias}`,
-    );
-    if (!operation) {
-      return;
-    }
-
-    connectionOperationToken = operation;
-    connectionWorkflow = stop.state;
-    status = `Stopping connection to ${hostAlias}`;
-
-    try {
-      const canceled = await cancelConnectHost(stop.request.attemptId);
-      const outcome = resolveStopConnect(connectionWorkflow, stop.request, canceled);
-      if (outcome.kind === "stale") {
-        return;
-      }
-
-      connectionWorkflow = outcome.state;
-      if (outcome.kind === "stopped") {
-        finishOperation(connectionOperationToken);
-        connectionOperationToken = null;
-        status = `Stopped connecting to ${outcome.hostAlias}`;
-        return;
-      }
-
-      const finishingOperation = replaceOperation(
-        connectionOperationToken,
-        "finishingConnection",
-        `finishing connection to ${outcome.hostAlias}`,
-      );
-      if (finishingOperation) {
-        connectionOperationToken = finishingOperation;
-      }
-      status = `Connection to ${outcome.hostAlias} already finished; waiting for result`;
-    } catch (error) {
-      const failure = resolveStopConnectFailure(connectionWorkflow, stop.request);
-      if (failure.kind === "stale") {
-        return;
-      }
-
-      connectionWorkflow = failure.state;
-      const connectingOperation = replaceOperation(
-        connectionOperationToken,
-        "connecting",
-        `connecting to ${hostAlias}`,
-      );
-      if (connectingOperation) {
-        connectionOperationToken = connectingOperation;
-      }
-      status = errorMessage(error);
-    }
-  }
-
-  async function disconnectCurrentHost() {
-    if (!connectionId || busy) {
-      return;
-    }
-
-    if (!(await resolveAllDirtyBefore("disconnecting"))) {
-      return;
-    }
-
-    const disconnect = beginDisconnect(connectionId, connectedHostAlias || selectedHost);
-    if (disconnect.kind === "notConnected") {
-      return;
-    }
-
-    const operation = startOperation(
-      "disconnecting",
-      `disconnecting from ${disconnect.request.hostAlias}`,
-    );
-    if (!operation) {
-      return;
-    }
-
-    status = `Disconnecting from ${disconnect.request.hostAlias}`;
-
-    try {
-      await disconnectHost(disconnect.request.connectionId);
-      resetConnection();
-      status = `Disconnected from ${disconnect.request.hostAlias}`;
-    } catch (error) {
-      status = errorMessage(error);
-    } finally {
-      finishOperation(operation);
-    }
-  }
-
-  async function handleConnectAttemptFinished(
-    payload: ConnectAttemptFinished,
-    request: ConnectRunRequest,
-  ) {
-    const outcome = resolveConnectAttemptFinished(connectionWorkflow, request, payload);
-    if (outcome.kind === "stale") {
-      return;
-    }
-
-    connectionWorkflow = outcome.state;
-    finishOperation(connectionOperationToken);
-    connectionOperationToken = null;
-
-    if (outcome.kind === "connected") {
-      connectedHostAlias = outcome.hostAlias;
-      applyDirectorySession(
-        connectDirectorySession(directorySession, outcome.connectionId, outcome.rootPath),
-      );
-      syncTerminalConnection();
-      clearActiveFile("");
-      status = `Connected to ${outcome.hostAlias}`;
-      await loadDirectory(outcome.rootPath);
-      return;
-    }
-
-    if (outcome.kind === "canceled") {
-      status = outcome.hostAlias ? `Stopped connecting to ${outcome.hostAlias}` : "Connection stopped";
-      return;
-    }
-
-    status = outcome.message;
-  }
-
-  async function loadDirectory(path: string) {
-    const load = beginDirectoryLoad(directorySession, path);
-    if (load.kind === "notConnected") {
-      status = "Not connected";
-      return false;
-    }
-
-    const operation = startOperation("loadingDirectory", `loading ${path}`);
-    if (!operation) {
-      return false;
-    }
-
-    applyDirectorySession(load.session);
-    status = `Loading ${path}`;
-
-    try {
-      const nextEntries = await listDir(load.request.connectionId, load.request.path);
-      const result = applyDirectoryLoadSuccess(directorySession, load.request, nextEntries);
-      if (result.kind === "stale") {
-        return false;
-      }
-
-      applyDirectorySession(result.session);
-      status = `${nextEntries.length} entries`;
-      return true;
-    } catch (error) {
-      if (resolveDirectoryLoadFailure(directorySession, load.request).kind === "stale") {
-        return false;
-      }
-
-      status = errorMessage(error);
-      return false;
-    } finally {
-      finishOperation(operation);
-    }
-  }
-
-  async function refreshDirectory() {
-    await loadDirectory(currentPath);
+  function selectHost(event: Event) {
+    connectionController.selectHost((event.currentTarget as HTMLSelectElement).value);
   }
 
   async function openCreateEntryPrompt(kind: CreateEntryKind, parentPath = currentPath) {
@@ -1392,7 +1132,7 @@
     try {
       if (kind === "file") {
         const entry = await createFile(connectionId, parent, name);
-        await refreshDirectoryAfterMutation({ kind: "create", parentPath: parent });
+        await connectionController.refreshAfterMutation({ kind: "create", parentPath: parent });
         const request = beginRemoteOpenRequest("editorOpen", entry.path);
         if (request) {
           const openResult = await readEditorFileForRequest(request);
@@ -1406,7 +1146,7 @@
         }
       } else {
         const entry = await createDir(connectionId, parent, name);
-        await refreshDirectoryAfterMutation({ kind: "create", parentPath: parent });
+        await connectionController.refreshAfterMutation({ kind: "create", parentPath: parent });
         status = `Created ${entry.name}`;
       }
 
@@ -1475,7 +1215,7 @@
 
     try {
       const renamed = await renameEntry(connectionId, oldPath, newName);
-      await refreshDirectoryAfterMutation({ kind: "rename", path: oldPath });
+      await connectionController.refreshAfterMutation({ kind: "rename", path: oldPath });
       applyRenamedActivePath(oldPath, renamed);
       renameEntryTarget = null;
       status = `Renamed ${target.name} to ${renamed.name}`;
@@ -1572,7 +1312,7 @@
         await syncDeleteTaskSnapshot(started.taskId);
       } else {
         const deleted = await deleteEntry(connectionId, target.path);
-        await refreshDirectoryAfterMutation({ kind: "delete", path: deleted.path });
+        await connectionController.refreshAfterMutation({ kind: "delete", path: deleted.path });
         applyDeletedActivePath(deleted.path);
         deleteEntryTarget = null;
         deleteEntryPrompt = null;
@@ -1754,7 +1494,7 @@
     deleteTaskTerminalHandledTaskId = snapshot.taskId;
 
     try {
-      await refreshDirectoryAfterMutation({ kind: "delete", path: snapshot.rootPath });
+      await connectionController.refreshAfterMutation({ kind: "delete", path: snapshot.rootPath });
     } catch (error) {
       status = errorMessage(error);
     }
@@ -1957,21 +1697,7 @@
       return;
     }
 
-    await loadDirectory(parentRemotePath(currentPath));
-  }
-
-  async function loadRemoteChildren(path: string) {
-    const requestConnectionId = connectionId;
-    if (!requestConnectionId) {
-      throw new Error("Not connected");
-    }
-
-    const children = await listDir(requestConnectionId, path);
-    if (connectionId !== requestConnectionId) {
-      throw new Error(`Connection changed while loading ${path}`);
-    }
-
-    return children;
+    await connectionController.loadDirectory(parentRemotePath(currentPath));
   }
 
   function updateStatus(message: string) {
@@ -1979,14 +1705,11 @@
   }
 
   function terminalConnectionSnapshot() {
+    const workspace = connectionWorkspace;
     return {
-      connectionId,
-      hostAlias: connectedHostAlias || selectedHost,
+      connectionId: workspace.directory.connectionId,
+      hostAlias: workspace.connectedHostAlias || workspace.selectedHost,
     };
-  }
-
-  function syncTerminalConnection() {
-    terminalController.syncConnection();
   }
 
   function toggleTerminalPanel() {
@@ -2608,9 +2331,10 @@
   }
 
   function agentConnectionSnapshot() {
+    const workspace = connectionWorkspace;
     return {
-      connectionId,
-      hostAlias: connectedHostAlias || selectedHost,
+      connectionId: workspace.directory.connectionId,
+      hostAlias: workspace.connectedHostAlias || workspace.selectedHost,
     };
   }
 
@@ -2692,14 +2416,6 @@
 
     applyAppOperation(operation.state);
     return true;
-  }
-
-  function applyDirectorySession(nextSession: DirectorySession) {
-    directorySession = nextSession;
-    connectionId = nextSession.connectionId;
-    currentPath = nextSession.currentPath;
-    entries = nextSession.entries;
-    directoryChange = nextSession.directoryChange;
   }
 
   function applyFileSessionRegistry(
@@ -2953,31 +2669,6 @@
       }
 
       return { kind: "failed" as const, message: openFileErrorMessage(error) };
-    }
-  }
-
-  async function refreshDirectoryAfterMutation(mutation: DirectoryMutation) {
-    const plan = beginDirectoryRefreshAfterMutation(directorySession, mutation);
-    await applyDirectoryRefreshPlan(plan);
-  }
-
-  async function applyDirectoryRefreshPlan(
-    plan: ReturnType<typeof beginDirectoryRefreshAfterMutation>,
-  ) {
-    if (plan.kind === "notConnected") {
-      throw new Error("Not connected");
-    }
-
-    if (plan.kind === "markChanged") {
-      applyDirectorySession(plan.session);
-      return;
-    }
-
-    applyDirectorySession(plan.session);
-    const nextEntries = await listDir(plan.request.connectionId, plan.request.path);
-    const result = applyDirectoryLoadSuccess(directorySession, plan.request, nextEntries);
-    if (result.kind === "loaded") {
-      applyDirectorySession(result.session);
     }
   }
 
@@ -4676,9 +4367,7 @@
     }
   }
 
-  function resetConnection() {
-    applyDirectorySession(resetDirectorySession(directorySession));
-    connectedHostAlias = "";
+  function resetConnectionDependents() {
     if (downloadTaskSnapshot && !isDownloadTaskTerminal(downloadTaskSnapshot)) {
       recordDownloadSnapshot(canceledDownloadSnapshot(downloadTaskSnapshot));
     }
@@ -4782,7 +4471,7 @@
 
     <label class="host-picker">
       <span>Host</span>
-      <select bind:value={selectedHost}>
+      <select value={selectedHost} onchange={selectHost}>
         {#if hosts.length === 0}
           <option value="">No hosts found</option>
         {:else}
@@ -4793,18 +4482,18 @@
       </select>
     </label>
 
-    <button class="connect-button" type="button" disabled={!selectedHost || busy} onclick={connectSelectedHost}>
+    <button class="connect-button" type="button" disabled={!selectedHost || busy} onclick={connectionController.connectSelectedHost}>
       Connect
     </button>
-    <button class="stop-button" type="button" disabled={!canStopConnection} onclick={stopConnecting}>
+    <button class="stop-button" type="button" disabled={!canStopConnection} onclick={connectionController.stopConnecting}>
       <Square size={12} />
       <span>Stop</span>
     </button>
-    <button class="disconnect-button" type="button" disabled={!connectionId || busy} onclick={disconnectCurrentHost}>
+    <button class="disconnect-button" type="button" disabled={!connectionId || busy} onclick={connectionController.disconnectCurrentHost}>
       <Power size={14} />
       <span>Disconnect</span>
     </button>
-    <button class="icon-button" type="button" title="Refresh" disabled={!connectionId || busy} onclick={refreshDirectory}>
+    <button class="icon-button" type="button" title="Refresh" disabled={!connectionId || busy} onclick={connectionController.refreshDirectory}>
       <RefreshCw size={16} />
     </button>
     <div
@@ -4863,17 +4552,17 @@
       {busy}
       canNavigateUp={canGoUp}
       onNavigateUp={loadParentDirectory}
-      onLoadChildren={loadRemoteChildren}
+      onLoadChildren={connectionController.loadChildren}
       onOpenFile={selectFile}
       onOpenWithViewer={openFileWithViewer}
-      onEnterDirectory={(entry) => loadDirectory(entry.path)}
+      onEnterDirectory={(entry) => connectionController.loadDirectory(entry.path)}
       onRename={openRenameEntryPrompt}
       onDelete={openDeleteEntryPrompt}
       onDownload={downloadRemoteEntry}
       onCreate={openCreateEntryPrompt}
       onOpenTerminal={openTerminalAt}
       onOpenCodex={openCodexAt}
-      onRefresh={refreshDirectory}
+      onRefresh={connectionController.refreshDirectory}
       onStatus={updateStatus}
     />
 
