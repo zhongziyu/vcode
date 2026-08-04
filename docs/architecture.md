@@ -82,6 +82,13 @@ pending conflict decision before clearing tabs. While that decision is open it
 blocks duplicate save submissions. App supplies the Monaco text snapshot,
 dialog decision, remote APIs, and narrow Editor/Large Viewer reload adapters.
 
+The dirty-file controller owns the unsaved-changes prompt lifecycle and the
+sequential safety gates shared by tab close, rename, delete, host switch, and
+window close. It delegates Save and Reload effects to the persistence controller
+while file contents and dirty state remain canonical in the file workspace. A
+connection reset cancels any pending dirty decision before tabs are cleared, so
+an old dialog response cannot continue an operation against a replacement host.
+
 The file open controller owns file-selection and Viewer intents, large-file
 confirmation, Agent file-link metadata lookup, remote editor reads, and applying
 concurrent results as foreground or background tabs. It reuses the file

@@ -26,7 +26,7 @@
   import LargeFileDialog from "./lib/dialogs/LargeFileDialog.svelte";
   import RenameEntryDialog from "./lib/dialogs/RenameEntryDialog.svelte";
   import SaveConflictDialog from "./lib/dialogs/SaveConflictDialog.svelte";
-  import type { DirtyChoice, LargeFileChoice, SaveConflictChoice } from "./lib/dialogs/types";
+  import type { LargeFileChoice, SaveConflictChoice } from "./lib/dialogs/types";
   import {
     cancelConnectHost,
     cancelDeleteTask,
@@ -101,19 +101,15 @@
   import { formatBytes } from "./lib/shared/format";
   import { parentRemotePath } from "./lib/shared/remotePath";
   import {
-    discardFileSessionChanges,
     markFileSessionDirty,
     updateFileSessionMetadata,
     type FileSession,
   } from "./lib/active-file/fileSession";
   import {
-    findFileSessionId,
-    removeFileSessionsUnderPath,
     type FileSessionId,
     type FileSessionRegistryState,
   } from "./lib/active-file/fileSessionRegistry";
   import {
-    clearLastSaveFailure,
     clearUnchangedRemoteChangeNotice,
     createFileSessionFeedback,
     type FileSessionFeedback,
@@ -133,6 +129,11 @@
     createFilePersistenceState,
     type FilePersistenceState,
   } from "./lib/save/filePersistenceController";
+  import {
+    createDirtyFileController,
+    createDirtyFileState,
+    type DirtyFileState,
+  } from "./lib/save/dirtyFileController";
   import {
     createEditorToolbarState,
     type EditorToolbarState,
@@ -186,16 +187,9 @@
     type AppOperationToken,
   } from "./lib/app/appOperation";
   import {
-    type DirtyPromptState,
     type LargeFilePromptState,
     type SaveConflictPromptState,
   } from "./lib/save/promptWorkflow";
-  import {
-    createDirtyActionPrompt,
-    createRenameDirtyActionPrompt,
-    resolveDirtyActionWorkflow,
-    resolveRenameDirtyActionWorkflow,
-  } from "./lib/save/dirtyActionWorkflow";
   import { createFileOpenController } from "./lib/open-file/fileOpenController";
   import {
     validateCreateEntryName,
@@ -228,9 +222,6 @@
     type CodexThreadStartSettings,
   } from "./lib/agent/codexAppServerProtocol";
 
-  type DirtyPrompt = DirtyPromptState & {
-    resolve: (choice: DirtyChoice) => void;
-  };
   type SaveConflictPrompt = SaveConflictPromptState & {
     resolve: (choice: SaveConflictChoice) => void;
   };
@@ -252,6 +243,7 @@
   let status = "Idle";
   let fileWorkspace: FileWorkspaceState = createFileWorkspaceState();
   let filePersistenceState: FilePersistenceState = createFilePersistenceState();
+  let dirtyFileState: DirtyFileState = createDirtyFileState();
   let terminalWorkspace: TerminalWorkspaceState = createTerminalWorkspaceState();
   let agentWorkspace: AgentWorkspaceState = createAgentWorkspaceState();
   let codexApprovalProfile: CodexApprovalProfile = DEFAULT_CODEX_APPROVAL_PROFILE;
@@ -283,6 +275,7 @@
     },
     errorMessage,
   });
+  let dirtyFileController: ReturnType<typeof createDirtyFileController>;
   const connectionController = createConnectionWorkspaceController({
     getWorkspace: () => connectionWorkspace,
     setWorkspace: (nextWorkspace) => {
@@ -292,7 +285,8 @@
     setStatus: (message) => {
       status = message;
     },
-    resolveDirtyBefore: (actionLabel) => resolveAllDirtyBefore(actionLabel),
+    resolveDirtyBefore: (actionLabel) =>
+      dirtyFileController.resolveAllBefore(actionLabel),
     startOperation,
     replaceOperation,
     finishOperation,
@@ -366,8 +360,6 @@
   let dirty = fileSession.dirty;
   let busy = isAppOperationBusy(appOperation);
   let closingWindow = false;
-  let dirtyPrompt: DirtyPrompt | null = null;
-  let dirtyPromptPromise: Promise<DirtyChoice> | null = null;
   let saveConflictPrompt: SaveConflictPrompt | null = null;
   let saveConflictPromptPromise: Promise<SaveConflictChoice> | null = null;
   let checkingRemoteChange = filePersistenceState.checkingRemoteChange;
@@ -470,7 +462,7 @@
       "bottom",
     ),
     resetLargeFile: () => largeFileController.reset(null),
-    resolveDirtyBefore,
+    resolveDirtyBefore: (reason) => dirtyFileController.resolveBefore(reason),
     requestLargeFileChoice,
     cancelLargeFileChoice: () => answerLargeFilePrompt("cancel"),
     setStatus: (message) => {
@@ -505,6 +497,23 @@
     },
     errorMessage,
   });
+  dirtyFileController = createDirtyFileController({
+    getState: () => dirtyFileState,
+    setState: (nextState) => {
+      dirtyFileState = nextState;
+    },
+    getWorkspace: () => fileWorkspace,
+    fileController,
+    getBusy: () => isAppOperationBusy(appOperation),
+    syncActiveEditorLiveText,
+    activateSession: activateFileTab,
+    saveFileSession: filePersistenceController.saveFileSession,
+    reloadActiveFile: filePersistenceController.reloadActiveFile,
+    ensureActiveLargeViewLoaded,
+    setStatus: (message) => {
+      status = message;
+    },
+  });
   const deleteController = createDeleteWorkspaceController({
     getWorkspace: () => deleteWorkspace,
     setWorkspace: (nextWorkspace) => {
@@ -514,7 +523,7 @@
       connectionId: connectionWorkspace.directory.connectionId,
       busy: isAppOperationBusy(appOperation),
     }),
-    resolveDirtyBeforeDeleting,
+    resolveDirtyBeforeDeleting: dirtyFileController.resolveBeforeDelete,
     startOperation: (label) => startOperation("deletingEntry", label),
     finishOperation,
     deleteEntry,
@@ -774,12 +783,14 @@
       void appWindow
         .onCloseRequested(async (event) => {
           syncActiveEditorLiveText();
-          if (closingWindow || !hasDirtySessions(fileSessionRegistry)) {
+          if (closingWindow || !dirtyFileController.hasDirtySessions()) {
             return;
           }
 
           event.preventDefault();
-          const shouldClose = await resolveAllDirtyBefore("closing the window");
+          const shouldClose = await dirtyFileController.resolveAllBefore(
+            "closing the window",
+          );
           if (!shouldClose) {
             return;
           }
@@ -1150,7 +1161,7 @@
       return;
     }
 
-    if (!(await resolveDirtyBeforeRenaming(entry))) {
+    if (!(await dirtyFileController.resolveBeforeRename(entry))) {
       return;
     }
 
@@ -1186,7 +1197,7 @@
     const target = renameEntryTarget;
     const oldPath = target.path;
 
-    if (!(await resolveDirtyBeforeRenaming(target))) {
+    if (!(await dirtyFileController.resolveBeforeRename(target))) {
       return;
     }
 
@@ -1426,13 +1437,6 @@
     fileController.updateActiveSession(update);
   }
 
-  function updateFileSessionById(
-    sessionId: FileSessionId,
-    update: (session: FileSession) => FileSession,
-  ) {
-    fileController.updateSession(sessionId, update);
-  }
-
   function applyActiveFileFeedback(nextFeedback: FileSessionFeedback) {
     fileController.setFeedback(fileSessionRegistry.activeSessionId, nextFeedback);
   }
@@ -1441,13 +1445,6 @@
     update: (feedback: FileSessionFeedback) => FileSessionFeedback,
   ) {
     fileController.updateFeedback(fileSessionRegistry.activeSessionId, update);
-  }
-
-  function updateFileSessionFeedbackForSession(
-    sessionId: FileSessionId,
-    update: (feedback: FileSessionFeedback) => FileSessionFeedback,
-  ) {
-    fileController.updateFeedback(sessionId, update);
   }
 
   async function reloadLargeFileForPersistence(session: FileSession) {
@@ -1562,197 +1559,6 @@
     fileController.setLiveText(sessionId, currentEditorText());
   }
 
-  async function resolveDirtyBefore(actionLabel: string) {
-    return resolveDirtySessionBefore(
-      fileSessionRegistry.activeSessionId,
-      actionLabel,
-    );
-  }
-
-  async function resolveDirtySessionBefore(
-    sessionId: FileSessionId,
-    actionLabel: string,
-  ) {
-    syncActiveEditorLiveText();
-    const session = fileSessionRegistry.sessionsById[sessionId];
-    if (!session) {
-      return true;
-    }
-
-    const filePath = session.path;
-    if (!session.dirty || !filePath) {
-      return true;
-    }
-
-    if (busy) {
-      status = "Wait for the current operation";
-      return false;
-    }
-
-    const prompt = createDirtyActionPrompt(filePath, actionLabel);
-    const choice = await requestDirtyChoice(prompt);
-    const outcome = resolveDirtyActionWorkflow({
-      activePath: session.path,
-      prompt,
-      choice,
-    });
-
-    switch (outcome.kind) {
-      case "cancel":
-        status = outcome.status;
-        return false;
-      case "stale":
-        status = outcome.status;
-        return false;
-      case "discard":
-        updateFileSessionById(sessionId, discardFileSessionChanges);
-        fileController.clearLiveText(sessionId);
-        updateFileSessionFeedbackForSession(sessionId, clearLastSaveFailure);
-        return true;
-      case "save":
-        return (await filePersistenceController.saveFileSession(
-          sessionId,
-          outcome.saveOptions,
-        )) &&
-          !(fileWorkspace.registry.sessionsById[sessionId] ?? fileWorkspaceActiveSession(
-            fileWorkspace,
-          )).dirty;
-    }
-  }
-
-  async function resolveAllDirtyBefore(actionLabel: string) {
-    syncActiveEditorLiveText();
-
-    while (true) {
-      const dirtySessionId = firstDirtySessionId(fileSessionRegistry);
-      if (!dirtySessionId) {
-        return true;
-      }
-
-      if (dirtySessionId !== fileSessionRegistry.activeSessionId) {
-        const activated = await activateFileTab(dirtySessionId);
-        if (!activated) {
-          return false;
-        }
-      }
-
-      const resolved = await resolveDirtySessionBefore(dirtySessionId, actionLabel);
-      if (!resolved) {
-        return false;
-      }
-    }
-  }
-
-  async function resolveDirtyBeforeRenaming(entry: RemoteEntry) {
-    syncActiveEditorLiveText();
-    const filePath = entry.path;
-    let sessionId = findFileSessionId(fileSessionRegistry, filePath, "editor");
-    let session = sessionId ? fileSessionRegistry.sessionsById[sessionId] : null;
-
-    if (!session || !session.dirty) {
-      return true;
-    }
-
-    if (busy) {
-      status = "Wait for the current operation";
-      return false;
-    }
-
-    if (sessionId !== fileSessionRegistry.activeSessionId) {
-      const activated = await activateFileTab(sessionId);
-      if (!activated) {
-        return false;
-      }
-      sessionId = fileSessionRegistry.activeSessionId;
-      session = fileSessionRegistry.sessionsById[sessionId] ?? null;
-      if (!session || !session.dirty || session.path !== filePath) {
-        return true;
-      }
-    }
-
-    const prompt = createRenameDirtyActionPrompt(filePath);
-    const choice = await requestDirtyChoice(prompt);
-    const outcome = resolveRenameDirtyActionWorkflow({
-      activePath,
-      prompt,
-      choice,
-    });
-
-    switch (outcome.kind) {
-      case "cancel":
-        status = outcome.status;
-        return false;
-      case "stale":
-        status = outcome.status;
-        return false;
-      case "reload":
-        return filePersistenceController.reloadActiveFile(outcome.filePath);
-      case "save":
-        return filePersistenceController.saveFileSession(sessionId, outcome.saveOptions);
-    }
-  }
-
-  async function resolveDirtyBeforeDeleting(entry: RemoteEntry, actionLabel: string) {
-    syncActiveEditorLiveText();
-
-    while (true) {
-      const removal = removeFileSessionsUnderPath(fileSessionRegistry, entry.path);
-      if (removal.kind !== "dirty") {
-        return true;
-      }
-
-      if (busy) {
-        status = "Wait for the current operation";
-        return false;
-      }
-
-      const dirtySessionId = removal.dirtySessionIds[0];
-      if (!dirtySessionId) {
-        return true;
-      }
-
-      if (dirtySessionId !== fileSessionRegistry.activeSessionId) {
-        const activated = await activateFileTab(dirtySessionId);
-        if (!activated) {
-          return false;
-        }
-      }
-
-      const resolved = await resolveDirtySessionBefore(dirtySessionId, actionLabel);
-      if (!resolved) {
-        return false;
-      }
-    }
-  }
-
-  function requestDirtyChoice(prompt: DirtyPromptState) {
-    if (dirtyPromptPromise) {
-      return dirtyPromptPromise;
-    }
-
-    dirtyPromptPromise = new Promise<DirtyChoice>((resolve) => {
-      dirtyPrompt = {
-        ...prompt,
-        resolve: (choice) => {
-          dirtyPromptPromise = null;
-          resolve(choice);
-        },
-      };
-    });
-
-    return dirtyPromptPromise;
-  }
-
-  function answerDirtyPrompt(choice: DirtyChoice) {
-    if (!dirtyPrompt) {
-      return;
-    }
-
-    const prompt = dirtyPrompt;
-    dirtyPrompt = null;
-    prompt.resolve(choice);
-  }
-
   function requestSaveConflictChoice(
     prompt: SaveConflictPromptState,
   ) {
@@ -1807,49 +1613,6 @@
     status = `Activated ${result.session.path}`;
     await ensureActiveLargeViewLoaded(fileWorkspaceActiveSession(fileWorkspace));
     return true;
-  }
-
-  async function closeFileTab(sessionId = fileSessionRegistry.activeSessionId) {
-    if (!sessionId || busy) {
-      return;
-    }
-
-    syncActiveEditorLiveText();
-    const target = fileSessionRegistry.sessionsById[sessionId];
-    if (!target) {
-      status = "File tab no longer exists";
-      return;
-    }
-
-    if (sessionId !== fileSessionRegistry.activeSessionId) {
-      if (!target.dirty) {
-        const closed = fileController.closeSession(sessionId, true);
-        if (closed.kind !== "closed") {
-          status = "File tab no longer exists";
-          return;
-        }
-        status = "File closed";
-        return;
-      }
-
-      if (!(await activateFileTab(sessionId))) {
-        return;
-      }
-
-      if (!(await resolveDirtySessionBefore(sessionId, "closing the file"))) {
-        return;
-      }
-    } else if (!(await resolveDirtySessionBefore(sessionId, "closing the file"))) {
-      return;
-    }
-
-    const closed = fileController.closeSession(sessionId, true);
-    if (closed.kind !== "closed") {
-      status = "File tab no longer exists";
-      return;
-    }
-    status = "File closed";
-    await ensureActiveLargeViewLoaded(fileWorkspaceActiveSession(fileWorkspace));
   }
 
   async function ensureActiveLargeViewLoaded(session = fileSession) {
@@ -1935,15 +1698,8 @@
     agentProcessController.resetWorkspace();
     fileOpenController.reset();
     filePersistenceController.reset();
+    dirtyFileController.reset();
     clearActiveFile("");
-  }
-
-  function hasDirtySessions(registry: FileSessionRegistryState) {
-    return registry.sessionOrder.some((sessionId) => registry.sessionsById[sessionId]?.dirty);
-  }
-
-  function firstDirtySessionId(registry: FileSessionRegistryState) {
-    return registry.sessionOrder.find((sessionId) => registry.sessionsById[sessionId]?.dirty) ?? "";
   }
 
   function errorMessage(error: unknown) {
@@ -2106,7 +1862,7 @@
     >
       <EditorToolbar
         state={editorToolbarState}
-        onClose={closeFileTab}
+        onClose={dirtyFileController.closeSession}
         onActivateTab={activateFileTab}
         onSave={requestActiveSave}
         onCheckRemoteChange={requestRemoteChangeCheck}
@@ -2208,11 +1964,11 @@
     onCancelDownload={downloadController.cancelActive}
   />
 
-  {#if dirtyPrompt}
+  {#if dirtyFileState.prompt}
     <DirtyChangesDialog
-      filePath={dirtyPrompt.filePath}
-      actionLabel={dirtyPrompt.actionLabel}
-      onAnswer={answerDirtyPrompt}
+      filePath={dirtyFileState.prompt.filePath}
+      actionLabel={dirtyFileState.prompt.actionLabel}
+      onAnswer={dirtyFileController.answerPrompt}
     />
   {/if}
 
