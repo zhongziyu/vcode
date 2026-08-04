@@ -100,8 +100,15 @@ recovery, and process exits. During a drain it briefly buffers Channel chunks,
 then merges both sources by serial before protocol parsing, preventing either
 duplicate messages or loss of an early chunk. App receives only two narrow
 callbacks: bootstrap a newly attached app-server and react after accepted output
-has updated protocol state. Thread, history, model, turn, and approval orchestration
-remain a separate protocol concern.
+has updated protocol state.
+
+The Agent protocol controller separately owns JSON-RPC request ids, encoded
+writes and outbound diagnostics, initialize/thread sequencing, turns and thread
+resume, history/model requests, approval responses, and reactions after accepted
+output changes protocol state. Every asynchronous write revalidates both the
+frontend session and backend process identity before recording its result, so a
+late completion after disconnect cannot mutate a replacement session. Protocol
+reducers and message parsing remain pure in the Agent workspace model.
 
 ## Backend Ownership
 
@@ -316,10 +323,11 @@ including compatible binaries bundled with a remote VS Code extension.
 Rust starts the remote app-server over SSH and transports its newline-delimited
 JSON-RPC messages. The frontend process controller validates the active
 connection and backend identity, rejects stale discovery/start results, and
-combines push delivery with serial-based drain recovery. The protocol layer owns
-initialization, persistent thread start/resume, history/model pagination, turns,
-approvals, token usage, streamed transcript items, and diagnostics. Unknown
-protocol messages remain visible in diagnostics instead of crashing the session.
+combines push delivery with serial-based drain recovery. The protocol controller
+owns outbound initialization, persistent thread start/resume, history/model
+requests, turns, approvals, and diagnostics. The Agent workspace model parses
+inbound token usage and streamed transcript items. Unknown protocol messages
+remain visible in diagnostics instead of crashing the session.
 
 Normal Codex settings default to workspace-write with network enabled. Approval
 profile, model, and reasoning effort are explicit UI settings. Credentials and

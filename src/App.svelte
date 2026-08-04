@@ -243,48 +243,22 @@
   } from "./lib/terminal/terminalWorkspaceModel";
   import { createTerminalWorkspaceController } from "./lib/terminal/terminalWorkspaceController";
   import { createAgentProcessController } from "./lib/agent/agentProcessController";
+  import { createAgentProtocolController } from "./lib/agent/agentProtocolController";
   import {
-    appendAgentProtocolOutbound,
-    beginAgentHistoryThreadResume,
-    beginAgentHistoryThreadTurn,
-    beginAgentModelList,
-    beginAgentPendingResumeTurn,
-    beginAgentProtocolBootstrap,
-    beginAgentRemoteHistoryList,
-    beginAgentRemoteHistoryTurnsList,
-    beginAgentTurn,
     createAgentWorkspaceSession,
     createAgentWorkspaceState,
     hideAgentWorkspace,
-    markAgentProtocolThreadStarting,
-    openAgentLiveConversation,
-    reserveAgentProtocolRequestId,
-    resolveAgentApprovalRequest,
-    resolveAgentProtocolFailure,
-    showAgentHistoryList,
     showAgentWorkspace,
     type AgentWorkspaceState,
   } from "./lib/agent/agentWorkspaceModel";
   import {
     codexThreadStartSettingsForProfile,
-    createCodexApprovalResponse,
-    createCodexInitializedNotification,
-    createCodexInitializeRequest,
-    createCodexModelListRequest,
-    createCodexThreadListRequest,
-    createCodexThreadResumeRequest,
-    createCodexThreadStartRequest,
-    createCodexThreadTurnsListRequest,
-    createCodexTurnStartRequest,
     DEFAULT_CODEX_APPROVAL_PROFILE,
     DEFAULT_CODEX_MODEL,
     DEFAULT_CODEX_REASONING_EFFORT,
-    encodeCodexRpcMessage,
-    type CodexApprovalDecision,
     type CodexApprovalProfile,
     type CodexReasoningEffort,
     type CodexThreadStartSettings,
-    type CodexRpcOutboundMessage,
   } from "./lib/agent/codexAppServerProtocol";
 
   type DirtyPrompt = DirtyPromptState & {
@@ -561,6 +535,19 @@
     setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
     clearTimeout: (timerId) => window.clearTimeout(timerId),
   });
+  const agentProtocolController = createAgentProtocolController({
+    getWorkspace: () => agentWorkspace,
+    setWorkspace: (nextWorkspace) => {
+      agentWorkspace = nextWorkspace;
+    },
+    getAppVersion: () => connectionWorkspace.appInfo.version,
+    getThreadSettings: currentCodexThreadSettings,
+    writeAgentSession,
+    setStatus: (message) => {
+      status = message;
+    },
+    errorMessage,
+  });
   const agentProcessController = createAgentProcessController({
     getWorkspace: () => agentWorkspace,
     setWorkspace: (nextWorkspace) => {
@@ -575,8 +562,8 @@
       return startAgentSession(activeConnectionId, cwd, outputChannel);
     },
     drainAgentOutput,
-    onSessionStarted: bootstrapCodexProtocol,
-    onOutputApplied: handleAgentProtocolOutput,
+    onSessionStarted: agentProtocolController.bootstrap,
+    onOutputApplied: agentProtocolController.handleOutputApplied,
     setStatus: (message) => {
       status = message;
     },
@@ -1318,8 +1305,7 @@
 
     const ready = await agentProcessController.ensureSessionStarted(sessionId);
     if (ready) {
-      refreshCodexHistoryIfIdle(sessionId);
-      refreshCodexModelsIfIdle(sessionId);
+      agentProtocolController.refreshSessionDataIfIdle(sessionId);
     }
 
     return ready;
@@ -1327,391 +1313,6 @@
 
   async function detectCodex(force = false) {
     await agentProcessController.detectAndStartActive(force);
-  }
-
-  async function bootstrapCodexProtocol(sessionId: string, backendAgentId: string) {
-    if (!backendAgentId) {
-      return false;
-    }
-
-    const initializeId = reserveCodexRequestId(sessionId);
-    if (!initializeId) {
-      return false;
-    }
-
-    agentWorkspace = beginAgentProtocolBootstrap(agentWorkspace, sessionId, initializeId);
-    status = "Initializing Codex app-server";
-
-    const initialize = createCodexInitializeRequest(initializeId, appInfo.version);
-    if (!await sendCodexRpcMessage(sessionId, backendAgentId, initialize)) {
-      return false;
-    }
-
-    status = agentWorkspace.sessionsById[sessionId]?.protocol.message
-      ?? "Initializing Codex app-server";
-    return true;
-  }
-
-  async function continueCodexProtocolAfterInitialize(sessionId: string) {
-    const session = agentWorkspace.sessionsById[sessionId];
-    if (!session || session.protocol.status !== "initialized" || !session.backendAgentId) {
-      return false;
-    }
-
-    const threadStartId = reserveCodexRequestId(sessionId);
-    if (!threadStartId) {
-      return false;
-    }
-
-    agentWorkspace = markAgentProtocolThreadStarting(
-      agentWorkspace,
-      sessionId,
-      threadStartId,
-    );
-    if (!await sendCodexRpcMessage(
-      sessionId,
-      session.backendAgentId,
-      createCodexInitializedNotification(),
-    )) {
-      return false;
-    }
-
-    if (!await sendCodexRpcMessage(
-      sessionId,
-      session.backendAgentId,
-      createCodexThreadStartRequest(
-        threadStartId,
-        agentWorkspace.sessionsById[sessionId]?.cwd ?? ".",
-        agentWorkspace.sessionsById[sessionId]?.protocol.requestedThreadSettings
-          ?? currentCodexThreadSettings(),
-      ),
-    )) {
-      return false;
-    }
-
-    status = "Starting Codex thread";
-    return true;
-  }
-
-  function reserveCodexRequestId(sessionId: string) {
-    const reserved = reserveAgentProtocolRequestId(agentWorkspace, sessionId);
-    agentWorkspace = reserved.state;
-    return reserved.requestId;
-  }
-
-  async function sendCodexRpcMessage(
-    sessionId: string,
-    backendAgentId: string,
-    message: CodexRpcOutboundMessage,
-  ) {
-    try {
-      const line = encodeCodexRpcMessage(message);
-      await writeAgentSession(backendAgentId, line);
-      agentWorkspace = appendAgentProtocolOutbound(agentWorkspace, sessionId, message);
-      return true;
-    } catch (error) {
-      const message = errorMessage(error);
-      agentWorkspace = resolveAgentProtocolFailure(agentWorkspace, sessionId, message);
-      status = message;
-      return false;
-    }
-  }
-
-  async function sendCodexPrompt(sessionId: string, text: string) {
-    const session = agentWorkspace.sessionsById[sessionId];
-    if (!session || !session.backendAgentId || !session.protocol.threadId) {
-      status = "Codex thread is not ready";
-      return;
-    }
-    if (session.protocol.status !== "threadReady") {
-      status = session.protocol.message;
-      return;
-    }
-
-    const selectedHistory = session.protocol.remoteHistory.selected;
-    const selectedHistoryThreadId = selectedHistory.status === "ready"
-      ? selectedHistory.threadId
-      : "";
-    if (selectedHistory.status !== "idle" && selectedHistory.status !== "ready") {
-      status = selectedHistory.message || "Remote Codex thread is not ready";
-      return;
-    }
-
-    if (selectedHistoryThreadId && selectedHistoryThreadId !== session.protocol.threadId) {
-      const resumeRequestId = reserveCodexRequestId(sessionId);
-      if (!resumeRequestId) {
-        return;
-      }
-
-      agentWorkspace = beginAgentHistoryThreadResume(
-        agentWorkspace,
-        sessionId,
-        selectedHistoryThreadId,
-        text,
-        resumeRequestId,
-      );
-      status = "Resuming Codex thread";
-      await sendCodexRpcMessage(
-        sessionId,
-        session.backendAgentId,
-        createCodexThreadResumeRequest(
-          resumeRequestId,
-          selectedHistoryThreadId,
-          currentCodexThreadSettings(),
-        ),
-      );
-      return;
-    }
-
-    const turnStartId = reserveCodexRequestId(sessionId);
-    if (!turnStartId) {
-      return;
-    }
-
-    const targetThreadId = selectedHistoryThreadId || session.protocol.threadId;
-    agentWorkspace = selectedHistoryThreadId
-      ? beginAgentHistoryThreadTurn(
-        agentWorkspace,
-        sessionId,
-        selectedHistoryThreadId,
-        text,
-        turnStartId,
-      )
-      : beginAgentTurn(agentWorkspace, sessionId, text, turnStartId);
-    status = "Codex is responding";
-    await sendCodexRpcMessage(
-      sessionId,
-      session.backendAgentId,
-      createCodexTurnStartRequest(
-        turnStartId,
-        targetThreadId,
-        text,
-        currentCodexThreadSettings(),
-      ),
-    );
-  }
-
-  async function sendReadyCodexResumePrompt(sessionId: string) {
-    const session = agentWorkspace.sessionsById[sessionId];
-    const pending = session?.protocol.pendingResumeTurn ?? null;
-    if (
-      !session
-      || !session.backendAgentId
-      || !pending
-      || pending.status !== "readyToSend"
-    ) {
-      return;
-    }
-
-    const turnStartId = reserveCodexRequestId(sessionId);
-    if (!turnStartId) {
-      return;
-    }
-
-    agentWorkspace = beginAgentPendingResumeTurn(agentWorkspace, sessionId, turnStartId);
-    status = "Codex is responding";
-    await sendCodexRpcMessage(
-      sessionId,
-      session.backendAgentId,
-      createCodexTurnStartRequest(
-        turnStartId,
-        pending.threadId,
-        pending.text,
-        currentCodexThreadSettings(),
-      ),
-    );
-  }
-
-  async function refreshCodexHistory(sessionId: string) {
-    const session = agentWorkspace.sessionsById[sessionId];
-    if (!session || !session.backendAgentId) {
-      status = "Codex app-server is not ready";
-      return;
-    }
-    if (!session.protocol.threadId) {
-      status = "Codex thread is not ready";
-      return;
-    }
-
-    const listRequestId = reserveCodexRequestId(sessionId);
-    if (!listRequestId) {
-      return;
-    }
-
-    agentWorkspace = beginAgentRemoteHistoryList(agentWorkspace, sessionId, listRequestId);
-    status = "Loading remote Codex history";
-    await sendCodexRpcMessage(
-      sessionId,
-      session.backendAgentId,
-      createCodexThreadListRequest(listRequestId),
-    );
-  }
-
-  function refreshCodexHistoryIfIdle(sessionId: string) {
-    const session = agentWorkspace.sessionsById[sessionId];
-    if (
-      !session
-      || session.status !== "running"
-      || !session.backendAgentId
-      || !session.protocol.threadId
-      || session.protocol.remoteHistory.status !== "idle"
-    ) {
-      return;
-    }
-
-    void refreshCodexHistory(sessionId);
-  }
-
-  async function refreshCodexModels(sessionId: string) {
-    const session = agentWorkspace.sessionsById[sessionId];
-    if (!session || !session.backendAgentId) {
-      status = "Codex app-server is not ready";
-      return;
-    }
-
-    const requestId = reserveCodexRequestId(sessionId);
-    if (!requestId) {
-      return;
-    }
-
-    agentWorkspace = beginAgentModelList(agentWorkspace, sessionId, requestId);
-    status = "Loading Codex models";
-    await sendCodexRpcMessage(
-      sessionId,
-      session.backendAgentId,
-      createCodexModelListRequest(requestId),
-    );
-  }
-
-  function refreshCodexModelsIfIdle(sessionId: string) {
-    const session = agentWorkspace.sessionsById[sessionId];
-    if (
-      !session
-      || session.status !== "running"
-      || !session.backendAgentId
-      || session.protocol.modelList.status !== "idle"
-    ) {
-      return;
-    }
-
-    void refreshCodexModels(sessionId);
-  }
-
-  function refreshActiveCodexHistoryIfIdle() {
-    if (!agentWorkspace.activeSessionId) {
-      return;
-    }
-
-    refreshCodexHistoryIfIdle(agentWorkspace.activeSessionId);
-  }
-
-  async function readCodexHistoryThread(sessionId: string, threadId: string) {
-    const session = agentWorkspace.sessionsById[sessionId];
-    if (!session || !session.backendAgentId) {
-      status = "Codex app-server is not ready";
-      return;
-    }
-    if (!threadId) {
-      status = "No remote Codex thread selected";
-      return;
-    }
-
-    const readRequestId = reserveCodexRequestId(sessionId);
-    if (!readRequestId) {
-      return;
-    }
-
-    const sortDirection = "desc";
-    agentWorkspace = beginAgentRemoteHistoryTurnsList(
-      agentWorkspace,
-      sessionId,
-      threadId,
-      readRequestId,
-      sortDirection,
-    );
-    status = "Loading remote Codex thread";
-    await sendCodexRpcMessage(
-      sessionId,
-      session.backendAgentId,
-      createCodexThreadTurnsListRequest(readRequestId, threadId, {
-        sortDirection,
-        itemsView: "full",
-      }),
-    );
-  }
-
-  function closeCodexHistoryThread(sessionId: string) {
-    agentWorkspace = showAgentHistoryList(agentWorkspace, sessionId);
-  }
-
-  function openCodexLiveConversation(sessionId: string) {
-    agentWorkspace = openAgentLiveConversation(agentWorkspace, sessionId);
-  }
-
-  async function respondToCodexApproval(
-    sessionId: string,
-    requestId: string,
-    decision: CodexApprovalDecision,
-  ) {
-    const session = agentWorkspace.sessionsById[sessionId];
-    if (!session || !session.backendAgentId) {
-      status = "Codex app-server is not ready";
-      return;
-    }
-
-    const approval = session.protocol.pendingApprovals.find(
-      (approval) => approval.requestId === requestId,
-    );
-    if (!approval) {
-      status = "Approval request is no longer pending";
-      return;
-    }
-
-    const response = createCodexApprovalResponse(approval, decision);
-    if (await sendCodexRpcMessage(sessionId, session.backendAgentId, response)) {
-      agentWorkspace = resolveAgentApprovalRequest(agentWorkspace, sessionId, requestId);
-      status = decision === "deny" ? "Codex approval denied" : "Codex approval sent";
-    }
-  }
-
-  function handleAgentProtocolOutput(
-    sessionId: string,
-    previousCompletedTurnCount: number,
-  ) {
-    const nextSession = agentWorkspace.sessionsById[sessionId];
-    if (nextSession?.protocol.pendingResumeTurn?.status === "readyToSend") {
-      void sendReadyCodexResumePrompt(sessionId);
-    }
-    if (nextSession?.protocol.status === "threadReady") {
-      refreshCodexModelsIfIdle(sessionId);
-    }
-    if (sessionId !== agentWorkspace.activeSessionId) {
-      return;
-    }
-
-    const session = agentWorkspace.sessionsById[sessionId];
-    if (session?.protocol.status === "initialized") {
-      void continueCodexProtocolAfterInitialize(sessionId);
-      status = session.protocol.message;
-      return;
-    }
-    if (
-      session?.protocol.status === "threadReady"
-      || session?.protocol.status === "turnRunning"
-      || session?.protocol.status === "failed"
-    ) {
-      status = session.protocol.message;
-      if (session.protocol.status === "threadReady") {
-        if (
-          session.protocol.completedTurnCount > previousCompletedTurnCount
-          && session.protocol.remoteHistory.status !== "loading"
-        ) {
-          void refreshCodexHistory(sessionId);
-        } else {
-          refreshCodexHistoryIfIdle(sessionId);
-        }
-      }
-    }
   }
 
   function agentConnectionSnapshot() {
@@ -3149,18 +2750,18 @@
         connected={Boolean(connectionId)}
         onHide={hideCodexPanel}
         onDetect={() => detectCodex(true)}
-        onSend={sendCodexPrompt}
+        onSend={agentProtocolController.sendPrompt}
         approvalProfile={codexApprovalProfile}
         reasoningEffort={codexReasoningEffort}
         model={codexModel}
         onApprovalProfileChange={updateCodexApprovalProfile}
         onReasoningEffortChange={updateCodexReasoningEffort}
         onModelChange={updateCodexModel}
-        onResolveApproval={respondToCodexApproval}
-        onRefreshHistory={refreshCodexHistory}
-        onReadHistoryThread={readCodexHistoryThread}
-        onOpenLiveConversation={openCodexLiveConversation}
-        onCloseHistoryThread={closeCodexHistoryThread}
+        onResolveApproval={agentProtocolController.respondToApproval}
+        onRefreshHistory={agentProtocolController.refreshHistory}
+        onReadHistoryThread={agentProtocolController.readHistoryThread}
+        onOpenLiveConversation={agentProtocolController.openLiveConversation}
+        onCloseHistoryThread={agentProtocolController.closeHistoryThread}
         onOpenFileLink={openAgentFileLink}
       />
     {/if}
