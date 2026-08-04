@@ -286,7 +286,7 @@ function terminalProcessTitle(rawTitle: string) {
     return "";
   }
 
-  const tokens = normalizedTitle.match(/[a-z0-9_.+-]+/g) ?? [];
+  const tokens: readonly string[] = normalizedTitle.match(/[a-z0-9_.+-]+/g) ?? [];
   for (const processTitle of KNOWN_TERMINAL_PROCESS_TITLES) {
     if (tokens.includes(processTitle)) {
       return processTitle;

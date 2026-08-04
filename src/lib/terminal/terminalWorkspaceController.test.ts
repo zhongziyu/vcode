@@ -299,8 +299,6 @@ describe("terminalWorkspaceController", () => {
 
     harness.controller.handleExit({
       terminalId: "backend-1",
-      code: 0,
-      message: "Exited",
     });
     harness.runTimer(4);
     await Promise.resolve();
