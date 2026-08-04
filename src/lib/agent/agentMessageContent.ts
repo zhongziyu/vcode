@@ -222,7 +222,7 @@ export function parseAgentInlineSegments(text: string): AgentInlineSegment[] {
 
 function appendInlineSegment(
   segments: AgentInlineSegment[],
-  kind: AgentInlineSegment["kind"],
+  kind: "text" | "code",
   text: string,
 ) {
   if (!text) {

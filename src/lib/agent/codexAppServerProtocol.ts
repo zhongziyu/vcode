@@ -683,7 +683,7 @@ export function codexTokenUsageFromMessage(
   const params = messageParams(message);
   const tokenUsage = isRecord(params.tokenUsage) ? params.tokenUsage : null;
   const total = tokenUsage && isRecord(tokenUsage.total) ? tokenUsage.total : null;
-  if (!total) {
+  if (!tokenUsage || !total) {
     return null;
   }
 

@@ -94,6 +94,15 @@ double action from registering two tasks before the first task id arrives.
 History remains available across host switches, while an active old-host task is
 recorded as canceled and all connection-bound task state is cleared.
 
+The Agent process controller owns Codex discovery freshness, per-session process
+start requests, backend identity checks, Channel output, startup/exit drain
+recovery, and process exits. During a drain it briefly buffers Channel chunks,
+then merges both sources by serial before protocol parsing, preventing either
+duplicate messages or loss of an early chunk. App receives only two narrow
+callbacks: bootstrap a newly attached app-server and react after accepted output
+has updated protocol state. Thread, history, model, turn, and approval orchestration
+remain a separate protocol concern.
+
 ## Backend Ownership
 
 The Rust command surface is registered in `src-tauri/src/lib.rs`.
@@ -305,10 +314,12 @@ remote interactive/login environment for a CLI that supports `app-server`,
 including compatible binaries bundled with a remote VS Code extension.
 
 Rust starts the remote app-server over SSH and transports its newline-delimited
-JSON-RPC messages. The frontend owns protocol state: initialization, persistent
-thread start/resume, history/model pagination, turns, approvals, token usage,
-streamed transcript items, and diagnostics. Unknown protocol messages remain
-visible in diagnostics instead of crashing the session.
+JSON-RPC messages. The frontend process controller validates the active
+connection and backend identity, rejects stale discovery/start results, and
+combines push delivery with serial-based drain recovery. The protocol layer owns
+initialization, persistent thread start/resume, history/model pagination, turns,
+approvals, token usage, streamed transcript items, and diagnostics. Unknown
+protocol messages remain visible in diagnostics instead of crashing the session.
 
 Normal Codex settings default to workspace-write with network enabled. Approval
 profile, model, and reasoning effort are explicit UI settings. Credentials and

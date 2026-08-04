@@ -346,6 +346,7 @@ export function createDownloadWorkspaceController(
   }
 
   return {
+    dispose: clearPollTimer,
     togglePanel,
     closePanel,
     start,

@@ -488,6 +488,7 @@ export function createDeleteWorkspaceController(
   }
 
   return {
+    dispose: clearPollTimer,
     reset,
     openPrompt,
     closePrompt,
