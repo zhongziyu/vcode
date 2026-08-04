@@ -82,6 +82,15 @@ pending conflict decision before clearing tabs. While that decision is open it
 blocks duplicate save submissions. App supplies the Monaco text snapshot,
 dialog decision, remote APIs, and narrow Editor/Large Viewer reload adapters.
 
+The file open controller owns file-selection and Viewer intents, large-file
+confirmation, Agent file-link metadata lookup, remote editor reads, and applying
+concurrent results as foreground or background tabs. It reuses the file
+workspace's open-request generation instead of maintaining a second request
+registry. Large Viewer reads remain delegated to the large-file controller. A
+connection reset dismisses pending large-file confirmation, and both prompt and
+Agent-link continuations verify their originating connection before opening a
+path on the active host.
+
 The large-file workspace owns page mode, the visible window, page index,
 scroll requests, neighboring-page cache, incremental page fill, prefetch, and
 Stream state. Its controller also owns the single Stream polling timer and all

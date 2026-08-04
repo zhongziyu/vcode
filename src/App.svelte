@@ -66,7 +66,6 @@
     type AgentOutput,
     type DeleteTaskSnapshot,
     type DownloadTaskSnapshot,
-    type OpenFileResult,
     type RemoteEntry,
     type RemoteMetadata,
     type TerminalExit,
@@ -197,22 +196,7 @@
     resolveDirtyActionWorkflow,
     resolveRenameDirtyActionWorkflow,
   } from "./lib/save/dirtyActionWorkflow";
-  import {
-    type OpenFileRequest,
-    type OpenFileRequestKind,
-  } from "./lib/open-file/openFileWorkflow";
-  import {
-    resolveFileSelectionIntent,
-    resolveLargeFilePromptIntent,
-    resolveOpenWithViewerIntent,
-    type FileOpenIntentAction,
-  } from "./lib/open-file/fileOpenIntent";
-  import {
-    createFileOpenCommand,
-    resumeFileOpenAfterDirtyChoice,
-    type FileOpenCommand,
-    type FileOpenExecutableAction,
-  } from "./lib/open-file/fileOpenCoordinator";
+  import { createFileOpenController } from "./lib/open-file/fileOpenController";
   import {
     validateCreateEntryName,
     validateRenameEntryName,
@@ -468,6 +452,32 @@
     setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
     clearTimeout: (timerId) => window.clearTimeout(timerId),
   });
+  const fileOpenController = createFileOpenController({
+    getWorkspace: () => fileWorkspace,
+    fileController,
+    getConnection: () => ({
+      connectionId: connectionWorkspace.directory.connectionId,
+      busy: isAppOperationBusy(appOperation),
+    }),
+    syncActiveEditorLiveText,
+    openFile,
+    statPath,
+    openLargeFile: (entry) => loadLargeFilePage(
+      entry.path,
+      largeFileTotalPages(entry.metadata),
+      "bottom",
+      entry.metadata,
+      "bottom",
+    ),
+    resetLargeFile: () => largeFileController.reset(null),
+    resolveDirtyBefore,
+    requestLargeFileChoice,
+    cancelLargeFileChoice: () => answerLargeFilePrompt("cancel"),
+    setStatus: (message) => {
+      status = message;
+    },
+    errorMessage,
+  });
   const filePersistenceController = createFilePersistenceController({
     getState: () => filePersistenceState,
     setState: (nextState) => {
@@ -486,7 +496,7 @@
     saveFile,
     statPath,
     activateSession: activateFileTab,
-    reloadEditorFile: reloadEditorFileForPersistence,
+    reloadEditorFile: fileOpenController.reloadEditorFile,
     reloadLargeFile: reloadLargeFileForPersistence,
     requestSaveConflictChoice,
     cancelSaveConflictChoice: () => answerSaveConflictPrompt("cancel"),
@@ -1111,14 +1121,11 @@
       if (kind === "file") {
         const entry = await createFile(connectionId, parent, name);
         await connectionController.refreshAfterMutation({ kind: "create", parentPath: parent });
-        const request = beginRemoteOpenRequest("editorOpen", entry.path);
-        if (request) {
-          const openResult = await readEditorFileForRequest(request);
-          if (openResult.kind === "loaded") {
-            status = `Created ${entry.name}`;
-          } else if (openResult.kind === "failed") {
-            status = `Created ${entry.name}; open failed: ${openResult.message}`;
-          }
+        const openResult = await fileOpenController.openCreatedFile(entry.path);
+        if (openResult.kind === "loaded") {
+          status = `Created ${entry.name}`;
+        } else if (openResult.kind === "failed") {
+          status = `Created ${entry.name}; open failed: ${openResult.message}`;
         } else {
           status = `Created ${entry.name}`;
         }
@@ -1443,241 +1450,6 @@
     fileController.updateFeedback(sessionId, update);
   }
 
-  function beginRemoteOpenRequest(kind: OpenFileRequestKind, path: string) {
-    const result = fileController.beginOpenRequest(kind, connectionId, path);
-
-    if (result.kind === "notConnected") {
-      status = "Not connected";
-      return null;
-    }
-
-    if (result.kind === "missingPath") {
-      status = "No file to open";
-      return null;
-    }
-
-    return result.request;
-  }
-
-  async function readEditorFileForRequest(request: OpenFileRequest) {
-    try {
-      const result = await openFile(request.connectionId, request.path);
-      const outcome = fileController.resolveEditorOpen(request, connectionId, result);
-
-      if (outcome.kind === "stale") {
-        return { kind: "stale" as const };
-      }
-
-      if (request.kind === "editorReload") {
-        applyEditorReloadResult(outcome.result);
-      } else if (outcome.activation === "background") {
-        applyBackgroundOpenFileResult(outcome.result);
-      } else {
-        applyOpenFileResult(outcome.result);
-      }
-      return {
-        kind: "loaded" as const,
-        result: outcome.result,
-        activation: outcome.activation,
-      };
-    } catch (error) {
-      const failure = fileController.resolveOpenFailure(request, connectionId);
-
-      if (failure.kind === "stale") {
-        return { kind: "stale" as const };
-      }
-
-      return {
-        kind: "failed" as const,
-        message: openFileErrorMessage(error),
-        activation: failure.activation,
-      };
-    }
-  }
-
-  async function selectFile(entry: RemoteEntry) {
-    if (!connectionId || busy) {
-      return;
-    }
-
-    await executeFileOpenIntent(
-      resolveFileSelectionIntent({
-        entry,
-        state: fileOpenIntentState(),
-      }),
-      "opening another file",
-    );
-  }
-
-  async function openFileWithViewer(entry: RemoteEntry) {
-    if (!connectionId || busy) {
-      return;
-    }
-
-    await executeFileOpenIntent(
-      resolveOpenWithViewerIntent({
-        entry,
-        state: fileOpenIntentState(),
-      }),
-      "opening the file viewer",
-    );
-  }
-
-  async function openAgentFileLink(path: string) {
-    if (!connectionId || busy) {
-      status = connectionId ? "Busy" : "Not connected";
-      return;
-    }
-
-    const trimmedPath = path.trim();
-    if (!trimmedPath.startsWith("/")) {
-      status = "Codex file links must be absolute paths";
-      return;
-    }
-
-    try {
-      status = `Opening ${trimmedPath}`;
-      const metadata = await statPath(connectionId, trimmedPath);
-      await executeFileOpenIntent(
-        resolveFileSelectionIntent({
-          entry: {
-            path: trimmedPath,
-            name: remotePathName(trimmedPath),
-            metadata,
-          },
-          state: fileOpenIntentState(),
-        }),
-        "opening linked file",
-      );
-    } catch (error) {
-      status = openFileErrorMessage(error);
-    }
-  }
-
-  async function executeFileOpenIntent(
-    action: FileOpenIntentAction,
-    dirtyReason: string,
-  ) {
-    syncActiveEditorLiveText();
-    await executeFileOpenCommand(
-      createFileOpenCommand({
-        action,
-        state: { dirty, preserveDirtyTabs: true },
-        dirtyReason,
-      }),
-    );
-  }
-
-  async function executeFileOpenCommand(command: FileOpenCommand) {
-    switch (command.kind) {
-      case "cancel":
-        if (command.status) {
-          status = command.status;
-        }
-        return;
-      case "promptLargeFile": {
-        const choice = await requestLargeFileChoice(command.prompt);
-        await executeFileOpenIntent(
-          resolveLargeFilePromptIntent(command.entry, choice),
-          command.dirtyReason,
-        );
-        return;
-      }
-      case "confirmDirty": {
-        const confirmed = await resolveDirtyBefore(command.reason);
-        await executeFileOpenCommand(
-          resumeFileOpenAfterDirtyChoice({
-            action: command.action,
-            confirmed,
-          }),
-        );
-        return;
-      }
-      case "openEditor":
-      case "openViewer":
-        await executeFileOpenAction(command);
-        return;
-    }
-  }
-
-  async function executeFileOpenAction(action: FileOpenExecutableAction) {
-    switch (action.kind) {
-      case "openEditor":
-        await openFileInEditor(action.path);
-        return;
-      case "openViewer":
-        await loadLargeFilePage(
-          action.entry.path,
-          largeFileTotalPages(action.entry.metadata),
-          "bottom",
-          action.entry.metadata,
-          "bottom",
-        );
-        return;
-    }
-  }
-
-  function fileOpenIntentState() {
-    return {
-      activePath,
-      activeMode,
-      dirty,
-    };
-  }
-
-  function remotePathName(path: string) {
-    return path.split("/").filter(Boolean).at(-1) || path;
-  }
-
-  async function openFileInEditor(path: string) {
-    if (!connectionId || busy) {
-      return false;
-    }
-
-    const request = beginRemoteOpenRequest("editorOpen", path);
-    if (!request) {
-      return false;
-    }
-
-    status = `Opening ${path}`;
-
-    const result = await readEditorFileForRequest(request);
-    if (result.kind === "stale") {
-      return false;
-    }
-
-    if (result.kind === "failed") {
-      if (result.activation === "foreground") {
-        status = result.message;
-      }
-      return false;
-    }
-
-    if (result.activation === "foreground") {
-      status = `Opened ${formatBytes(result.result.metadata.size)}`;
-    }
-    return true;
-  }
-
-  async function reloadEditorFileForPersistence(path: string) {
-    const request = beginRemoteOpenRequest("editorReload", path);
-    if (!request) {
-      return { kind: "unavailable" as const };
-    }
-
-    const result = await readEditorFileForRequest(request);
-    if (result.kind === "stale") {
-      return { kind: "stale" as const };
-    }
-    if (result.kind === "failed") {
-      return { kind: "failed" as const, message: result.message };
-    }
-    return {
-      kind: "reloaded" as const,
-      size: result.result.metadata.size,
-    };
-  }
-
   async function reloadLargeFileForPersistence(session: FileSession) {
     if (largeViewMode === "stream") {
       return startLargeFileStream();
@@ -1749,7 +1521,7 @@
     }
 
     largeFileController.stopStream("pause");
-    await openFileInEditor(activePath);
+    await fileOpenController.openEditor(activePath);
   }
 
   async function startLargeFileStream() {
@@ -2134,29 +1906,6 @@
     }
   }
 
-  function applyOpenFileResult(result: OpenFileResult) {
-    syncActiveEditorLiveText();
-    fileController.invalidateRemoteChangeRequests();
-    fileController.openEditorResult(result);
-  }
-
-  function applyBackgroundOpenFileResult(result: OpenFileResult) {
-    const registry = fileWorkspace.registry;
-    if (!registry.sessionsById[registry.activeSessionId]) {
-      applyOpenFileResult(result);
-      return;
-    }
-
-    syncActiveEditorLiveText();
-    fileController.openEditorResult(result, { activate: false });
-  }
-
-  function applyEditorReloadResult(result: OpenFileResult) {
-    fileController.invalidateRemoteChangeRequests();
-    largeFileController.reset(null);
-    fileController.reloadActiveEditor(result);
-  }
-
   function applyRenamedActivePath(oldPath: string, renamed: RemoteEntry) {
     const renamedSessions = fileController.renameSessions(oldPath, renamed);
     if (renamedSessions.kind === "unchanged") {
@@ -2184,6 +1933,7 @@
     downloadController.resetConnection();
     terminalController.resetWorkspace();
     agentProcessController.resetWorkspace();
+    fileOpenController.reset();
     filePersistenceController.reset();
     clearActiveFile("");
   }
@@ -2322,8 +2072,8 @@
       canNavigateUp={canGoUp}
       onNavigateUp={loadParentDirectory}
       onLoadChildren={connectionController.loadChildren}
-      onOpenFile={selectFile}
-      onOpenWithViewer={openFileWithViewer}
+      onOpenFile={fileOpenController.selectFile}
+      onOpenWithViewer={fileOpenController.openWithViewer}
       onEnterDirectory={(entry) => connectionController.loadDirectory(entry.path)}
       onRename={openRenameEntryPrompt}
       onDelete={deleteController.openPrompt}
@@ -2447,7 +2197,7 @@
         onReadHistoryThread={agentProtocolController.readHistoryThread}
         onOpenLiveConversation={agentProtocolController.openLiveConversation}
         onCloseHistoryThread={agentProtocolController.closeHistoryThread}
-        onOpenFileLink={openAgentFileLink}
+        onOpenFileLink={fileOpenController.openAgentFileLink}
       />
     {/if}
   </section>
