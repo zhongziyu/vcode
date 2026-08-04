@@ -73,6 +73,15 @@ active-session changes to App through a narrow callback. Large Viewer state
 remains outside the file controller because it has its own lifecycle and UI
 ownership.
 
+The file persistence controller orchestrates remote saves, metadata checks,
+save-conflict decisions, reloads, and failed-save retries against that canonical
+workspace. It owns only short-lived workflow locks and a reset generation; file
+contents, dirty state, metadata, and feedback remain in the file workspace. A
+connection reset invalidates pending save/stat completions and dismisses a
+pending conflict decision before clearing tabs. While that decision is open it
+blocks duplicate save submissions. App supplies the Monaco text snapshot,
+dialog decision, remote APIs, and narrow Editor/Large Viewer reload adapters.
+
 The large-file workspace owns page mode, the visible window, page index,
 scroll requests, neighboring-page cache, incremental page fill, prefetch, and
 Stream state. Its controller also owns the single Stream polling timer and all

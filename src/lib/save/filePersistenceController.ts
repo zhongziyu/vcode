@@ -1,0 +1,573 @@
+import type {
+  RemoteMetadata,
+  SaveConflictDetails,
+  SaveRequest,
+  SaveResult,
+} from "../api/api";
+import type {
+  FileSession,
+  SaveActiveFileOptions,
+} from "../active-file/fileSession";
+import type {
+  FileSessionId,
+} from "../active-file/fileSessionRegistry";
+import {
+  type FileWorkspaceController,
+  type FileWorkspaceState,
+  fileWorkspaceActiveSession,
+} from "../active-file/fileWorkspaceController";
+import {
+  clearLastSaveFailure,
+  getFileSessionFeedback,
+  setRemoteChangeNotice,
+} from "../active-file/fileSessionFeedback";
+import type { AppOperationToken } from "../app/appOperation";
+import type { SaveConflictChoice } from "../dialogs/types";
+import { getEditorLiveText } from "../editor/editorLiveText";
+import { formatBytes } from "../shared/format";
+import {
+  resolveSaveFailureApplication,
+  resolveSaveSuccessApplication,
+  type SaveEditorLiveTextEffect,
+} from "./saveApplicationWorkflow";
+import {
+  createSaveConflictWorkflowPrompt,
+  resolveSaveConflictWorkflow,
+} from "./saveConflictWorkflow";
+import {
+  beginSaveWorkflow,
+  canRetrySaveFailure,
+  resolveSaveFailureWorkflow,
+  type SaveFailureWorkflowOutcome,
+} from "./saveWorkflow";
+import type { SaveConflictPromptState } from "./promptWorkflow";
+
+export type FilePersistenceState = {
+  generation: number;
+  checkingRemoteChange: boolean;
+  resolvingSaveConflict: boolean;
+};
+
+export type ReloadEditorFileResult =
+  | { kind: "reloaded"; size: number }
+  | { kind: "stale" }
+  | { kind: "failed"; message: string }
+  | { kind: "unavailable" };
+
+type PersistenceFileController = Pick<
+  FileWorkspaceController,
+  | "beginRemoteChange"
+  | "resolveRemoteChangeSuccess"
+  | "resolveRemoteChangeFailure"
+  | "replaceSession"
+  | "setLiveText"
+  | "clearLiveText"
+  | "setFeedback"
+  | "updateFeedback"
+>;
+
+export type FilePersistenceControllerOptions = {
+  getState: () => FilePersistenceState;
+  setState: (state: FilePersistenceState) => void;
+  getWorkspace: () => FileWorkspaceState;
+  fileController: PersistenceFileController;
+  getConnection: () => { connectionId: string; busy: boolean };
+  getActiveEditorText: () => string;
+  syncActiveEditorLiveText: () => void;
+  startOperation: (
+    kind: "savingFile" | "reloadingFile",
+    label: string,
+  ) => AppOperationToken | null;
+  finishOperation: (token: AppOperationToken | null) => boolean;
+  saveFile: (connectionId: string, request: SaveRequest) => Promise<SaveResult>;
+  statPath: (connectionId: string, path: string) => Promise<RemoteMetadata>;
+  activateSession: (sessionId: FileSessionId) => Promise<boolean>;
+  reloadEditorFile: (path: string) => Promise<ReloadEditorFileResult>;
+  reloadLargeFile: (session: FileSession) => Promise<boolean>;
+  requestSaveConflictChoice: (
+    prompt: SaveConflictPromptState,
+  ) => Promise<SaveConflictChoice>;
+  cancelSaveConflictChoice: () => void;
+  setStatus: (message: string) => void;
+  errorMessage: (error: unknown) => string;
+};
+
+export function createFilePersistenceState(): FilePersistenceState {
+  return {
+    generation: 0,
+    checkingRemoteChange: false,
+    resolvingSaveConflict: false,
+  };
+}
+
+export function createFilePersistenceController(
+  options: FilePersistenceControllerOptions,
+) {
+  function getState() {
+    return options.getState();
+  }
+
+  function setState(state: FilePersistenceState) {
+    options.setState(state);
+  }
+
+  function getWorkspace() {
+    return options.getWorkspace();
+  }
+
+  async function saveActiveFile(
+    saveOptions: SaveActiveFileOptions = {},
+  ): Promise<boolean> {
+    return saveFileSession(getWorkspace().registry.activeSessionId, saveOptions);
+  }
+
+  async function saveFileSession(
+    sessionId: FileSessionId,
+    saveOptions: SaveActiveFileOptions = {},
+  ): Promise<boolean> {
+    options.syncActiveEditorLiveText();
+    const workspace = getWorkspace();
+    const session = workspace.registry.sessionsById[sessionId];
+    if (!session) {
+      options.setStatus("File tab no longer exists");
+      return false;
+    }
+
+    if (session.mode !== "editor") {
+      options.setStatus(
+        session.mode === "largeView" ? "Large file view is read-only" : "No file to save",
+      );
+      return false;
+    }
+
+    const connection = options.getConnection();
+    if (!connection.connectionId || connection.busy) {
+      return false;
+    }
+    if (getState().checkingRemoteChange) {
+      options.setStatus("Wait for remote check");
+      return false;
+    }
+    if (getState().resolvingSaveConflict) {
+      options.setStatus("Resolve the save conflict first");
+      return false;
+    }
+
+    const text = sessionId === workspace.registry.activeSessionId
+      ? options.getActiveEditorText()
+      : getEditorLiveText(workspace.liveText, sessionId, session.editorText);
+    const feedback = getFileSessionFeedback(workspace.feedback, sessionId);
+    const prepared = beginSaveWorkflow({
+      session,
+      text,
+      options: saveOptions,
+      remoteChangeNotice: feedback.remoteChangeNotice,
+    });
+
+    switch (prepared.kind) {
+      case "missingActiveFile":
+        options.setStatus("No file to save");
+        return false;
+      case "pathMismatch":
+        options.setStatus(`Save canceled; ${prepared.expectedPath} is no longer active`);
+        return false;
+      case "knownConflict":
+        options.setStatus("Remote file changed");
+        return resolveSaveConflict(prepared.path, prepared.details, sessionId);
+      case "notEditor":
+        return false;
+      case "ready":
+        break;
+    }
+
+    const operation = options.startOperation(
+      "savingFile",
+      `saving ${prepared.snapshot.path}`,
+    );
+    if (!operation) {
+      return false;
+    }
+
+    const generation = getState().generation;
+    options.setStatus(`Saving ${prepared.snapshot.path}`);
+    let saveFailure: SaveFailureWorkflowOutcome | null = null;
+
+    try {
+      const result = await options.saveFile(connection.connectionId, prepared.request);
+      if (!isRequestCurrent(generation, connection.connectionId)) {
+        return false;
+      }
+
+      options.syncActiveEditorLiveText();
+      const current = getWorkspace();
+      const latestSession = current.registry.sessionsById[sessionId] ?? null;
+      const liveTextBeforeSaveResult = getEditorLiveText(
+        current.liveText,
+        sessionId,
+        session.editorText,
+      );
+      const application = resolveSaveSuccessApplication({
+        latestSession,
+        snapshot: prepared.snapshot,
+        result,
+        liveTextBeforeSaveResult,
+      });
+
+      if (application.kind === "tabClosed") {
+        options.setStatus(application.status);
+        return true;
+      }
+
+      options.fileController.replaceSession(sessionId, application.session);
+      applyEditorLiveTextEffect(sessionId, application.editorLiveTextEffect);
+      options.fileController.setFeedback(sessionId, application.feedback);
+      options.setStatus(application.status);
+    } catch (error) {
+      if (!isRequestCurrent(generation, connection.connectionId)) {
+        return false;
+      }
+      saveFailure = resolveSaveFailureWorkflow({
+        snapshot: prepared.snapshot,
+        isConflict: commandErrorKind(error) === "conflict",
+        details: commandErrorDetails(error),
+        message: options.errorMessage(error),
+      });
+    } finally {
+      options.finishOperation(operation);
+    }
+
+    if (!saveFailure || !isRequestCurrent(generation, connection.connectionId)) {
+      return saveFailure === null;
+    }
+
+    const failureApplication = resolveSaveFailureApplication({
+      failure: saveFailure,
+      session,
+      snapshot: prepared.snapshot,
+      feedback: getFileSessionFeedback(getWorkspace().feedback, sessionId),
+    });
+    options.fileController.setFeedback(sessionId, failureApplication.feedback);
+    options.setStatus(failureApplication.status);
+
+    if (failureApplication.kind === "conflict") {
+      return resolveSaveConflict(
+        failureApplication.path,
+        failureApplication.details,
+        sessionId,
+      );
+    }
+
+    return false;
+  }
+
+  async function checkActiveRemoteChange() {
+    const connection = options.getConnection();
+    if (
+      connection.busy
+      || getState().checkingRemoteChange
+      || getState().resolvingSaveConflict
+    ) {
+      options.setStatus("Wait for the current operation");
+      return false;
+    }
+
+    const check = options.fileController.beginRemoteChange(connection.connectionId);
+    switch (check.kind) {
+      case "notConnected":
+        options.setStatus("Not connected");
+        return false;
+      case "notEditor":
+        options.setStatus(
+          fileWorkspaceActiveSession(getWorkspace()).mode === "largeView"
+            ? "Large file view is read-only"
+            : "No file to check",
+        );
+        return false;
+      case "missingActiveFile":
+        options.setStatus("No file to check");
+        return false;
+      case "ready":
+        break;
+    }
+
+    const generation = getState().generation + 1;
+    setState({
+      generation,
+      checkingRemoteChange: true,
+      resolvingSaveConflict: false,
+    });
+    const sessionId = getWorkspace().registry.activeSessionId;
+    options.setStatus(`Checking ${check.request.path}`);
+
+    try {
+      const metadata = await options.statPath(
+        check.request.connectionId,
+        check.request.path,
+      );
+      const result = options.fileController.resolveRemoteChangeSuccess(
+        check.request,
+        options.getConnection().connectionId,
+        metadata,
+      );
+      if (!isRequestCurrent(generation, check.request.connectionId)) {
+        return false;
+      }
+
+      switch (result.kind) {
+        case "unchanged":
+          options.fileController.updateFeedback(sessionId, (feedback) =>
+            setRemoteChangeNotice(feedback, result.notice));
+          options.setStatus("Remote unchanged");
+          return true;
+        case "changed":
+          options.fileController.updateFeedback(sessionId, (feedback) =>
+            setRemoteChangeNotice(feedback, result.notice));
+          options.setStatus("Remote file changed");
+          return false;
+        case "missingActiveFile":
+          options.setStatus("No file to check");
+          return false;
+        case "notEditor":
+          options.setStatus("Only editor files can be checked");
+          return false;
+        case "stale":
+          return false;
+      }
+    } catch (error) {
+      const result = options.fileController.resolveRemoteChangeFailure(
+        check.request,
+        options.getConnection().connectionId,
+        options.errorMessage(error),
+      );
+      if (
+        result.kind === "failed"
+        && isRequestCurrent(generation, check.request.connectionId)
+      ) {
+        options.fileController.updateFeedback(sessionId, (feedback) =>
+          setRemoteChangeNotice(feedback, result.notice));
+        options.setStatus(result.notice.message);
+      }
+      return false;
+    } finally {
+      if (getState().generation === generation) {
+        setState({
+          generation,
+          checkingRemoteChange: false,
+          resolvingSaveConflict: false,
+        });
+      }
+    }
+  }
+
+  async function reloadActiveFile(expectedPath?: string) {
+    const connection = options.getConnection();
+    const session = fileWorkspaceActiveSession(getWorkspace());
+    if (
+      !connection.connectionId
+      || !session.path
+      || connection.busy
+      || getState().resolvingSaveConflict
+    ) {
+      return false;
+    }
+    if (expectedPath && session.path !== expectedPath) {
+      options.setStatus(`Reload canceled; ${expectedPath} is no longer active`);
+      return false;
+    }
+    if (session.mode === "largeView") {
+      return options.reloadLargeFile(session);
+    }
+    if (session.mode !== "editor") {
+      return false;
+    }
+
+    const operation = options.startOperation("reloadingFile", `reloading ${session.path}`);
+    if (!operation) {
+      return false;
+    }
+    const generation = getState().generation;
+    options.setStatus(`Reloading ${session.path}`);
+
+    try {
+      const result = await options.reloadEditorFile(session.path);
+      if (!isRequestCurrent(generation, connection.connectionId)) {
+        return false;
+      }
+      switch (result.kind) {
+        case "reloaded":
+          options.setStatus(`Reloaded ${formatBytes(result.size)}`);
+          return true;
+        case "failed":
+          options.setStatus(result.message);
+          return false;
+        case "stale":
+        case "unavailable":
+          return false;
+      }
+    } finally {
+      options.finishOperation(operation);
+    }
+  }
+
+  async function resolveSaveConflict(
+    filePath: string,
+    details: SaveConflictDetails | null,
+    sessionId = getWorkspace().registry.activeSessionId,
+  ): Promise<boolean> {
+    const currentState = getState();
+    if (currentState.resolvingSaveConflict) {
+      options.setStatus("Resolve the save conflict first");
+      return false;
+    }
+    const generation = currentState.generation;
+    const connectionId = options.getConnection().connectionId;
+    setState({ ...currentState, resolvingSaveConflict: true });
+    if (sessionId && sessionId !== getWorkspace().registry.activeSessionId) {
+      try {
+        if (!await options.activateSession(sessionId)) {
+          clearSaveConflictLock(generation);
+          return false;
+        }
+      } catch (error) {
+        clearSaveConflictLock(generation);
+        throw error;
+      }
+      if (!isRequestCurrent(generation, connectionId)) {
+        return false;
+      }
+    }
+
+    const prompt = createSaveConflictWorkflowPrompt(filePath, details);
+    let choice: SaveConflictChoice;
+    try {
+      choice = await options.requestSaveConflictChoice(prompt);
+    } finally {
+      clearSaveConflictLock(generation);
+    }
+    if (!isRequestCurrent(generation, connectionId)) {
+      return false;
+    }
+    const outcome = resolveSaveConflictWorkflow({
+      activePath: fileWorkspaceActiveSession(getWorkspace()).path,
+      prompt,
+      choice,
+    });
+
+    switch (outcome.kind) {
+      case "cancel":
+      case "stale":
+        options.setStatus(outcome.status);
+        return false;
+      case "reload":
+        await reloadActiveFile(outcome.filePath);
+        return false;
+      case "overwrite":
+        return saveFileSession(sessionId, outcome.saveOptions);
+    }
+  }
+
+  function retryLastSaveFailure() {
+    const workspace = getWorkspace();
+    const session = fileWorkspaceActiveSession(workspace);
+    const sessionId = workspace.registry.activeSessionId;
+    const failure = getFileSessionFeedback(workspace.feedback, sessionId).lastSaveFailure;
+    if (!failure || !canRetrySaveFailure(session, failure)) {
+      options.fileController.updateFeedback(sessionId, clearLastSaveFailure);
+      options.setStatus("No failed save to retry");
+      return false;
+    }
+
+    void saveActiveFile({ expectedPath: failure.path });
+    return true;
+  }
+
+  function reset() {
+    const current = getState();
+    setState({
+      generation: current.generation + 1,
+      checkingRemoteChange: false,
+      resolvingSaveConflict: false,
+    });
+    options.cancelSaveConflictChoice();
+  }
+
+  function applyEditorLiveTextEffect(
+    sessionId: FileSessionId,
+    effect: SaveEditorLiveTextEffect,
+  ) {
+    switch (effect.kind) {
+      case "clear":
+        options.fileController.clearLiveText(sessionId);
+        return;
+      case "set":
+        options.fileController.setLiveText(sessionId, effect.text);
+        return;
+      case "unchanged":
+        return;
+    }
+  }
+
+  function isRequestCurrent(generation: number, connectionId: string) {
+    return (
+      getState().generation === generation
+      && Boolean(connectionId)
+      && options.getConnection().connectionId === connectionId
+    );
+  }
+
+  function clearSaveConflictLock(generation: number) {
+    if (getState().generation === generation) {
+      setState({ ...getState(), resolvingSaveConflict: false });
+    }
+  }
+
+  return {
+    saveActiveFile,
+    saveFileSession,
+    checkActiveRemoteChange,
+    reloadActiveFile,
+    resolveSaveConflict,
+    retryLastSaveFailure,
+    reset,
+  };
+}
+
+function commandErrorKind(error: unknown) {
+  if (error && typeof error === "object" && "kind" in error) {
+    return String((error as { kind: unknown }).kind);
+  }
+  return "";
+}
+
+function commandErrorDetails(error: unknown): SaveConflictDetails | null {
+  if (!error || typeof error !== "object" || !("details" in error)) {
+    return null;
+  }
+  return isSaveConflictDetails(error.details) ? error.details : null;
+}
+
+function isSaveConflictDetails(value: unknown): value is SaveConflictDetails {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const details = value as Partial<SaveConflictDetails>;
+  return isRemoteMetadata(details.expectedMetadata) && isRemoteMetadata(details.currentMetadata);
+}
+
+function isRemoteMetadata(value: unknown): value is RemoteMetadata {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const metadata = value as Partial<RemoteMetadata>;
+  return isRemoteFileKind(metadata.kind)
+    && typeof metadata.size === "number"
+    && Number.isFinite(metadata.size)
+    && (
+      metadata.mtimeMs === null
+      || (typeof metadata.mtimeMs === "number" && Number.isFinite(metadata.mtimeMs))
+    );
+}
+
+function isRemoteFileKind(value: unknown): value is RemoteMetadata["kind"] {
+  return value === "file" || value === "directory" || value === "symlink" || value === "other";
+}
