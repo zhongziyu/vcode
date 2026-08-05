@@ -148,6 +148,16 @@ double action from registering two tasks before the first task id arrives.
 History remains available across host switches, while an active old-host task is
 recorded as canceled and all connection-bound task state is cleared.
 
+The Agent panel controller owns panel visibility, the single-session open/show
+workflow, and the canonical approval, reasoning, and model selections. Opening
+from the file tree captures the requested CWD and current settings in the new
+session. Once a session exists, toolbar and tree actions reuse it instead of
+creating another session; hiding the panel does not stop its remote process.
+Settings persist across host changes, but connection reset first invalidates
+panel continuations and then lets the process controller clear connection-bound
+sessions. A late detect or ensure-start result therefore cannot refresh or start
+a session on the replacement host.
+
 The Agent process controller owns Codex discovery freshness, per-session process
 start requests, backend identity checks, Channel output, startup/exit drain
 recovery, and process exits. During a drain it briefly buffers Channel chunks,

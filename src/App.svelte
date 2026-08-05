@@ -64,7 +64,6 @@
     type AgentOutput,
     type RemoteEntry,
     type RemoteMetadata,
-    type TerminalExit,
     type TerminalOutput,
   } from "./lib/api/api";
   import type { DirectoryChange } from "./lib/tree/fileTreeTypes";
@@ -179,21 +178,15 @@
   import { createAgentProcessController } from "./lib/agent/agentProcessController";
   import { createAgentProtocolController } from "./lib/agent/agentProtocolController";
   import {
-    createAgentWorkspaceSession,
     createAgentWorkspaceState,
-    hideAgentWorkspace,
-    showAgentWorkspace,
     type AgentWorkspaceState,
   } from "./lib/agent/agentWorkspaceModel";
   import {
-    codexThreadStartSettingsForProfile,
-    DEFAULT_CODEX_APPROVAL_PROFILE,
-    DEFAULT_CODEX_MODEL,
-    DEFAULT_CODEX_REASONING_EFFORT,
-    type CodexApprovalProfile,
-    type CodexReasoningEffort,
-    type CodexThreadStartSettings,
-  } from "./lib/agent/codexAppServerProtocol";
+    agentPanelThreadSettings,
+    createAgentPanelController,
+    createAgentPanelState,
+    type AgentPanelState,
+  } from "./lib/agent/agentPanelController";
 
   let connectionWorkspace: ConnectionWorkspaceState = createConnectionWorkspaceState();
   let appInfo = connectionWorkspace.appInfo;
@@ -213,9 +206,7 @@
   let dirtyFileState: DirtyFileState = createDirtyFileState();
   let terminalWorkspace: TerminalWorkspaceState = createTerminalWorkspaceState();
   let agentWorkspace: AgentWorkspaceState = createAgentWorkspaceState();
-  let codexApprovalProfile: CodexApprovalProfile = DEFAULT_CODEX_APPROVAL_PROFILE;
-  let codexReasoningEffort: CodexReasoningEffort = DEFAULT_CODEX_REASONING_EFFORT;
-  let codexModel = DEFAULT_CODEX_MODEL;
+  let agentPanelState: AgentPanelState = createAgentPanelState();
   const terminalController = createTerminalWorkspaceController({
     getWorkspace: () => terminalWorkspace,
     setWorkspace: (nextWorkspace) => {
@@ -584,7 +575,7 @@
       agentWorkspace = nextWorkspace;
     },
     getAppVersion: () => connectionWorkspace.appInfo.version,
-    getThreadSettings: currentCodexThreadSettings,
+    getThreadSettings: () => agentPanelThreadSettings(agentPanelState),
     writeAgentSession,
     setStatus: (message) => {
       status = message;
@@ -612,6 +603,28 @@
     },
     errorMessage,
   });
+  const agentPanelController = createAgentPanelController({
+    getState: () => agentPanelState,
+    setState: (nextState) => {
+      agentPanelState = nextState;
+    },
+    getWorkspace: () => agentWorkspace,
+    setWorkspace: (nextWorkspace) => {
+      agentWorkspace = nextWorkspace;
+    },
+    getContext: () => ({
+      connection: agentConnectionSnapshot(),
+      currentPath: connectionWorkspace.directory.currentPath,
+    }),
+    detectIfNeeded: agentProcessController.detectIfNeeded,
+    detectAndStartActive: agentProcessController.detectAndStartActive,
+    ensureSessionStarted: agentProcessController.ensureSessionStarted,
+    startSession: agentProcessController.startSession,
+    refreshSessionDataIfIdle: agentProtocolController.refreshSessionDataIfIdle,
+    setStatus: (message) => {
+      status = message;
+    },
+  });
   const appLifecycleController = createAppLifecycleController({
     eventTarget: window,
     listenEvent: listenAppEvent,
@@ -630,15 +643,15 @@
       return target instanceof Node && downloadsMenuElement.contains(target);
     },
     closeDownloadsPanel: downloadController.closePanel,
-    toggleTerminalPanel,
-    saveActiveFile: requestActiveSave,
+    toggleTerminalPanel: terminalController.toggleVisibilityOrCreate,
+    saveActiveFile: filePersistenceController.saveActiveFile,
     onDeleteTaskProgress: (snapshot) => {
       void deleteController.handleProgress(snapshot);
     },
     onDownloadTaskProgress: (snapshot) => {
       void downloadController.handleProgress(snapshot);
     },
-    onTerminalExit: handleTerminalExit,
+    onTerminalExit: terminalController.handleExit,
     onAgentExit: (payload) => {
       void agentProcessController.handleExit(payload);
     },
@@ -784,146 +797,12 @@
     };
   }
 
-  function toggleTerminalPanel() {
-    terminalController.toggleVisibilityOrCreate();
-  }
-
-  function hideTerminalPanel() {
-    terminalController.hidePanel();
-  }
-
-  function createNewTerminal() {
-    terminalController.createTerminal();
-  }
-
-  function openTerminalAt(path: string) {
-    terminalController.createTerminal(path);
-  }
-
-  function toggleCodexPanel() {
-    if (agentWorkspace.visible) {
-      hideCodexPanel();
-      return;
-    }
-
-    if (agentWorkspace.sessionOrder.length > 0) {
-      void showExistingCodexPanel();
-      return;
-    }
-
-    void openCodexAt(currentPath || ".");
-  }
-
-  function hideCodexPanel() {
-    agentWorkspace = hideAgentWorkspace(agentWorkspace);
-    status = "Codex hidden";
-  }
-
-  function currentCodexThreadSettings(): CodexThreadStartSettings {
-    return codexThreadStartSettingsForProfile(codexApprovalProfile, {
-      model: codexModel,
-      reasoningEffort: codexReasoningEffort,
-    });
-  }
-
-  function updateCodexApprovalProfile(profile: CodexApprovalProfile) {
-    codexApprovalProfile = profile;
-    status = `Codex approval: ${profile}`;
-  }
-
-  function updateCodexReasoningEffort(effort: CodexReasoningEffort) {
-    codexReasoningEffort = effort;
-    status = `Codex reasoning: ${effort}`;
-  }
-
-  function updateCodexModel(model: string) {
-    codexModel = model;
-    status = `Codex model: ${model || "default"}`;
-  }
-
-  async function openCodexAt(path: string) {
-    if (agentWorkspace.sessionOrder.length > 0) {
-      await showExistingCodexPanel();
-      return;
-    }
-
-    if (!connectionId) {
-      status = "Not connected";
-      return;
-    }
-
-    const result = createAgentWorkspaceSession(
-      agentWorkspace,
-      agentConnectionSnapshot(),
-      path || ".",
-      currentCodexThreadSettings(),
-    );
-    agentWorkspace = result.state;
-    status = `Codex session: ${result.session.cwd}`;
-    if (await agentProcessController.detectIfNeeded()) {
-      await agentProcessController.startSession(result.session.sessionId);
-    }
-  }
-
-  async function showExistingCodexPanel() {
-    agentWorkspace = showAgentWorkspace(agentWorkspace);
-    status = "Codex shown";
-
-    const sessionId = agentWorkspace.activeSessionId;
-    if (!sessionId) {
-      return false;
-    }
-
-    const ready = await agentProcessController.ensureSessionStarted(sessionId);
-    if (ready) {
-      agentProtocolController.refreshSessionDataIfIdle(sessionId);
-    }
-
-    return ready;
-  }
-
-  async function detectCodex(force = false) {
-    await agentProcessController.detectAndStartActive(force);
-  }
-
   function agentConnectionSnapshot() {
     const workspace = connectionWorkspace;
     return {
       connectionId: workspace.directory.connectionId,
       hostAlias: workspace.connectedHostAlias || workspace.selectedHost,
     };
-  }
-
-  async function killTerminal(sessionId: string) {
-    await terminalController.killTerminal(sessionId);
-  }
-
-  function activateTerminal(sessionId: string) {
-    terminalController.activateTerminal(sessionId);
-  }
-
-  async function handleTerminalReady(sessionId: string, cols: number, rows: number) {
-    await terminalController.handleReady(sessionId, cols, rows);
-  }
-
-  function writeTerminalData(sessionId: string, data: string) {
-    terminalController.writeData(sessionId, data);
-  }
-
-  async function resizeTerminalView(sessionId: string, cols: number, rows: number) {
-    await terminalController.resizeView(sessionId, cols, rows);
-  }
-
-  function handleTerminalProcessTitle(sessionId: string, title: string) {
-    terminalController.handleProcessTitle(sessionId, title);
-  }
-
-  function handleTerminalExit(payload: TerminalExit) {
-    terminalController.handleExit(payload);
-  }
-
-  function handleTerminalPanelError(sessionId: string, message: string) {
-    terminalController.handlePanelError(sessionId, message);
   }
 
   function applyAppOperation(nextOperation: AppOperationState) {
@@ -986,7 +865,7 @@
 
   async function reloadLargeFileForPersistence(session: FileSession) {
     if (largeViewMode === "stream") {
-      return startLargeFileStream();
+      return largeFileController.startStream();
     }
 
     const windowForPath = largeFileWindow?.path === session.path
@@ -1025,30 +904,6 @@
     });
   }
 
-  async function loadLargeFileHead() {
-    await largeFileController.loadHead();
-  }
-
-  async function loadLargeFilePrevious() {
-    await largeFileController.loadPrevious();
-  }
-
-  async function loadLargeFileNext() {
-    await largeFileController.loadNext();
-  }
-
-  async function loadLargeFileTail() {
-    await largeFileController.loadTail();
-  }
-
-  async function refreshLargeFileWindow() {
-    await largeFileController.refresh();
-  }
-
-  async function goToLargeFilePage(pageIndex: number) {
-    await largeFileController.goToPage(pageIndex);
-  }
-
   async function editLargeFileAnyway() {
     if (!activePath || busy) {
       return;
@@ -1056,26 +911,6 @@
 
     largeFileController.stopStream("pause");
     await fileOpenController.openEditor(activePath);
-  }
-
-  async function startLargeFileStream() {
-    return largeFileController.startStream();
-  }
-
-  function pauseLargeFileStream() {
-    largeFileController.pauseStream();
-  }
-
-  function resumeLargeFileStream() {
-    largeFileController.resumeStream();
-  }
-
-  function setLargeFileStreamFollow(nextFollow: boolean) {
-    largeFileController.setStreamFollow(nextFollow);
-  }
-
-  async function backToLargeFilePage() {
-    await largeFileController.backToPage();
   }
 
   function markDirty() {
@@ -1094,14 +929,6 @@
     }
 
     fileController.setLiveText(sessionId, currentEditorText());
-  }
-
-  function requestActiveSave() {
-    void filePersistenceController.saveActiveFile();
-  }
-
-  function requestRemoteChangeCheck() {
-    void filePersistenceController.checkActiveRemoteChange();
   }
 
   async function activateFileTab(sessionId: FileSessionId) {
@@ -1174,6 +1001,7 @@
     deleteController.reset();
     downloadController.resetConnection();
     terminalController.resetWorkspace();
+    agentPanelController.invalidateConnection();
     agentProcessController.resetWorkspace();
     fileOpenController.reset();
     filePersistenceController.reset();
@@ -1288,7 +1116,7 @@
         />
       {/if}
     </div>
-    <button class="icon-button" type="button" title="Codex" disabled={!connectionId} onclick={toggleCodexPanel}>
+    <button class="icon-button" type="button" title="Codex" disabled={!connectionId} onclick={agentPanelController.toggle}>
       <Bot size={16} />
     </button>
     <button class="icon-button" type="button" title="Settings">
@@ -1321,8 +1149,8 @@
       onDelete={deleteController.openPrompt}
       onDownload={downloadController.start}
       onCreate={entryMutationController.openCreatePrompt}
-      onOpenTerminal={openTerminalAt}
-      onOpenCodex={openCodexAt}
+      onOpenTerminal={terminalController.createTerminal}
+      onOpenCodex={agentPanelController.openAt}
       onRefresh={connectionController.refreshDirectory}
       onStatus={updateStatus}
     />
@@ -1350,8 +1178,8 @@
         state={editorToolbarState}
         onClose={dirtyFileController.closeSession}
         onActivateTab={activateFileTab}
-        onSave={requestActiveSave}
-        onCheckRemoteChange={requestRemoteChangeCheck}
+        onSave={filePersistenceController.saveActiveFile}
+        onCheckRemoteChange={filePersistenceController.checkActiveRemoteChange}
         onRetrySave={filePersistenceController.retryLastSaveFailure}
       />
       <div class="editor-content">
@@ -1366,25 +1194,25 @@
             placeholder="Select a file"
             readOnly={!activeEditorPath || activeMode !== "editor"}
             onChange={markDirty}
-            onSave={requestActiveSave}
+            onSave={filePersistenceController.saveActiveFile}
           />
         </div>
         {#if activeMode === "largeView"}
           <div class="viewer-layer">
             <LargeFileViewer
               state={largeFileViewerState}
-              onHead={loadLargeFileHead}
-              onPrevious={loadLargeFilePrevious}
-              onNext={loadLargeFileNext}
-              onTail={loadLargeFileTail}
-              onRefresh={refreshLargeFileWindow}
+              onHead={largeFileController.loadHead}
+              onPrevious={largeFileController.loadPrevious}
+              onNext={largeFileController.loadNext}
+              onTail={largeFileController.loadTail}
+              onRefresh={largeFileController.refresh}
               onEdit={editLargeFileAnyway}
-              onGoPage={goToLargeFilePage}
-              onStream={startLargeFileStream}
-              onPauseStream={pauseLargeFileStream}
-              onResumeStream={resumeLargeFileStream}
-              onSetStreamFollow={setLargeFileStreamFollow}
-              onBackToPage={backToLargeFilePage}
+              onGoPage={largeFileController.goToPage}
+              onStream={largeFileController.startStream}
+              onPauseStream={largeFileController.pauseStream}
+              onResumeStream={largeFileController.resumeStream}
+              onSetStreamFollow={largeFileController.setStreamFollow}
+              onBackToPage={largeFileController.backToPage}
             />
           </div>
         {/if}
@@ -1395,17 +1223,17 @@
         resizing={resizingTerminal}
         minHeight={layoutController.terminalBounds().min}
         maxHeight={layoutController.terminalBounds().max}
-        onHide={hideTerminalPanel}
-        onNew={createNewTerminal}
-        onKill={killTerminal}
-        onActivate={activateTerminal}
-        onReady={handleTerminalReady}
-        onInput={writeTerminalData}
-        onResize={resizeTerminalView}
+        onHide={terminalController.hidePanel}
+        onNew={terminalController.createTerminal}
+        onKill={terminalController.killTerminal}
+        onActivate={terminalController.activateTerminal}
+        onReady={terminalController.handleReady}
+        onInput={terminalController.writeData}
+        onResize={terminalController.resizeView}
         onResizeStart={layoutController.startTerminalResize}
         onResizeKeydown={layoutController.handleTerminalKeydown}
-        onProcessTitle={handleTerminalProcessTitle}
-        onError={handleTerminalPanelError}
+        onProcessTitle={terminalController.handleProcessTitle}
+        onError={terminalController.handlePanelError}
       />
     </section>
     {#if agentWorkspace.visible}
@@ -1425,15 +1253,15 @@
       <AgentPanel
         workspace={agentWorkspace}
         connected={Boolean(connectionId)}
-        onHide={hideCodexPanel}
-        onDetect={() => detectCodex(true)}
+        onHide={agentPanelController.hide}
+        onDetect={() => agentPanelController.detect(true)}
         onSend={agentProtocolController.sendPrompt}
-        approvalProfile={codexApprovalProfile}
-        reasoningEffort={codexReasoningEffort}
-        model={codexModel}
-        onApprovalProfileChange={updateCodexApprovalProfile}
-        onReasoningEffortChange={updateCodexReasoningEffort}
-        onModelChange={updateCodexModel}
+        approvalProfile={agentPanelState.approvalProfile}
+        reasoningEffort={agentPanelState.reasoningEffort}
+        model={agentPanelState.model}
+        onApprovalProfileChange={agentPanelController.updateApprovalProfile}
+        onReasoningEffortChange={agentPanelController.updateReasoningEffort}
+        onModelChange={agentPanelController.updateModel}
         onResolveApproval={agentProtocolController.respondToApproval}
         onRefreshHistory={agentProtocolController.refreshHistory}
         onReadHistoryThread={agentProtocolController.readHistoryThread}
