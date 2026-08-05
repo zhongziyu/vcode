@@ -26,19 +26,18 @@ and Codex are optional processes started through the user's existing SSH setup.
 
 ## Frontend Ownership
 
-`src/App.svelte` is the composition root. It owns DOM bindings, app-level
-browser events, dialogs, and coordination between domains. Feature controllers
-own their canonical state transitions, asynchronous effects, and request
-cancellation; App injects Tauri APIs, browser adapters, and cross-feature
-callbacks into them. Pure state rules and request freshness checks remain in
-colocated TypeScript models.
+`src/App.svelte` is the composition root. It owns DOM bindings, dialogs, and
+coordination between domains. Feature controllers own their canonical state
+transitions, asynchronous effects, and request cancellation; App injects Tauri
+APIs, browser adapters, and cross-feature callbacks into them. Pure state rules
+and request freshness checks remain in colocated TypeScript models.
 
 | Directory | Responsibility |
 | --- | --- |
 | `active-file/` | Editor/Viewer sessions, tab registry, dirty state, feedback |
 | `agent/` | Codex workspace, app-server protocol, transcript and approvals |
 | `api/` | Stable TypeScript types and Tauri command wrappers |
-| `app/` | Application-wide operation lock and reactivity checks |
+| `app/` | Application operation lock, global lifecycle events, and reactivity checks |
 | `connection/` | Canonical host/directory workspace, connection effects, cancel, disconnect, and host-switch transitions |
 | `directory/` | Directory session state and mutation refresh decisions owned by the connection workspace |
 | `dialogs/` | Destructive, dirty, large-file, rename, and conflict prompts |
@@ -56,6 +55,16 @@ colocated TypeScript models.
 Svelte components render state and emit intent. They should not duplicate
 enablement rules, remote safety decisions, or asynchronous freshness checks
 already represented by a model.
+
+The application lifecycle controller owns global shortcut and pointer routing,
+Tauri task/process event subscriptions, the dirty-file window-close gate,
+connection initialization, and top-level resource disposal. It receives only
+narrow queries, handlers, platform adapters, and disposers; it does not own or
+combine feature state. Mount and dispose are idempotent. If an asynchronous
+Tauri listener registration completes after disposal, its returned unlisten
+function runs immediately rather than leaking into a dead component. Concurrent
+window-close requests share one dirty decision, and a failed window destroy can
+be retried without bypassing unsaved-file protection.
 
 The layout workspace controller owns sidebar width, Agent panel width, Terminal
 height, the single active pointer resize, persistence, and global resize/blur

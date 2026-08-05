@@ -61,10 +61,7 @@
     stopTerminal,
     writeAgentSession,
     writeTerminal,
-    type AgentExit,
     type AgentOutput,
-    type DeleteTaskSnapshot,
-    type DownloadTaskSnapshot,
     type RemoteEntry,
     type RemoteMetadata,
     type TerminalExit,
@@ -173,9 +170,7 @@
     createFileOpenState,
     type FileOpenState,
   } from "./lib/open-file/fileOpenController";
-  import {
-    isTerminalToggleShortcut,
-  } from "./lib/terminal/terminalPanelModel";
+  import { createAppLifecycleController } from "./lib/app/appLifecycleController";
   import {
     createTerminalWorkspaceState,
     type TerminalWorkspaceState,
@@ -331,7 +326,6 @@
   let largeFileScrollRequest = largeFileWorkspace.scrollRequest;
   let dirty = fileSession.dirty;
   let busy = isAppOperationBusy(appOperation);
-  let closingWindow = false;
   let checkingRemoteChange = filePersistenceState.checkingRemoteChange;
   let entryMutationState: EntryMutationState = createEntryMutationState();
   let deleteWorkspace: DeleteWorkspaceState = createDeleteWorkspaceState();
@@ -618,6 +612,54 @@
     },
     errorMessage,
   });
+  const appLifecycleController = createAppLifecycleController({
+    eventTarget: window,
+    listenEvent: listenAppEvent,
+    getAppWindow: () => {
+      try {
+        return getCurrentWindow();
+      } catch {
+        return null;
+      }
+    },
+    getDownloadsPanelOpen: () => downloadWorkspace.panelOpen,
+    isDownloadsPanelEventTarget: (target) => {
+      if (!downloadsMenuElement) {
+        return null;
+      }
+      return target instanceof Node && downloadsMenuElement.contains(target);
+    },
+    closeDownloadsPanel: downloadController.closePanel,
+    toggleTerminalPanel,
+    saveActiveFile: requestActiveSave,
+    onDeleteTaskProgress: (snapshot) => {
+      void deleteController.handleProgress(snapshot);
+    },
+    onDownloadTaskProgress: (snapshot) => {
+      void downloadController.handleProgress(snapshot);
+    },
+    onTerminalExit: handleTerminalExit,
+    onAgentExit: (payload) => {
+      void agentProcessController.handleExit(payload);
+    },
+    syncActiveEditorLiveText,
+    hasDirtySessions: dirtyFileController.hasDirtySessions,
+    resolveDirtyBeforeClose: () => dirtyFileController.resolveAllBefore(
+      "closing the window",
+    ),
+    initializeConnection: connectionController.initialize,
+    mountLayout: layoutController.mount,
+    disposeResources: [
+      deleteController.dispose,
+      downloadController.dispose,
+      terminalController.stopAllRecovery,
+      layoutController.dispose,
+    ],
+    setStatus: (message) => {
+      status = message;
+    },
+    errorMessage,
+  });
 
   $: appInfo = connectionWorkspace.appInfo;
   $: hosts = connectionWorkspace.hosts;
@@ -701,148 +743,7 @@
     scrollRequest: largeFileScrollRequest,
   });
 
-  onMount(() => {
-    layoutController.mount();
-
-    const handleKeydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && downloadWorkspace.panelOpen) {
-        downloadController.closePanel();
-        return;
-      }
-
-      if (isTerminalToggleShortcut(event)) {
-        event.preventDefault();
-        event.stopPropagation();
-        toggleTerminalPanel();
-        return;
-      }
-
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        requestActiveSave();
-      }
-    };
-    const handleWindowPointerDown = (event: PointerEvent) => {
-      if (!downloadWorkspace.panelOpen || !downloadsMenuElement) {
-        return;
-      }
-
-      if (event.target instanceof Node && downloadsMenuElement.contains(event.target)) {
-        return;
-      }
-
-      downloadController.closePanel();
-    };
-    let alive = true;
-    let unlistenClose: (() => void) | undefined;
-    let unlistenDeleteTaskProgress: (() => void) | undefined;
-    let unlistenDownloadTaskProgress: (() => void) | undefined;
-    let unlistenTerminalExit: (() => void) | undefined;
-    let unlistenAgentExit: (() => void) | undefined;
-
-    window.addEventListener("keydown", handleKeydown, true);
-    window.addEventListener("pointerdown", handleWindowPointerDown, true);
-    void listen<DeleteTaskSnapshot>("delete_task_progress", (event) => {
-      void deleteController.handleProgress(event.payload);
-    })
-      .then((unlisten) => {
-        if (!alive) {
-          unlisten();
-          return;
-        }
-
-        unlistenDeleteTaskProgress = unlisten;
-      })
-      .catch(() => {});
-    void listen<DownloadTaskSnapshot>("download_task_progress", (event) => {
-      void downloadController.handleProgress(event.payload);
-    })
-      .then((unlisten) => {
-        if (!alive) {
-          unlisten();
-          return;
-        }
-
-        unlistenDownloadTaskProgress = unlisten;
-      })
-      .catch(() => {});
-    void listen<TerminalExit>("terminal_exit", (event) => {
-      handleTerminalExit(event.payload);
-    })
-      .then((unlisten) => {
-        if (!alive) {
-          unlisten();
-          return;
-        }
-
-        unlistenTerminalExit = unlisten;
-      })
-      .catch(() => {});
-    void listen<AgentExit>("agent_exit", (event) => {
-      void agentProcessController.handleExit(event.payload);
-    })
-      .then((unlisten) => {
-        if (!alive) {
-          unlisten();
-          return;
-        }
-
-        unlistenAgentExit = unlisten;
-      })
-      .catch(() => {});
-
-    try {
-      const appWindow = getCurrentWindow();
-      void appWindow
-        .onCloseRequested(async (event) => {
-          syncActiveEditorLiveText();
-          if (closingWindow || !dirtyFileController.hasDirtySessions()) {
-            return;
-          }
-
-          event.preventDefault();
-          const shouldClose = await dirtyFileController.resolveAllBefore(
-            "closing the window",
-          );
-          if (!shouldClose) {
-            return;
-          }
-
-          closingWindow = true;
-          await appWindow.destroy();
-        })
-        .then((unlisten) => {
-          if (!alive) {
-            unlisten();
-            return;
-          }
-
-          unlistenClose = unlisten;
-        })
-        .catch((error) => {
-          status = errorMessage(error);
-        });
-    } catch {
-      // Browser preview does not expose the Tauri window close event.
-    }
-
-    void connectionController.initialize();
-
-    return () => {
-      alive = false;
-      window.removeEventListener("keydown", handleKeydown, true);
-      window.removeEventListener("pointerdown", handleWindowPointerDown, true);
-      unlistenClose?.();
-      unlistenDeleteTaskProgress?.();
-      unlistenDownloadTaskProgress?.();
-      unlistenTerminalExit?.();
-      unlistenAgentExit?.();
-      deleteController.dispose();
-      downloadController.dispose();
-      terminalController.stopAllRecovery();
-      layoutController.dispose();
-    };
-  });
+  onMount(appLifecycleController.mount);
 
   function elementLayoutRect(
     element: HTMLElement | null,
@@ -1290,6 +1191,13 @@
     }
 
     return error instanceof Error ? error.message : String(error);
+  }
+
+  function listenAppEvent<Payload>(
+    eventName: string,
+    onPayload: (payload: Payload) => void,
+  ) {
+    return listen<Payload>(eventName, (event) => onPayload(event.payload));
   }
 
   function openFileErrorMessage(error: unknown) {
