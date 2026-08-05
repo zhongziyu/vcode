@@ -63,7 +63,6 @@
     writeTerminal,
     type AgentOutput,
     type RemoteEntry,
-    type RemoteMetadata,
     type TerminalOutput,
   } from "./lib/api/api";
   import type { DirectoryChange } from "./lib/tree/fileTreeTypes";
@@ -82,9 +81,6 @@
     type DownloadWorkspaceViewState,
   } from "./lib/downloads/downloadWorkspaceController";
   import {
-    largeFileTotalPages,
-  } from "./lib/large-file/largeFileModel";
-  import {
     createLargeFileViewerState,
     type LargeFileViewerState,
   } from "./lib/large-file/largeFileViewModel";
@@ -95,19 +91,11 @@
   } from "./lib/large-file/largeFileWorkspaceController";
   import { formatBytes } from "./lib/shared/format";
   import { parentRemotePath } from "./lib/shared/remotePath";
-  import {
-    markFileSessionDirty,
-    updateFileSessionMetadata,
-    type FileSession,
-  } from "./lib/active-file/fileSession";
+  import type { FileSession } from "./lib/active-file/fileSession";
   import {
     type FileSessionId,
     type FileSessionRegistryState,
   } from "./lib/active-file/fileSessionRegistry";
-  import {
-    clearUnchangedRemoteChangeNotice,
-    type FileSessionFeedback,
-  } from "./lib/active-file/fileSessionFeedback";
   import {
     createFileWorkspaceController,
     createFileWorkspaceState,
@@ -117,6 +105,9 @@
     fileWorkspaceRemoteChangeNotice,
     type FileWorkspaceState,
   } from "./lib/active-file/fileWorkspaceController";
+  import {
+    createFileViewCoordinator,
+  } from "./lib/active-file/fileViewCoordinator";
   import type { SaveRetryState } from "./lib/save/saveWorkflow";
   import {
     createFilePersistenceController,
@@ -264,7 +255,7 @@
     onConnectionReset: resetConnectionDependents,
     onConnectionEstablished: () => {
       terminalController.syncConnection();
-      clearActiveFile("");
+      fileViewCoordinator.clear();
     },
     errorMessage,
   });
@@ -373,13 +364,14 @@
   });
 
   let largeFileController: ReturnType<typeof createLargeFileWorkspaceController>;
+  let fileViewCoordinator: ReturnType<typeof createFileViewCoordinator>;
   const fileController = createFileWorkspaceController({
     getWorkspace: () => fileWorkspace,
     setWorkspace: (nextWorkspace) => {
       fileWorkspace = nextWorkspace;
     },
     onActiveSessionChanged: (_previousSession, nextSession) => {
-      largeFileController?.syncActiveSession(nextSession);
+      fileViewCoordinator?.syncActiveSession(nextSession);
     },
   });
   largeFileController = createLargeFileWorkspaceController({
@@ -403,17 +395,10 @@
     finishOperation: appOperationController.finish,
     statPath,
     readFileWindow,
-    onWindowResult: (result) => {
-      syncActiveEditorLiveText();
-      fileController.invalidateRemoteChangeRequests();
-      fileController.openLargeFileResult(result);
-      fileController.updateActiveSession((session) =>
-        updateFileSessionMetadata(session, result.metadata));
-    },
-    updateActiveMetadata: (metadata) => {
-      fileController.updateActiveSession((session) =>
-        updateFileSessionMetadata(session, metadata));
-    },
+    onWindowResult: (result) =>
+      fileViewCoordinator.handleLargeFileWindowResult(result),
+    updateActiveMetadata: (metadata) =>
+      fileViewCoordinator.updateActiveMetadata(metadata),
     setStatus: (message) => {
       status = message;
     },
@@ -432,22 +417,30 @@
       connectionId: connectionWorkspace.directory.connectionId,
       busy: appOperationController.isBusy(),
     }),
-    syncActiveEditorLiveText,
+    syncActiveEditorLiveText: () =>
+      fileViewCoordinator.syncActiveEditorLiveText(),
     openFile,
     statPath,
-    openLargeFile: (entry) => loadLargeFilePage(
-      entry.path,
-      largeFileTotalPages(entry.metadata),
-      "bottom",
-      entry.metadata,
-      "bottom",
-    ),
+    openLargeFile: (entry) => fileViewCoordinator.openLargeFile(entry),
     resetLargeFile: () => largeFileController.reset(null),
     resolveDirtyBefore: (reason) => dirtyFileController.resolveBefore(reason),
     setStatus: (message) => {
       status = message;
     },
     errorMessage,
+  });
+  fileViewCoordinator = createFileViewCoordinator({
+    getWorkspace: () => fileWorkspace,
+    fileController,
+    getLargeFileWorkspace: () => largeFileWorkspace,
+    largeFileController,
+    readEditorText: () => editorComponent?.getText() ?? null,
+    afterSessionActivated: tick,
+    openEditor: fileOpenController.openEditor,
+    isBusy: appOperationController.isBusy,
+    setStatus: (message) => {
+      status = message;
+    },
   });
   const filePersistenceController = createFilePersistenceController({
     getState: () => filePersistenceState,
@@ -460,15 +453,15 @@
       connectionId: connectionWorkspace.directory.connectionId,
       busy: appOperationController.isBusy(),
     }),
-    getActiveEditorText: currentEditorText,
-    syncActiveEditorLiveText,
+    getActiveEditorText: fileViewCoordinator.currentEditorText,
+    syncActiveEditorLiveText: fileViewCoordinator.syncActiveEditorLiveText,
     startOperation: appOperationController.start,
     finishOperation: appOperationController.finish,
     saveFile,
     statPath,
-    activateSession: activateFileTab,
+    activateSession: fileViewCoordinator.activateSession,
     reloadEditorFile: fileOpenController.reloadEditorFile,
-    reloadLargeFile: reloadLargeFileForPersistence,
+    reloadLargeFile: fileViewCoordinator.reloadLargeFile,
     setStatus: (message) => {
       status = message;
     },
@@ -482,11 +475,12 @@
     getWorkspace: () => fileWorkspace,
     fileController,
     getBusy: appOperationController.isBusy,
-    syncActiveEditorLiveText,
-    activateSession: activateFileTab,
+    syncActiveEditorLiveText: fileViewCoordinator.syncActiveEditorLiveText,
+    activateSession: fileViewCoordinator.activateSession,
     saveFileSession: filePersistenceController.saveFileSession,
     reloadActiveFile: filePersistenceController.reloadActiveFile,
-    ensureActiveLargeViewLoaded,
+    ensureActiveLargeViewLoaded:
+      fileViewCoordinator.ensureActiveLargeViewLoaded,
     setStatus: (message) => {
       status = message;
     },
@@ -518,7 +512,7 @@
       await connectionController.refreshAfterMutation({ kind: "rename", path });
     },
     openCreatedFile: fileOpenController.openCreatedFile,
-    applyRenamedPath: applyRenamedActivePath,
+    applyRenamedPath: fileViewCoordinator.applyRenamedPath,
     setStatus: (message) => {
       status = message;
     },
@@ -546,7 +540,7 @@
     refreshAfterDelete: async (path) => {
       await connectionController.refreshAfterMutation({ kind: "delete", path });
     },
-    applyDeletedPath: applyDeletedActivePath,
+    applyDeletedPath: fileViewCoordinator.applyDeletedPath,
     setStatus: (message) => {
       status = message;
     },
@@ -662,7 +656,7 @@
     onAgentExit: (payload) => {
       void agentProcessController.handleExit(payload);
     },
-    syncActiveEditorLiveText,
+    syncActiveEditorLiveText: fileViewCoordinator.syncActiveEditorLiveText,
     hasDirtySessions: dirtyFileController.hasDirtySessions,
     resolveDirtyBeforeClose: () => dirtyFileController.resolveAllBefore(
       "closing the window",
@@ -813,149 +807,6 @@
     };
   }
 
-  function updateActiveFileSession(update: (session: FileSession) => FileSession) {
-    fileController.updateActiveSession(update);
-  }
-
-  function updateActiveFileFeedback(
-    update: (feedback: FileSessionFeedback) => FileSessionFeedback,
-  ) {
-    fileController.updateFeedback(fileSessionRegistry.activeSessionId, update);
-  }
-
-  async function reloadLargeFileForPersistence(session: FileSession) {
-    if (largeViewMode === "stream") {
-      return largeFileController.startStream();
-    }
-
-    const windowForPath = largeFileWindow?.path === session.path
-      ? largeFileWindow
-      : null;
-    const metadata = windowForPath?.metadata ?? session.metadata;
-    if (!metadata) {
-      return false;
-    }
-    const pageIndex = windowForPath
-      ? largeFilePageIndex
-      : largeFileTotalPages(metadata);
-    const atTail = pageIndex === largeFileTotalPages(metadata);
-    return loadLargeFilePage(
-      session.path,
-      pageIndex,
-      atTail ? "bottom" : "top",
-      metadata,
-      atTail ? "bottom" : "top",
-    );
-  }
-
-  async function loadLargeFilePage(
-    path: string,
-    requestedPageIndex: number,
-    scrollTarget: LargeFileWorkspaceState["scrollTarget"],
-    metadata: RemoteMetadata | null,
-    firstPaint: "top" | "bottom" = "top",
-  ) {
-    return largeFileController.loadPage({
-      path,
-      requestedPageIndex,
-      scrollTarget,
-      metadata,
-      firstPaint,
-    });
-  }
-
-  async function editLargeFileAnyway() {
-    if (!activePath || busy) {
-      return;
-    }
-
-    largeFileController.stopStream("pause");
-    await fileOpenController.openEditor(activePath);
-  }
-
-  function markDirty() {
-    updateActiveFileSession(markFileSessionDirty);
-    updateActiveFileFeedback(clearUnchangedRemoteChangeNotice);
-  }
-
-  function currentEditorText() {
-    return editorComponent?.getText() ?? editorText;
-  }
-
-  function syncActiveEditorLiveText() {
-    const sessionId = fileSessionRegistry.activeSessionId;
-    if (!sessionId || fileSession.mode !== "editor" || !fileSession.dirty) {
-      return;
-    }
-
-    fileController.setLiveText(sessionId, currentEditorText());
-  }
-
-  async function activateFileTab(sessionId: FileSessionId) {
-    if (!sessionId || sessionId === fileSessionRegistry.activeSessionId || busy) {
-      return false;
-    }
-
-    syncActiveEditorLiveText();
-    const result = fileController.activateSession(sessionId);
-    if (result.kind === "missing") {
-      status = "File tab no longer exists";
-      return false;
-    }
-
-    await tick();
-    status = `Activated ${result.session.path}`;
-    await ensureActiveLargeViewLoaded(fileWorkspaceActiveSession(fileWorkspace));
-    return true;
-  }
-
-  async function ensureActiveLargeViewLoaded(session = fileSession) {
-    if (
-      session.mode !== "largeView" ||
-      !session.path ||
-      !session.metadata ||
-      largeFileWindow?.path === session.path
-    ) {
-      return;
-    }
-
-    await loadLargeFilePage(
-      session.path,
-      largeFileTotalPages(session.metadata),
-      "bottom",
-      session.metadata,
-      "bottom",
-    );
-  }
-
-  function clearActiveFile(nextStatus: string) {
-    fileController.clear();
-    if (nextStatus) {
-      status = nextStatus;
-    }
-  }
-
-  function applyRenamedActivePath(oldPath: string, renamed: RemoteEntry) {
-    const renamedSessions = fileController.renameSessions(oldPath, renamed);
-    if (renamedSessions.kind === "unchanged") {
-      return;
-    }
-
-    fileController.invalidateRemoteChangeRequests();
-    largeFileController.renamePath(oldPath, renamed.path, renamed.metadata);
-  }
-
-  function applyDeletedActivePath(path: string) {
-    fileController.invalidateOpenRequests();
-    fileController.invalidateRemoteChangeRequests();
-
-    const removedSessions = fileController.removeSessions(path, { force: true });
-
-    if (removedSessions.kind !== "removed") {
-      return;
-    }
-  }
-
   function resetConnectionDependents() {
     entryMutationController.reset();
     deleteController.reset();
@@ -966,7 +817,7 @@
     fileOpenController.reset();
     filePersistenceController.reset();
     dirtyFileController.reset();
-    clearActiveFile("");
+    fileViewCoordinator.clear();
   }
 
   function errorMessage(error: unknown) {
@@ -1137,7 +988,7 @@
       <EditorToolbar
         state={editorToolbarState}
         onClose={dirtyFileController.closeSession}
-        onActivateTab={activateFileTab}
+        onActivateTab={fileViewCoordinator.activateSession}
         onSave={filePersistenceController.saveActiveFile}
         onCheckRemoteChange={filePersistenceController.checkActiveRemoteChange}
         onRetrySave={filePersistenceController.retryLastSaveFailure}
@@ -1153,7 +1004,7 @@
             documentVersion={activeEditorDocumentVersion}
             placeholder="Select a file"
             readOnly={!activeEditorPath || activeMode !== "editor"}
-            onChange={markDirty}
+            onChange={fileViewCoordinator.markDirty}
             onSave={filePersistenceController.saveActiveFile}
           />
         </div>
@@ -1166,7 +1017,7 @@
               onNext={largeFileController.loadNext}
               onTail={largeFileController.loadTail}
               onRefresh={largeFileController.refresh}
-              onEdit={editLargeFileAnyway}
+              onEdit={fileViewCoordinator.editLargeFile}
               onGoPage={largeFileController.goToPage}
               onStream={largeFileController.startStream}
               onPauseStream={largeFileController.pauseStream}

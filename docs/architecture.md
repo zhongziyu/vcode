@@ -99,6 +99,15 @@ remains outside the file controller because it has its own lifecycle and UI
 ownership. Renaming sessions resets feedback only for the affected tabs; an
 inactive rename cannot clear notices or retry state from the active tab.
 
+The file view coordinator is the narrow integration boundary between that file
+workspace, Monaco, and the Large Viewer. It captures dirty Monaco text before a
+tab or mode transition, restores an uncached Viewer tab after Svelte has
+rendered it, propagates rename/delete effects to both file sessions and Viewer
+state, and selects the correct reload behavior for page or Stream mode. It owns
+no file content, tab registry, Viewer cache, or remote effects of its own. Tab
+activation is revalidated after the render tick, so a connection reset or a
+newer activation cannot restore or announce an obsolete tab.
+
 The file persistence controller orchestrates remote saves, metadata checks,
 save-conflict decisions, reloads, and failed-save retries against that canonical
 workspace. It owns only short-lived workflow locks and a reset generation; file
