@@ -206,12 +206,29 @@ describe("fileWorkspaceController", () => {
     const nested = app.controller.openEditorResult(openResult("/tmp/project/a.py"));
     const sibling = app.controller.openEditorResult(openResult("/tmp/other.py"));
     app.controller.setLiveText(nested.sessionId, "edited nested");
-    app.controller.setFeedback(nested.sessionId, createFileSessionFeedback());
+    app.controller.updateFeedback(nested.sessionId, (feedback) =>
+      setRemoteChangeNotice(feedback, {
+        kind: "unchanged",
+        path: "/tmp/project/a.py",
+        metadata: metadata(),
+      }));
+    app.controller.updateFeedback(sibling.sessionId, (feedback) =>
+      setRemoteChangeNotice(feedback, {
+        kind: "unchanged",
+        path: "/tmp/other.py",
+        metadata: metadata(),
+      }));
 
     const renamed = app.controller.renameSessions(
       "/tmp/project",
       renamedEntry("/tmp/renamed"),
     );
+    expect(
+      app.state.feedback.feedbackBySessionId[nested.sessionId].remoteChangeNotice.kind,
+    ).toBe("unknown");
+    expect(
+      app.state.feedback.feedbackBySessionId[sibling.sessionId].remoteChangeNotice.kind,
+    ).toBe("unchanged");
     const removed = app.controller.removeSessions("/tmp/renamed", { force: true });
 
     expect(renamed.kind).toBe("renamed");

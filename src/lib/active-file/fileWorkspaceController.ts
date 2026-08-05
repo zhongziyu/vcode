@@ -347,9 +347,23 @@ export function createFileWorkspaceController(
   }
 
   function renameSessions(oldPath: string, renamed: RemoteEntry) {
-    const result = renameFileSessionsInRegistry(getWorkspace().registry, oldPath, renamed);
+    const current = getWorkspace();
+    const result = renameFileSessionsInRegistry(current.registry, oldPath, renamed);
     if (result.kind === "renamed") {
-      applyRegistry(result.state, { syncActiveSession: false });
+      let feedback = current.feedback;
+      for (const sessionId of result.updatedSessionIds) {
+        feedback = setFileSessionFeedback(
+          feedback,
+          sessionId,
+          createFileSessionFeedback(),
+        );
+      }
+      commit({
+        ...current,
+        registry: result.state,
+        liveText: retainEditorLiveText(current.liveText, result.state.sessionOrder),
+        feedback: retainFileSessionFeedback(feedback, result.state.sessionOrder),
+      }, { syncActiveSession: false });
     }
     return result;
   }

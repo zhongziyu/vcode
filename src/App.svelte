@@ -71,7 +71,7 @@
     type TerminalExit,
     type TerminalOutput,
   } from "./lib/api/api";
-  import type { CreateEntryKind, DirectoryChange } from "./lib/tree/fileTreeTypes";
+  import type { DirectoryChange } from "./lib/tree/fileTreeTypes";
   import {
     createDeleteWorkspaceController,
     createDeleteWorkspaceState,
@@ -111,7 +111,6 @@
   } from "./lib/active-file/fileSessionRegistry";
   import {
     clearUnchangedRemoteChangeNotice,
-    createFileSessionFeedback,
     type FileSessionFeedback,
   } from "./lib/active-file/fileSessionFeedback";
   import {
@@ -134,6 +133,11 @@
     createDirtyFileState,
     type DirtyFileState,
   } from "./lib/save/dirtyFileController";
+  import {
+    createEntryMutationController,
+    createEntryMutationState,
+    type EntryMutationState,
+  } from "./lib/tree/entryMutationController";
   import {
     createEditorToolbarState,
     type EditorToolbarState,
@@ -170,10 +174,6 @@
     type SaveConflictPromptState,
   } from "./lib/save/promptWorkflow";
   import { createFileOpenController } from "./lib/open-file/fileOpenController";
-  import {
-    validateCreateEntryName,
-    validateRenameEntryName,
-  } from "./lib/tree/createEntryModel";
   import {
     isTerminalToggleShortcut,
   } from "./lib/terminal/terminalPanelModel";
@@ -344,11 +344,7 @@
   let checkingRemoteChange = filePersistenceState.checkingRemoteChange;
   let largeFilePrompt: LargeFilePrompt | null = null;
   let largeFilePromptPromise: Promise<LargeFileChoice> | null = null;
-  let createEntryKind: CreateEntryKind | null = null;
-  let createEntryParentPath = "";
-  let createEntryError = "";
-  let renameEntryTarget: RemoteEntry | null = null;
-  let renameEntryError = "";
+  let entryMutationState: EntryMutationState = createEntryMutationState();
   let deleteWorkspace: DeleteWorkspaceState = createDeleteWorkspaceState();
   let deleteWorkspaceView: DeleteWorkspaceViewState = createDeleteWorkspaceViewState(
     deleteWorkspace,
@@ -514,6 +510,39 @@
     setStatus: (message) => {
       status = message;
     },
+  });
+  const entryMutationController = createEntryMutationController({
+    getState: () => entryMutationState,
+    setState: (nextState) => {
+      entryMutationState = nextState;
+    },
+    getContext: () => ({
+      connectionId: connectionWorkspace.directory.connectionId,
+      currentPath: connectionWorkspace.directory.currentPath,
+      entries: connectionWorkspace.directory.entries,
+      busy: isAppOperationBusy(appOperation),
+    }),
+    resolveDirtyBeforeRename: dirtyFileController.resolveBeforeRename,
+    startOperation,
+    finishOperation,
+    createFile,
+    createDir,
+    renameEntry,
+    refreshAfterCreate: async (parentPath) => {
+      await connectionController.refreshAfterMutation({
+        kind: "create",
+        parentPath,
+      });
+    },
+    refreshAfterRename: async (path) => {
+      await connectionController.refreshAfterMutation({ kind: "rename", path });
+    },
+    openCreatedFile: fileOpenController.openCreatedFile,
+    applyRenamedPath: applyRenamedActivePath,
+    setStatus: (message) => {
+      status = message;
+    },
+    errorMessage,
   });
   const deleteController = createDeleteWorkspaceController({
     getWorkspace: () => deleteWorkspace,
@@ -845,148 +874,6 @@
     connectionController.selectHost((event.currentTarget as HTMLSelectElement).value);
   }
 
-  async function openCreateEntryPrompt(kind: CreateEntryKind, parentPath = currentPath) {
-    if (!connectionId || busy) {
-      return;
-    }
-
-    createEntryKind = kind;
-    createEntryParentPath = parentPath || currentPath || ".";
-    createEntryError = "";
-  }
-
-  function closeCreateEntryPrompt() {
-    if (busy) {
-      return;
-    }
-
-    createEntryKind = null;
-    createEntryParentPath = "";
-    createEntryError = "";
-  }
-
-  async function submitCreateEntry(name: string) {
-    if (!connectionId || !createEntryKind || busy) {
-      return;
-    }
-
-    const parent = createEntryParentPath || currentPath || ".";
-    const nameError = validateCreateEntryName({
-      name,
-      existingEntries: parent === currentPath ? entries : [],
-    });
-    if (nameError) {
-      createEntryError = nameError;
-      return;
-    }
-
-    const kind = createEntryKind;
-    const operation = startOperation(
-      "creatingEntry",
-      `creating ${kind === "file" ? "file" : "directory"} ${name}`,
-    );
-    if (!operation) {
-      return;
-    }
-
-    createEntryError = "";
-    status = `Creating ${kind === "file" ? "file" : "directory"} ${name}`;
-
-    try {
-      if (kind === "file") {
-        const entry = await createFile(connectionId, parent, name);
-        await connectionController.refreshAfterMutation({ kind: "create", parentPath: parent });
-        const openResult = await fileOpenController.openCreatedFile(entry.path);
-        if (openResult.kind === "loaded") {
-          status = `Created ${entry.name}`;
-        } else if (openResult.kind === "failed") {
-          status = `Created ${entry.name}; open failed: ${openResult.message}`;
-        } else {
-          status = `Created ${entry.name}`;
-        }
-      } else {
-        const entry = await createDir(connectionId, parent, name);
-        await connectionController.refreshAfterMutation({ kind: "create", parentPath: parent });
-        status = `Created ${entry.name}`;
-      }
-
-      createEntryKind = null;
-      createEntryParentPath = "";
-    } catch (error) {
-      createEntryError = errorMessage(error);
-      status = createEntryError;
-    } finally {
-      finishOperation(operation);
-    }
-  }
-
-  async function openRenameEntryPrompt(entry: RemoteEntry) {
-    if (!connectionId || busy) {
-      return;
-    }
-
-    if (!(await dirtyFileController.resolveBeforeRename(entry))) {
-      return;
-    }
-
-    renameEntryTarget = entry;
-    renameEntryError = "";
-  }
-
-  function closeRenameEntryPrompt() {
-    if (busy) {
-      return;
-    }
-
-    renameEntryTarget = null;
-    renameEntryError = "";
-  }
-
-  async function submitRenameEntry(newName: string) {
-    if (!connectionId || !renameEntryTarget || busy) {
-      return;
-    }
-
-    const targetParent = parentRemotePath(renameEntryTarget.path);
-    const nameError = validateRenameEntryName({
-      name: newName,
-      targetEntry: renameEntryTarget,
-      existingEntries: targetParent === currentPath ? entries : [],
-    });
-    if (nameError) {
-      renameEntryError = nameError;
-      return;
-    }
-
-    const target = renameEntryTarget;
-    const oldPath = target.path;
-
-    if (!(await dirtyFileController.resolveBeforeRename(target))) {
-      return;
-    }
-
-    const operation = startOperation("renamingEntry", `renaming ${target.name}`);
-    if (!operation) {
-      return;
-    }
-
-    renameEntryError = "";
-    status = `Renaming ${target.name}`;
-
-    try {
-      const renamed = await renameEntry(connectionId, oldPath, newName);
-      await connectionController.refreshAfterMutation({ kind: "rename", path: oldPath });
-      applyRenamedActivePath(oldPath, renamed);
-      renameEntryTarget = null;
-      status = `Renamed ${target.name} to ${renamed.name}`;
-    } catch (error) {
-      renameEntryError = errorMessage(error);
-      status = renameEntryError;
-    } finally {
-      finishOperation(operation);
-    }
-  }
-
   async function loadParentDirectory() {
     if (!canGoUp) {
       return;
@@ -1199,10 +1086,6 @@
 
   function updateActiveFileSession(update: (session: FileSession) => FileSession) {
     fileController.updateActiveSession(update);
-  }
-
-  function applyActiveFileFeedback(nextFeedback: FileSessionFeedback) {
-    fileController.setFeedback(fileSessionRegistry.activeSessionId, nextFeedback);
   }
 
   function updateActiveFileFeedback(
@@ -1441,7 +1324,6 @@
 
     fileController.invalidateRemoteChangeRequests();
     largeFileController.renamePath(oldPath, renamed.path, renamed.metadata);
-    applyActiveFileFeedback(createFileSessionFeedback());
   }
 
   function applyDeletedActivePath(path: string) {
@@ -1456,6 +1338,7 @@
   }
 
   function resetConnectionDependents() {
+    entryMutationController.reset();
     deleteController.reset();
     downloadController.resetConnection();
     terminalController.resetWorkspace();
@@ -1595,10 +1478,10 @@
       onOpenFile={fileOpenController.selectFile}
       onOpenWithViewer={fileOpenController.openWithViewer}
       onEnterDirectory={(entry) => connectionController.loadDirectory(entry.path)}
-      onRename={openRenameEntryPrompt}
+      onRename={entryMutationController.openRenamePrompt}
       onDelete={deleteController.openPrompt}
       onDownload={downloadController.start}
-      onCreate={openCreateEntryPrompt}
+      onCreate={entryMutationController.openCreatePrompt}
       onOpenTerminal={openTerminalAt}
       onOpenCodex={openCodexAt}
       onRefresh={connectionController.refreshDirectory}
@@ -1752,24 +1635,24 @@
     />
   {/if}
 
-  {#if createEntryKind}
+  {#if entryMutationState.createPrompt}
     <CreateEntryDialog
-      kind={createEntryKind}
-      parentPath={createEntryParentPath}
-      error={createEntryError}
+      kind={entryMutationState.createPrompt.kind}
+      parentPath={entryMutationState.createPrompt.parentPath}
+      error={entryMutationState.createPrompt.error}
       {busy}
-      onCancel={closeCreateEntryPrompt}
-      onSubmit={submitCreateEntry}
+      onCancel={entryMutationController.closeCreatePrompt}
+      onSubmit={entryMutationController.submitCreate}
     />
   {/if}
 
-  {#if renameEntryTarget}
+  {#if entryMutationState.renamePrompt}
     <RenameEntryDialog
-      target={renameEntryTarget}
-      error={renameEntryError}
+      target={entryMutationState.renamePrompt.target}
+      error={entryMutationState.renamePrompt.error}
       {busy}
-      onCancel={closeRenameEntryPrompt}
-      onSubmit={submitRenameEntry}
+      onCancel={entryMutationController.closeRenamePrompt}
+      onSubmit={entryMutationController.submitRename}
     />
   {/if}
 

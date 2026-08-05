@@ -79,7 +79,8 @@ are selectors rather than writable App mirrors. Its controller retains or
 removes associated per-tab state whenever the registry changes and reports
 active-session changes to App through a narrow callback. Large Viewer state
 remains outside the file controller because it has its own lifecycle and UI
-ownership.
+ownership. Renaming sessions resets feedback only for the affected tabs; an
+inactive rename cannot clear notices or retry state from the active tab.
 
 The file persistence controller orchestrates remote saves, metadata checks,
 save-conflict decisions, reloads, and failed-save retries against that canonical
@@ -105,6 +106,14 @@ registry. Large Viewer reads remain delegated to the large-file controller. A
 connection reset dismisses pending large-file confirmation, and both prompt and
 Agent-link continuations verify their originating connection before opening a
 path on the active host.
+
+The entry mutation controller owns Create/Rename prompt state, validation,
+operation locking, dirty-file rename gates, and connection/generation freshness.
+A successful remote create or rename is the commit point: the prompt closes and
+renamed file sessions update immediately. Directory refresh and opening a newly
+created file are follow-up recovery steps, so their failure is reported without
+leaving a duplicate mutation action available. Connection reset invalidates all
+pending prompt, dirty-check, mutation, refresh, and open continuations.
 
 The large-file workspace owns page mode, the visible window, page index,
 scroll requests, neighboring-page cache, incremental page fill, prefetch, and
