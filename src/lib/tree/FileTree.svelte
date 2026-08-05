@@ -3,6 +3,7 @@
   import { ArrowUp, Folder } from "lucide-svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import type { RemoteEntry } from "../api/api";
+  import { commandErrorMessage } from "../api/commandError";
   import { parentRemotePath } from "../shared/remotePath";
   import type { ContextMenuItem, CreateEntryKind, DirectoryChange, TreeRow } from "./fileTreeTypes";
   import {
@@ -500,7 +501,7 @@
       }
 
       treeState = result.state;
-      onStatus(errorMessage(error));
+      onStatus(commandErrorMessage(error));
     }
   }
 
@@ -558,7 +559,7 @@
       }
 
       treeState = result.state;
-      onStatus(errorMessage(error));
+      onStatus(commandErrorMessage(error));
     }
   }
 
@@ -790,7 +791,7 @@
       await navigator.clipboard.writeText(path);
       onStatus(`Copied ${path}`);
     } catch (error) {
-      onStatus(`Copy failed: ${errorMessage(error)}`);
+      onStatus(`Copy failed: ${commandErrorMessage(error)}`);
     }
   }
 
@@ -807,17 +808,6 @@
     };
   }
 
-  function errorMessage(error: unknown) {
-    if (typeof error === "string") {
-      return error;
-    }
-
-    if (error && typeof error === "object" && "message" in error) {
-      return String((error as { message: unknown }).message);
-    }
-
-    return error instanceof Error ? error.message : String(error);
-  }
 </script>
 
 <aside class="sidebar">

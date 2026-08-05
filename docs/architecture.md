@@ -56,9 +56,16 @@ Svelte components render state and emit intent. They should not duplicate
 enablement rules, remote safety decisions, or asynchronous freshness checks
 already represented by a model.
 
+`api/commandError.ts` is the frontend boundary for Tauri command failures. It
+normalizes string, JavaScript `Error`, and structured Rust `CommandError`
+payloads, validates save-conflict metadata before exposing it to persistence
+workflows, and applies the shared binary/encoding open-file messages. Feature
+controllers must not independently cast `kind` or `details` from unknown error
+objects.
+
 The application operation controller is the single writer for the global
-operation lock shared by connection, directory mutation, save, delete, and
-Large Viewer workflows. It owns start, replace, and finish transitions and
+operation lock shared by connection, directory mutation, save, and delete
+workflows. It owns start, replace, and finish transitions and
 reports rejected starts using the active operation label. Operation tokens are
 generation-scoped, so a stale continuation cannot replace or finish a newer
 operation. App derives `busy` reactively from the canonical operation state;
@@ -155,10 +162,16 @@ pending prompt, dirty-check, mutation, refresh, and open continuations.
 
 The large-file workspace owns page mode, the visible window, page index,
 scroll requests, neighboring-page cache, incremental page fill, prefetch, and
-Stream state. Its controller also owns the single Stream polling timer and all
+Stream state. Initial page reads and Stream startup use a generation-scoped
+Viewer-local operation, so only Viewer controls are disabled; file navigation,
+Terminal, Agent, and top-level actions do not inherit that busy state. Global
+connection/save/delete operations still disable Viewer controls. Incremental
+fill and prefetch do not hold either UI lock. Its controller also owns the
+single Stream polling timer and all
 freshness checks for delayed fill, prefetch, initial stream reads, and polls.
-App injects remote stat/read functions, operation locking, status output, and
-two narrow file-session callbacks; it does not mirror cache or Stream fields.
+App injects remote stat/read functions, global-busy context, status output, and
+two narrow file-session callbacks; it does not mirror operation, cache, or
+Stream fields.
 
 The delete workspace owns the selected destructive target, confirmation prompt,
 task snapshot, error, terminal-task deduplication, and its single recovery poll

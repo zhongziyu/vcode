@@ -10,6 +10,7 @@ import { createOpenFileWorkflowState } from "../open-file/openFileWorkflow";
 import {
   createLargeFileWorkspaceController,
   createLargeFileWorkspaceState,
+  largeFileWorkspaceBusy,
   type LargeFileWorkspaceContext,
   type LargeFileWorkspaceState,
 } from "./largeFileWorkspaceController";
@@ -74,7 +75,6 @@ function harness({
   const statuses: string[] = [];
   const onWindowResult = vi.fn();
   const updateActiveMetadata = vi.fn();
-  const finishOperation = vi.fn(() => true);
   const clearTimeout = vi.fn((timerId: number) => {
     timers.delete(timerId);
   });
@@ -88,8 +88,6 @@ function harness({
     replaceOpenRequests: (next) => {
       openRequests = next;
     },
-    startOperation: (kind) => ({ kind, generation: 1 }),
-    finishOperation,
     statPath: statPath ?? (async () => metadata(0)),
     readFileWindow: readFileWindow ?? (async (_connectionId, request) => {
       const startOffset = request.offset ?? 0;
@@ -132,7 +130,6 @@ function harness({
     statuses,
     onWindowResult,
     updateActiveMetadata,
-    finishOperation,
     clearTimeout,
   };
 }
@@ -215,7 +212,74 @@ describe("largeFileWorkspaceController", () => {
     expect(app.openRequests.active).toBeNull();
     expect(app.workspace.window?.path).toBe("/var/log/app.log");
     expect(app.workspace.scrollTarget).toBe("top");
-    expect(app.finishOperation).toHaveBeenCalledTimes(1);
+    expect(largeFileWorkspaceBusy(app.workspace)).toBe(false);
+  });
+
+  it("keeps a pending page read local to the Viewer workspace", async () => {
+    const pending: { resolve?: (result: FileWindowResult) => void } = {};
+    const app = harness({
+      readFileWindow: async () => new Promise<FileWindowResult>((resolve) => {
+        pending.resolve = resolve;
+      }),
+    });
+
+    const loading = app.controller.loadPage({
+      path: "/var/log/app.log",
+      requestedPageIndex: 1,
+      scrollTarget: "top",
+      metadata: metadata(),
+    });
+    await flushPromises();
+
+    expect(largeFileWorkspaceBusy(app.workspace)).toBe(true);
+    await expect(app.controller.loadPage({
+      path: "/var/log/app.log",
+      requestedPageIndex: 1,
+      scrollTarget: "top",
+      metadata: metadata(),
+    })).resolves.toBe(false);
+    expect(app.statuses.at(-1)).toBe("Wait for the current Viewer operation");
+
+    if (!pending.resolve) throw new Error("expected pending read");
+    pending.resolve(windowResult());
+    await expect(loading).resolves.toBe(true);
+    expect(largeFileWorkspaceBusy(app.workspace)).toBe(false);
+  });
+
+  it("does not let a stale page completion release a newer Viewer operation", async () => {
+    const pending: Array<(result: FileWindowResult) => void> = [];
+    const app = harness({
+      readFileWindow: async () => new Promise<FileWindowResult>((resolve) => {
+        pending.push(resolve);
+      }),
+    });
+
+    const firstLoad = app.controller.loadPage({
+      path: "/var/log/app.log",
+      requestedPageIndex: 1,
+      scrollTarget: "top",
+      metadata: metadata(),
+    });
+    await flushPromises();
+    app.controller.reset(metadata());
+
+    const secondLoad = app.controller.loadPage({
+      path: "/var/log/app.log",
+      requestedPageIndex: 1,
+      scrollTarget: "top",
+      metadata: metadata(),
+    });
+    await flushPromises();
+    expect(pending).toHaveLength(2);
+    expect(largeFileWorkspaceBusy(app.workspace)).toBe(true);
+
+    pending[0](windowResult());
+    await expect(firstLoad).resolves.toBe(false);
+    expect(largeFileWorkspaceBusy(app.workspace)).toBe(true);
+
+    pending[1](windowResult());
+    await expect(secondLoad).resolves.toBe(true);
+    expect(largeFileWorkspaceBusy(app.workspace)).toBe(false);
   });
 
   it("rejects a late page result after the connection changes", async () => {

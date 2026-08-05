@@ -8,9 +8,7 @@ export type AppOperationKind =
   | "renamingEntry"
   | "deletingEntry"
   | "savingFile"
-  | "reloadingFile"
-  | "loadingLargeFile"
-  | "startingLargeFileStream";
+  | "reloadingFile";
 
 export type AppOperationDetails = {
   kind: AppOperationKind;

@@ -4,7 +4,6 @@ import {
   type FileWindowResult,
   type RemoteMetadata,
 } from "../api/api";
-import type { AppOperationToken } from "../app/appOperation";
 import type { FileSession } from "../active-file/fileSession";
 import type { OpenFileWorkflowState } from "../open-file/openFileWorkflow";
 import { formatBytes } from "../shared/format";
@@ -73,8 +72,15 @@ export type LargeFileWorkspaceState = {
   pageIndex: number;
   scrollTarget: LargeFileScrollTarget;
   scrollRequest: number;
+  operationGeneration: number;
+  operation: LargeFileWorkspaceOperation | null;
   cache: LargeFileCacheState;
   stream: LargeFileStreamState;
+};
+
+export type LargeFileWorkspaceOperation = {
+  kind: "loadingPage" | "startingStream";
+  generation: number;
 };
 
 export type LargeFileWorkspaceContext = {
@@ -91,11 +97,6 @@ export type LargeFileWorkspaceControllerOptions = {
   getContext: () => LargeFileWorkspaceContext;
   getOpenRequests: () => OpenFileWorkflowState;
   replaceOpenRequests: (state: OpenFileWorkflowState) => void;
-  startOperation: (
-    kind: "loadingLargeFile" | "startingLargeFileStream",
-    label: string,
-  ) => AppOperationToken | null;
-  finishOperation: (token: AppOperationToken | null) => boolean;
   statPath: (connectionId: string, path: string) => Promise<RemoteMetadata>;
   readFileWindow: (
     connectionId: string,
@@ -124,9 +125,15 @@ export function createLargeFileWorkspaceState(): LargeFileWorkspaceState {
     pageIndex: 1,
     scrollTarget: "none",
     scrollRequest: 0,
+    operationGeneration: 0,
+    operation: null,
     cache: createLargeFileCacheState(),
     stream: createLargeFileStreamState(),
   };
+}
+
+export function largeFileWorkspaceBusy(state: LargeFileWorkspaceState) {
+  return state.operation !== null;
 }
 
 export function createLargeFileWorkspaceController(
@@ -146,6 +153,39 @@ export function createLargeFileWorkspaceController(
     update: (workspace: LargeFileWorkspaceState) => LargeFileWorkspaceState,
   ) {
     setWorkspace(update(getWorkspace()));
+  }
+
+  function beginOperation(kind: LargeFileWorkspaceOperation["kind"]) {
+    const workspace = getWorkspace();
+    if (workspace.operation) {
+      options.setStatus("Wait for the current Viewer operation");
+      return null;
+    }
+
+    const operation = {
+      kind,
+      generation: workspace.operationGeneration + 1,
+    };
+    setWorkspace({
+      ...workspace,
+      operationGeneration: operation.generation,
+      operation,
+    });
+    return operation;
+  }
+
+  function finishOperation(operation: LargeFileWorkspaceOperation | null) {
+    const workspace = getWorkspace();
+    if (
+      !operation
+      || workspace.operation?.kind !== operation.kind
+      || workspace.operationGeneration !== operation.generation
+    ) {
+      return false;
+    }
+
+    setWorkspace({ ...workspace, operation: null });
+    return true;
   }
 
   function requestScroll(target: LargeFileScrollTarget) {
@@ -182,6 +222,8 @@ export function createLargeFileWorkspaceController(
       window: null,
       pageIndex: 1,
       scrollTarget: "none",
+      operationGeneration: workspace.operationGeneration + 1,
+      operation: null,
       cache: resetLargeFileCacheState(workspace.cache, metadata, {
         clearAutoFill: true,
       }),
@@ -302,10 +344,7 @@ export function createLargeFileWorkspaceController(
       return false;
     }
 
-    const operation = options.startOperation(
-      "loadingLargeFile",
-      `loading page ${plan.pageIndex}`,
-    );
+    const operation = beginOperation("loadingPage");
     if (!operation) {
       return false;
     }
@@ -326,7 +365,7 @@ export function createLargeFileWorkspaceController(
       options.setStatus(
         pageLoad.kind === "notConnected" ? "Not connected" : "No file to open",
       );
-      options.finishOperation(operation);
+      finishOperation(operation);
       return false;
     }
 
@@ -369,7 +408,7 @@ export function createLargeFileWorkspaceController(
       }
       return true;
     } finally {
-      options.finishOperation(operation);
+      finishOperation(operation);
     }
   }
 
@@ -656,10 +695,7 @@ export function createLargeFileWorkspaceController(
     ) {
       return false;
     }
-    const operation = options.startOperation(
-      "startingLargeFileStream",
-      `starting stream ${context.activePath}`,
-    );
+    const operation = beginOperation("startingStream");
     if (!operation) {
       return false;
     }
@@ -708,7 +744,7 @@ export function createLargeFileWorkspaceController(
       options.setStatus("Stream running");
       return true;
     } finally {
-      options.finishOperation(operation);
+      finishOperation(operation);
     }
   }
 

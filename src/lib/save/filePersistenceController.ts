@@ -4,6 +4,10 @@ import type {
   SaveRequest,
   SaveResult,
 } from "../api/api";
+import {
+  commandErrorKind,
+  saveConflictDetailsFromCommandError,
+} from "../api/commandError";
 import type {
   FileSession,
   SaveActiveFileOptions,
@@ -233,7 +237,7 @@ export function createFilePersistenceController(
       saveFailure = resolveSaveFailureWorkflow({
         snapshot: prepared.snapshot,
         isConflict: commandErrorKind(error) === "conflict",
-        details: commandErrorDetails(error),
+        details: saveConflictDetailsFromCommandError(error),
         message: options.errorMessage(error),
       });
     } finally {
@@ -561,44 +565,4 @@ export function createFilePersistenceController(
     answerSaveConflictPrompt,
     reset,
   };
-}
-
-function commandErrorKind(error: unknown) {
-  if (error && typeof error === "object" && "kind" in error) {
-    return String((error as { kind: unknown }).kind);
-  }
-  return "";
-}
-
-function commandErrorDetails(error: unknown): SaveConflictDetails | null {
-  if (!error || typeof error !== "object" || !("details" in error)) {
-    return null;
-  }
-  return isSaveConflictDetails(error.details) ? error.details : null;
-}
-
-function isSaveConflictDetails(value: unknown): value is SaveConflictDetails {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  const details = value as Partial<SaveConflictDetails>;
-  return isRemoteMetadata(details.expectedMetadata) && isRemoteMetadata(details.currentMetadata);
-}
-
-function isRemoteMetadata(value: unknown): value is RemoteMetadata {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  const metadata = value as Partial<RemoteMetadata>;
-  return isRemoteFileKind(metadata.kind)
-    && typeof metadata.size === "number"
-    && Number.isFinite(metadata.size)
-    && (
-      metadata.mtimeMs === null
-      || (typeof metadata.mtimeMs === "number" && Number.isFinite(metadata.mtimeMs))
-    );
-}
-
-function isRemoteFileKind(value: unknown): value is RemoteMetadata["kind"] {
-  return value === "file" || value === "directory" || value === "symlink" || value === "other";
 }

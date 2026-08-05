@@ -3,6 +3,7 @@
   import type { IDisposable, Terminal as XtermTerminal } from "@xterm/xterm";
   import type { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
+  import { commandErrorMessage } from "../api/commandError";
   import {
     isTerminalCopyShortcut,
     terminalPanelBodyLine,
@@ -274,7 +275,7 @@
     try {
       await navigator.clipboard.writeText(selection);
     } catch (error) {
-      void onError(`Copy failed: ${errorMessage(error)}`);
+      void onError(`Copy failed: ${commandErrorMessage(error)}`);
     }
   }
 
@@ -305,9 +306,6 @@
     return element.clientWidth > 0 && element.clientHeight > 0;
   }
 
-  function errorMessage(error: unknown) {
-    return error instanceof Error ? error.message : String(error);
-  }
 </script>
 
 <div

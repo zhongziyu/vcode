@@ -3,6 +3,9 @@ import type {
   RemoteEntry,
   RemoteMetadata,
 } from "../api/api";
+import {
+  openFileCommandErrorMessage,
+} from "../api/commandError";
 import type { FileSession } from "../active-file/fileSession";
 import {
   type FileWorkspaceController,
@@ -431,15 +434,7 @@ export function createFileOpenController(options: FileOpenControllerOptions) {
   }
 
   function openFileErrorMessage(error: unknown) {
-    const message = options.errorMessage(error);
-    switch (commandErrorKind(error)) {
-      case "binaryFile":
-        return `Binary file blocked: ${message}`;
-      case "unsupportedEncoding":
-        return `Unsupported encoding: ${message}`;
-      default:
-        return message;
-    }
+    return openFileCommandErrorMessage(error, options.errorMessage);
   }
 
   return {
@@ -456,11 +451,4 @@ export function createFileOpenController(options: FileOpenControllerOptions) {
 
 function remotePathName(path: string) {
   return path.split("/").filter(Boolean).at(-1) || path;
-}
-
-function commandErrorKind(error: unknown) {
-  if (error && typeof error === "object" && "kind" in error) {
-    return String((error as { kind: unknown }).kind);
-  }
-  return "";
 }

@@ -65,6 +65,10 @@
     type RemoteEntry,
     type TerminalOutput,
   } from "./lib/api/api";
+  import {
+    commandErrorMessage as errorMessage,
+    openFileCommandErrorMessage as openFileErrorMessage,
+  } from "./lib/api/commandError";
   import type { DirectoryChange } from "./lib/tree/fileTreeTypes";
   import {
     createDeleteWorkspaceController,
@@ -87,6 +91,7 @@
   import {
     createLargeFileWorkspaceController,
     createLargeFileWorkspaceState,
+    largeFileWorkspaceBusy,
     type LargeFileWorkspaceState,
   } from "./lib/large-file/largeFileWorkspaceController";
   import { formatBytes } from "./lib/shared/format";
@@ -397,8 +402,6 @@
     },
     getOpenRequests: () => fileWorkspace.openRequests,
     replaceOpenRequests: fileController.replaceOpenRequests,
-    startOperation: appOperationController.start,
-    finishOperation: appOperationController.finish,
     statPath,
     readFileWindow,
     onWindowResult: (result) =>
@@ -759,7 +762,7 @@
   });
   $: largeFileViewerState = createLargeFileViewerState({
     result: largeFileWindow,
-    busy,
+    busy: busy || largeFileWorkspaceBusy(largeFileWorkspace),
     mode: largeViewMode,
     pageIndex: largeFilePageIndex,
     metadata: activeMetadata,
@@ -817,44 +820,11 @@
     };
   }
 
-  function errorMessage(error: unknown) {
-    if (typeof error === "string") {
-      return error;
-    }
-
-    if (error && typeof error === "object" && "message" in error) {
-      return String((error as { message: unknown }).message);
-    }
-
-    return error instanceof Error ? error.message : String(error);
-  }
-
   function listenAppEvent<Payload>(
     eventName: string,
     onPayload: (payload: Payload) => void,
   ) {
     return listen<Payload>(eventName, (event) => onPayload(event.payload));
-  }
-
-  function openFileErrorMessage(error: unknown) {
-    const message = errorMessage(error);
-
-    switch (commandErrorKind(error)) {
-      case "binaryFile":
-        return `Binary file blocked: ${message}`;
-      case "unsupportedEncoding":
-        return `Unsupported encoding: ${message}`;
-      default:
-        return message;
-    }
-  }
-
-  function commandErrorKind(error: unknown) {
-    if (error && typeof error === "object" && "kind" in error) {
-      return String((error as { kind: unknown }).kind);
-    }
-
-    return "";
   }
 
 </script>
