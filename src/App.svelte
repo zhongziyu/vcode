@@ -154,16 +154,13 @@
     type ConnectionWorkspaceState,
   } from "./lib/connection/connectionWorkspaceController";
   import {
-    appOperationBusyMessage,
-    beginAppOperation,
     createAppOperationState,
-    finishAppOperation as finishAppOperationState,
     isAppOperationBusy,
-    replaceAppOperation,
-    type AppOperationKind,
     type AppOperationState,
-    type AppOperationToken,
   } from "./lib/app/appOperation";
+  import {
+    createAppOperationController,
+  } from "./lib/app/appOperationController";
   import {
     createFileOpenController,
     createFileOpenState,
@@ -200,6 +197,15 @@
   let appOperation: AppOperationState = createAppOperationState();
   let canStopConnection = false;
   let status = "Idle";
+  const appOperationController = createAppOperationController({
+    getState: () => appOperation,
+    setState: (nextOperation) => {
+      appOperation = nextOperation;
+    },
+    setStatus: (message) => {
+      status = message;
+    },
+  });
   let fileWorkspace: FileWorkspaceState = createFileWorkspaceState();
   let fileOpenState: FileOpenState = createFileOpenState();
   let filePersistenceState: FilePersistenceState = createFilePersistenceState();
@@ -239,15 +245,15 @@
     setWorkspace: (nextWorkspace) => {
       connectionWorkspace = nextWorkspace;
     },
-    getBusy: () => busy,
+    getBusy: appOperationController.isBusy,
     setStatus: (message) => {
       status = message;
     },
     resolveDirtyBefore: (actionLabel) =>
       dirtyFileController.resolveAllBefore(actionLabel),
-    startOperation,
-    replaceOperation,
-    finishOperation,
+    startOperation: appOperationController.start,
+    replaceOperation: appOperationController.replace,
+    finishOperation: appOperationController.finish,
     getAppInfo,
     listSshHosts,
     startConnectHost,
@@ -316,7 +322,7 @@
   let largeFileScrollTarget = largeFileWorkspace.scrollTarget;
   let largeFileScrollRequest = largeFileWorkspace.scrollRequest;
   let dirty = fileSession.dirty;
-  let busy = isAppOperationBusy(appOperation);
+  let busy = false;
   let checkingRemoteChange = filePersistenceState.checkingRemoteChange;
   let entryMutationState: EntryMutationState = createEntryMutationState();
   let deleteWorkspace: DeleteWorkspaceState = createDeleteWorkspaceState();
@@ -388,13 +394,13 @@
         activePath: activeSession.path,
         activeMode: activeSession.mode,
         activeMetadata: activeSession.metadata,
-        busy: isAppOperationBusy(appOperation),
+        busy: appOperationController.isBusy(),
       };
     },
     getOpenRequests: () => fileWorkspace.openRequests,
     replaceOpenRequests: fileController.replaceOpenRequests,
-    startOperation,
-    finishOperation,
+    startOperation: appOperationController.start,
+    finishOperation: appOperationController.finish,
     statPath,
     readFileWindow,
     onWindowResult: (result) => {
@@ -424,7 +430,7 @@
     fileController,
     getConnection: () => ({
       connectionId: connectionWorkspace.directory.connectionId,
-      busy: isAppOperationBusy(appOperation),
+      busy: appOperationController.isBusy(),
     }),
     syncActiveEditorLiveText,
     openFile,
@@ -452,12 +458,12 @@
     fileController,
     getConnection: () => ({
       connectionId: connectionWorkspace.directory.connectionId,
-      busy: isAppOperationBusy(appOperation),
+      busy: appOperationController.isBusy(),
     }),
     getActiveEditorText: currentEditorText,
     syncActiveEditorLiveText,
-    startOperation,
-    finishOperation,
+    startOperation: appOperationController.start,
+    finishOperation: appOperationController.finish,
     saveFile,
     statPath,
     activateSession: activateFileTab,
@@ -475,7 +481,7 @@
     },
     getWorkspace: () => fileWorkspace,
     fileController,
-    getBusy: () => isAppOperationBusy(appOperation),
+    getBusy: appOperationController.isBusy,
     syncActiveEditorLiveText,
     activateSession: activateFileTab,
     saveFileSession: filePersistenceController.saveFileSession,
@@ -494,11 +500,11 @@
       connectionId: connectionWorkspace.directory.connectionId,
       currentPath: connectionWorkspace.directory.currentPath,
       entries: connectionWorkspace.directory.entries,
-      busy: isAppOperationBusy(appOperation),
+      busy: appOperationController.isBusy(),
     }),
     resolveDirtyBeforeRename: dirtyFileController.resolveBeforeRename,
-    startOperation,
-    finishOperation,
+    startOperation: appOperationController.start,
+    finishOperation: appOperationController.finish,
     createFile,
     createDir,
     renameEntry,
@@ -525,11 +531,12 @@
     },
     getContext: () => ({
       connectionId: connectionWorkspace.directory.connectionId,
-      busy: isAppOperationBusy(appOperation),
+      busy: appOperationController.isBusy(),
     }),
     resolveDirtyBeforeDeleting: dirtyFileController.resolveBeforeDelete,
-    startOperation: (label) => startOperation("deletingEntry", label),
-    finishOperation,
+    startOperation: (label) =>
+      appOperationController.start("deletingEntry", label),
+    finishOperation: appOperationController.finish,
     deleteEntry,
     startDeleteEntry,
     confirmDeleteTask,
@@ -554,7 +561,7 @@
     },
     getContext: () => ({
       connectionId: connectionWorkspace.directory.connectionId,
-      busy: isAppOperationBusy(appOperation),
+      busy: appOperationController.isBusy(),
     }),
     startDownloadEntry,
     getDownloadTask,
@@ -703,6 +710,7 @@
   $: if (agentWorkspace.visible) layoutController.reconcile();
   $: activeMode = fileSession.mode;
   $: dirty = fileSession.dirty;
+  $: busy = isAppOperationBusy(appOperation);
   $: checkingRemoteChange = filePersistenceState.checkingRemoteChange;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
   $: editorSessionIds = fileSessionRegistry.sessionOrder.filter(
@@ -803,54 +811,6 @@
       connectionId: workspace.directory.connectionId,
       hostAlias: workspace.connectedHostAlias || workspace.selectedHost,
     };
-  }
-
-  function applyAppOperation(nextOperation: AppOperationState) {
-    appOperation = nextOperation;
-    busy = isAppOperationBusy(nextOperation);
-  }
-
-  function startOperation(kind: AppOperationKind, label = "") {
-    const operation = beginAppOperation(appOperation, kind, label);
-    if (operation.kind === "busy") {
-      status = appOperationBusyMessage(operation.state) || "Wait for the current operation";
-      return null;
-    }
-
-    applyAppOperation(operation.state);
-    return operation.token;
-  }
-
-  function replaceOperation(
-    token: AppOperationToken | null,
-    kind: AppOperationKind,
-    label = "",
-  ) {
-    if (!token) {
-      return null;
-    }
-
-    const operation = replaceAppOperation(appOperation, token, kind, label);
-    if (operation.kind === "stale") {
-      return null;
-    }
-
-    applyAppOperation(operation.state);
-    return operation.token;
-  }
-
-  function finishOperation(token: AppOperationToken | null) {
-    if (!token) {
-      return false;
-    }
-
-    const operation = finishAppOperationState(appOperation, token);
-    if (operation.kind === "stale") {
-      return false;
-    }
-
-    applyAppOperation(operation.state);
-    return true;
   }
 
   function updateActiveFileSession(update: (session: FileSession) => FileSession) {

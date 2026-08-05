@@ -56,6 +56,14 @@ Svelte components render state and emit intent. They should not duplicate
 enablement rules, remote safety decisions, or asynchronous freshness checks
 already represented by a model.
 
+The application operation controller is the single writer for the global
+operation lock shared by connection, directory mutation, save, delete, and
+Large Viewer workflows. It owns start, replace, and finish transitions and
+reports rejected starts using the active operation label. Operation tokens are
+generation-scoped, so a stale continuation cannot replace or finish a newer
+operation. App derives `busy` reactively from the canonical operation state;
+there is no independently synchronized busy flag.
+
 The application lifecycle controller owns global shortcut and pointer routing,
 Tauri task/process event subscriptions, the dirty-file window-close gate,
 connection initialization, and top-level resource disposal. It receives only
