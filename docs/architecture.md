@@ -26,11 +26,12 @@ and Codex are optional processes started through the user's existing SSH setup.
 
 ## Frontend Ownership
 
-`src/App.svelte` is the composition root. It owns layout, browser events,
-dialogs, and coordination between domains. Feature controllers own their
-canonical state transitions, asynchronous effects, and request cancellation;
-App injects Tauri APIs and cross-feature callbacks into them. Pure state rules
-and request freshness checks remain in colocated TypeScript models.
+`src/App.svelte` is the composition root. It owns DOM bindings, app-level
+browser events, dialogs, and coordination between domains. Feature controllers
+own their canonical state transitions, asynchronous effects, and request
+cancellation; App injects Tauri APIs, browser adapters, and cross-feature
+callbacks into them. Pure state rules and request freshness checks remain in
+colocated TypeScript models.
 
 | Directory | Responsibility |
 | --- | --- |
@@ -44,7 +45,7 @@ and request freshness checks remain in colocated TypeScript models.
 | `downloads/` | Download-task lifecycle, recent records, and Downloads panel |
 | `editor/` | Monaco lifecycle, document models, lazy language/worker loading |
 | `large-file/` | Paged Viewer cache, incremental fill, stream state and runners |
-| `layout/` | Pure resize constraints for sidebar, agent, and terminal panes |
+| `layout/` | Resize constraints and pointer/keyboard lifecycle for sidebar, agent, and terminal panes |
 | `open-file/` | Open intent, dirty-buffer coordination, stale request handling |
 | `save/` | Save, retry, remote-change, dirty prompt, and conflict workflows |
 | `shared/` | Small formatting and remote-path helpers shared across domains |
@@ -55,6 +56,13 @@ and request freshness checks remain in colocated TypeScript models.
 Svelte components render state and emit intent. They should not duplicate
 enablement rules, remote safety decisions, or asynchronous freshness checks
 already represented by a model.
+
+The layout workspace controller owns sidebar width, Agent panel width, Terminal
+height, the single active pointer resize, persistence, and global resize/blur
+listeners. App supplies current DOM rectangles, viewport access, and storage as
+browser adapters. The three pane-specific resize models remain pure and retain
+their own bounds and keyboard rules. Pointer ids are checked before applying or
+ending a drag, and disposal releases pointer capture and every global listener.
 
 Connection and file workspaces have controller-owned canonical state. The
 connection workspace contains host discovery, selected/connected host identity,

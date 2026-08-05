@@ -139,32 +139,11 @@
     type EditorToolbarState,
   } from "./lib/editor/editorToolbarModel";
   import {
-    DEFAULT_SIDEBAR_WIDTH,
-    SIDEBAR_WIDTH_STORAGE_KEY,
-    clampSidebarWidth as clampSidebarWidthValue,
-    parseStoredSidebarWidth,
-    sidebarWidthBounds as createSidebarWidthBounds,
-    sidebarWidthForKey,
-    sidebarWidthFromClientX as sidebarWidthFromClientPoint,
-  } from "./lib/layout/sidebarResizeModel";
-  import {
-    AGENT_PANEL_WIDTH_STORAGE_KEY,
-    DEFAULT_AGENT_PANEL_WIDTH,
-    agentPanelWidthBounds as createAgentPanelWidthBounds,
-    agentPanelWidthForKey,
-    agentPanelWidthFromClientX as agentPanelWidthFromClientPoint,
-    clampAgentPanelWidth as clampAgentPanelWidthValue,
-    parseStoredAgentPanelWidth,
-  } from "./lib/layout/agentPanelResizeModel";
-  import {
-    DEFAULT_TERMINAL_HEIGHT,
-    TERMINAL_HEIGHT_STORAGE_KEY,
-    clampTerminalHeight as clampTerminalHeightValue,
-    parseStoredTerminalHeight,
-    terminalHeightBounds as createTerminalHeightBounds,
-    terminalHeightForKey,
-    terminalHeightFromClientY as terminalHeightFromClientPoint,
-  } from "./lib/layout/terminalResizeModel";
+    createLayoutWorkspaceController,
+    createLayoutWorkspaceState,
+    type LayoutRect,
+    type LayoutWorkspaceState,
+  } from "./lib/layout/layoutWorkspaceController";
   import {
     createStatusBarState,
     type StatusBarState,
@@ -388,12 +367,34 @@
   let workspaceElement: HTMLElement | null = null;
   let editorPaneElement: HTMLElement | null = null;
   let downloadsMenuElement: HTMLDivElement | null = null;
-  let sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
+  let layoutWorkspace: LayoutWorkspaceState = createLayoutWorkspaceState();
+  let sidebarWidth = layoutWorkspace.sidebarWidth;
   let resizingSidebar = false;
-  let agentPanelWidth = DEFAULT_AGENT_PANEL_WIDTH;
+  let agentPanelWidth = layoutWorkspace.agentPanelWidth;
   let resizingAgentPanel = false;
-  let terminalHeight = DEFAULT_TERMINAL_HEIGHT;
+  let terminalHeight = layoutWorkspace.terminalHeight;
   let resizingTerminal = false;
+
+  const layoutController = createLayoutWorkspaceController({
+    getState: () => layoutWorkspace,
+    setState: (nextWorkspace) => {
+      layoutWorkspace = nextWorkspace;
+    },
+    getWorkspaceRect: () => elementLayoutRect(
+      workspaceElement,
+      window.innerWidth,
+      window.innerHeight,
+    ),
+    getEditorPaneRect: () => elementLayoutRect(
+      editorPaneElement,
+      window.innerWidth,
+      window.innerHeight,
+    ),
+    getAgentVisible: () => agentWorkspace.visible,
+    getEventTarget: () => window,
+    readStoredValue: (key) => window.localStorage.getItem(key),
+    writeStoredValue: (key, value) => window.localStorage.setItem(key, value),
+  });
 
   let largeFileController: ReturnType<typeof createLargeFileWorkspaceController>;
   const fileController = createFileWorkspaceController({
@@ -620,17 +621,13 @@
   $: largeFileScrollRequest = largeFileWorkspace.scrollRequest;
   $: activePath = fileSession.path;
   $: activeMetadata = fileSession.metadata;
-  $: if (agentWorkspace.visible) {
-    const nextAgentPanelWidth = clampAgentPanelWidth(agentPanelWidth);
-    if (nextAgentPanelWidth !== agentPanelWidth) {
-      agentPanelWidth = nextAgentPanelWidth;
-    }
-
-    const nextSidebarWidth = clampSidebarWidth(sidebarWidth);
-    if (nextSidebarWidth !== sidebarWidth) {
-      sidebarWidth = nextSidebarWidth;
-    }
-  }
+  $: sidebarWidth = layoutWorkspace.sidebarWidth;
+  $: agentPanelWidth = layoutWorkspace.agentPanelWidth;
+  $: terminalHeight = layoutWorkspace.terminalHeight;
+  $: resizingSidebar = layoutWorkspace.activeResize === "sidebar";
+  $: resizingAgentPanel = layoutWorkspace.activeResize === "agent";
+  $: resizingTerminal = layoutWorkspace.activeResize === "terminal";
+  $: if (agentWorkspace.visible) layoutController.reconcile();
   $: activeMode = fileSession.mode;
   $: dirty = fileSession.dirty;
   $: checkingRemoteChange = filePersistenceState.checkingRemoteChange;
@@ -687,9 +684,7 @@
   });
 
   onMount(() => {
-    restoreSidebarWidth();
-    restoreAgentPanelWidth();
-    restoreTerminalHeight();
+    layoutController.mount();
 
     const handleKeydown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && downloadWorkspace.panelOpen) {
@@ -827,254 +822,23 @@
       deleteController.dispose();
       downloadController.dispose();
       terminalController.stopAllRecovery();
+      layoutController.dispose();
     };
   });
 
-  function restoreSidebarWidth() {
-    try {
-      sidebarWidth = parseStoredSidebarWidth(
-        window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY),
-        workspaceWidth(),
-      );
-    } catch {
-      sidebarWidth = DEFAULT_SIDEBAR_WIDTH;
-    }
-  }
-
-  function persistSidebarWidth() {
-    try {
-      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(sidebarWidth));
-    } catch {
-      // Keeping the resized width for the current session is still useful.
-    }
-  }
-
-  function startSidebarResize(event: PointerEvent) {
-    if (event.button !== 0) {
-      return;
-    }
-
-    event.preventDefault();
-    resizingSidebar = true;
-    sidebarWidth = sidebarWidthFromClientX(event.clientX);
-
-    const target = event.currentTarget as HTMLElement;
-    const pointerId = event.pointerId;
-    target.setPointerCapture(pointerId);
-
-    const handlePointerMove = (moveEvent: PointerEvent) => {
-      sidebarWidth = sidebarWidthFromClientX(moveEvent.clientX);
+  function elementLayoutRect(
+    element: HTMLElement | null,
+    fallbackWidth: number,
+    fallbackHeight: number,
+  ): LayoutRect {
+    const rect = element?.getBoundingClientRect();
+    return {
+      left: rect?.left ?? 0,
+      right: rect?.right ?? fallbackWidth,
+      bottom: rect?.bottom ?? fallbackHeight,
+      width: rect?.width ?? fallbackWidth,
+      height: rect?.height ?? fallbackHeight,
     };
-    const stopResize = () => {
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", stopResize);
-      window.removeEventListener("pointercancel", stopResize);
-      if (target.hasPointerCapture(pointerId)) {
-        target.releasePointerCapture(pointerId);
-      }
-      resizingSidebar = false;
-      persistSidebarWidth();
-    };
-
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", stopResize);
-    window.addEventListener("pointercancel", stopResize);
-  }
-
-  function handleSidebarResizeKeydown(event: KeyboardEvent) {
-    const nextWidth = sidebarWidthForKey(event.key, sidebarWidth, sidebarResizeSpaceWidth());
-
-    if (nextWidth === null) {
-      return;
-    }
-
-    event.preventDefault();
-    sidebarWidth = clampSidebarWidth(nextWidth);
-    persistSidebarWidth();
-  }
-
-  function sidebarWidthFromClientX(clientX: number) {
-    const left = workspaceElement?.getBoundingClientRect().left ?? 0;
-    return sidebarWidthFromClientPoint(clientX, left, sidebarResizeSpaceWidth());
-  }
-
-  function clampSidebarWidth(width: number) {
-    return clampSidebarWidthValue(width, sidebarResizeSpaceWidth());
-  }
-
-  function sidebarWidthBounds() {
-    return createSidebarWidthBounds(sidebarResizeSpaceWidth());
-  }
-
-  function workspaceWidth() {
-    return workspaceElement?.getBoundingClientRect().width ?? window.innerWidth;
-  }
-
-  function sidebarResizeSpaceWidth() {
-    const agentAllowance = agentWorkspace.visible ? agentPanelWidth + 6 : 0;
-    return Math.max(0, workspaceWidth() - agentAllowance);
-  }
-
-  function agentPanelResizeSpaceWidth() {
-    return Math.max(0, workspaceWidth() - sidebarWidth - 12);
-  }
-
-  function restoreAgentPanelWidth() {
-    try {
-      agentPanelWidth = parseStoredAgentPanelWidth(
-        window.localStorage.getItem(AGENT_PANEL_WIDTH_STORAGE_KEY),
-        agentPanelResizeSpaceWidth(),
-      );
-    } catch {
-      agentPanelWidth = DEFAULT_AGENT_PANEL_WIDTH;
-    }
-  }
-
-  function persistAgentPanelWidth() {
-    try {
-      window.localStorage.setItem(AGENT_PANEL_WIDTH_STORAGE_KEY, String(agentPanelWidth));
-    } catch {
-      // Keeping the resized width for the current session is still useful.
-    }
-  }
-
-  function startAgentPanelResize(event: PointerEvent) {
-    if (event.button !== 0) {
-      return;
-    }
-
-    event.preventDefault();
-    resizingAgentPanel = true;
-    agentPanelWidth = agentPanelWidthFromClientX(event.clientX);
-
-    const target = event.currentTarget as HTMLElement;
-    const pointerId = event.pointerId;
-    target.setPointerCapture(pointerId);
-
-    const handlePointerMove = (moveEvent: PointerEvent) => {
-      agentPanelWidth = agentPanelWidthFromClientX(moveEvent.clientX);
-    };
-    const stopResize = () => {
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", stopResize);
-      window.removeEventListener("pointercancel", stopResize);
-      if (target.hasPointerCapture(pointerId)) {
-        target.releasePointerCapture(pointerId);
-      }
-      resizingAgentPanel = false;
-      persistAgentPanelWidth();
-    };
-
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", stopResize);
-    window.addEventListener("pointercancel", stopResize);
-  }
-
-  function handleAgentPanelResizeKeydown(event: KeyboardEvent) {
-    const nextWidth = agentPanelWidthForKey(event.key, agentPanelWidth, agentPanelResizeSpaceWidth());
-
-    if (nextWidth === null) {
-      return;
-    }
-
-    event.preventDefault();
-    agentPanelWidth = clampAgentPanelWidth(nextWidth);
-    persistAgentPanelWidth();
-  }
-
-  function agentPanelWidthFromClientX(clientX: number) {
-    const rect = workspaceElement?.getBoundingClientRect();
-    const right = rect?.right ?? window.innerWidth;
-    return agentPanelWidthFromClientPoint(clientX, right, agentPanelResizeSpaceWidth());
-  }
-
-  function clampAgentPanelWidth(width: number) {
-    return clampAgentPanelWidthValue(width, agentPanelResizeSpaceWidth());
-  }
-
-  function agentPanelWidthBounds() {
-    return createAgentPanelWidthBounds(agentPanelResizeSpaceWidth());
-  }
-
-  function restoreTerminalHeight() {
-    try {
-      terminalHeight = parseStoredTerminalHeight(
-        window.localStorage.getItem(TERMINAL_HEIGHT_STORAGE_KEY),
-        editorPaneHeight(),
-      );
-    } catch {
-      terminalHeight = DEFAULT_TERMINAL_HEIGHT;
-    }
-  }
-
-  function persistTerminalHeight() {
-    try {
-      window.localStorage.setItem(TERMINAL_HEIGHT_STORAGE_KEY, String(terminalHeight));
-    } catch {
-      // Keeping the resized height for the current session is still useful.
-    }
-  }
-
-  function startTerminalResize(event: PointerEvent) {
-    if (event.button !== 0) {
-      return;
-    }
-
-    event.preventDefault();
-    resizingTerminal = true;
-    terminalHeight = terminalHeightFromClientY(event.clientY);
-
-    const target = event.currentTarget as HTMLElement;
-    const pointerId = event.pointerId;
-    target.setPointerCapture(pointerId);
-
-    const handlePointerMove = (moveEvent: PointerEvent) => {
-      terminalHeight = terminalHeightFromClientY(moveEvent.clientY);
-    };
-    const stopResize = () => {
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", stopResize);
-      window.removeEventListener("pointercancel", stopResize);
-      if (target.hasPointerCapture(pointerId)) {
-        target.releasePointerCapture(pointerId);
-      }
-      resizingTerminal = false;
-      persistTerminalHeight();
-    };
-
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", stopResize);
-    window.addEventListener("pointercancel", stopResize);
-  }
-
-  function handleTerminalResizeKeydown(event: KeyboardEvent) {
-    const nextHeight = terminalHeightForKey(event.key, terminalHeight, editorPaneHeight());
-
-    if (nextHeight === null) {
-      return;
-    }
-
-    event.preventDefault();
-    terminalHeight = clampTerminalHeight(nextHeight);
-    persistTerminalHeight();
-  }
-
-  function terminalHeightFromClientY(clientY: number) {
-    const rect = editorPaneElement?.getBoundingClientRect();
-    const bottom = rect?.bottom ?? window.innerHeight;
-    return terminalHeightFromClientPoint(clientY, bottom, editorPaneHeight());
-  }
-
-  function clampTerminalHeight(height: number) {
-    return clampTerminalHeightValue(height, editorPaneHeight());
-  }
-
-  function terminalHeightBounds() {
-    return createTerminalHeightBounds(editorPaneHeight());
-  }
-
-  function editorPaneHeight() {
-    return editorPaneElement?.getBoundingClientRect().height ?? window.innerHeight;
   }
 
   function selectHost(event: Event) {
@@ -1847,12 +1611,12 @@
       role="separator"
       aria-label="Resize file tree"
       aria-orientation="vertical"
-      aria-valuemin={sidebarWidthBounds().min}
-      aria-valuemax={sidebarWidthBounds().max}
+      aria-valuemin={layoutController.sidebarBounds().min}
+      aria-valuemax={layoutController.sidebarBounds().max}
       aria-valuenow={sidebarWidth}
       tabindex="0"
-      onpointerdown={startSidebarResize}
-      onkeydown={handleSidebarResizeKeydown}
+      onpointerdown={layoutController.startSidebarResize}
+      onkeydown={layoutController.handleSidebarKeydown}
     ></div>
 
     <section
@@ -1907,8 +1671,8 @@
         workspace={terminalWorkspace}
         height={terminalHeight}
         resizing={resizingTerminal}
-        minHeight={terminalHeightBounds().min}
-        maxHeight={terminalHeightBounds().max}
+        minHeight={layoutController.terminalBounds().min}
+        maxHeight={layoutController.terminalBounds().max}
         onHide={hideTerminalPanel}
         onNew={createNewTerminal}
         onKill={killTerminal}
@@ -1916,8 +1680,8 @@
         onReady={handleTerminalReady}
         onInput={writeTerminalData}
         onResize={resizeTerminalView}
-        onResizeStart={startTerminalResize}
-        onResizeKeydown={handleTerminalResizeKeydown}
+        onResizeStart={layoutController.startTerminalResize}
+        onResizeKeydown={layoutController.handleTerminalKeydown}
         onProcessTitle={handleTerminalProcessTitle}
         onError={handleTerminalPanelError}
       />
@@ -1929,12 +1693,12 @@
         role="separator"
         aria-label="Resize Codex panel"
         aria-orientation="vertical"
-        aria-valuemin={agentPanelWidthBounds().min}
-        aria-valuemax={agentPanelWidthBounds().max}
+        aria-valuemin={layoutController.agentBounds().min}
+        aria-valuemax={layoutController.agentBounds().max}
         aria-valuenow={agentPanelWidth}
         tabindex="0"
-        onpointerdown={startAgentPanelResize}
-        onkeydown={handleAgentPanelResizeKeydown}
+        onpointerdown={layoutController.startAgentResize}
+        onkeydown={layoutController.handleAgentKeydown}
       ></div>
       <AgentPanel
         workspace={agentWorkspace}
