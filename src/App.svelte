@@ -26,7 +26,6 @@
   import LargeFileDialog from "./lib/dialogs/LargeFileDialog.svelte";
   import RenameEntryDialog from "./lib/dialogs/RenameEntryDialog.svelte";
   import SaveConflictDialog from "./lib/dialogs/SaveConflictDialog.svelte";
-  import type { LargeFileChoice, SaveConflictChoice } from "./lib/dialogs/types";
   import {
     cancelConnectHost,
     cancelDeleteTask,
@@ -170,10 +169,10 @@
     type AppOperationToken,
   } from "./lib/app/appOperation";
   import {
-    type LargeFilePromptState,
-    type SaveConflictPromptState,
-  } from "./lib/save/promptWorkflow";
-  import { createFileOpenController } from "./lib/open-file/fileOpenController";
+    createFileOpenController,
+    createFileOpenState,
+    type FileOpenState,
+  } from "./lib/open-file/fileOpenController";
   import {
     isTerminalToggleShortcut,
   } from "./lib/terminal/terminalPanelModel";
@@ -201,13 +200,6 @@
     type CodexThreadStartSettings,
   } from "./lib/agent/codexAppServerProtocol";
 
-  type SaveConflictPrompt = SaveConflictPromptState & {
-    resolve: (choice: SaveConflictChoice) => void;
-  };
-  type LargeFilePrompt = LargeFilePromptState & {
-    resolve: (choice: LargeFileChoice) => void;
-  };
-
   let connectionWorkspace: ConnectionWorkspaceState = createConnectionWorkspaceState();
   let appInfo = connectionWorkspace.appInfo;
   let hosts = connectionWorkspace.hosts;
@@ -221,6 +213,7 @@
   let canStopConnection = false;
   let status = "Idle";
   let fileWorkspace: FileWorkspaceState = createFileWorkspaceState();
+  let fileOpenState: FileOpenState = createFileOpenState();
   let filePersistenceState: FilePersistenceState = createFilePersistenceState();
   let dirtyFileState: DirtyFileState = createDirtyFileState();
   let terminalWorkspace: TerminalWorkspaceState = createTerminalWorkspaceState();
@@ -339,11 +332,7 @@
   let dirty = fileSession.dirty;
   let busy = isAppOperationBusy(appOperation);
   let closingWindow = false;
-  let saveConflictPrompt: SaveConflictPrompt | null = null;
-  let saveConflictPromptPromise: Promise<SaveConflictChoice> | null = null;
   let checkingRemoteChange = filePersistenceState.checkingRemoteChange;
-  let largeFilePrompt: LargeFilePrompt | null = null;
-  let largeFilePromptPromise: Promise<LargeFileChoice> | null = null;
   let entryMutationState: EntryMutationState = createEntryMutationState();
   let deleteWorkspace: DeleteWorkspaceState = createDeleteWorkspaceState();
   let deleteWorkspaceView: DeleteWorkspaceViewState = createDeleteWorkspaceViewState(
@@ -442,6 +431,10 @@
     clearTimeout: (timerId) => window.clearTimeout(timerId),
   });
   const fileOpenController = createFileOpenController({
+    getState: () => fileOpenState,
+    setState: (nextState) => {
+      fileOpenState = nextState;
+    },
     getWorkspace: () => fileWorkspace,
     fileController,
     getConnection: () => ({
@@ -460,8 +453,6 @@
     ),
     resetLargeFile: () => largeFileController.reset(null),
     resolveDirtyBefore: (reason) => dirtyFileController.resolveBefore(reason),
-    requestLargeFileChoice,
-    cancelLargeFileChoice: () => answerLargeFilePrompt("cancel"),
     setStatus: (message) => {
       status = message;
     },
@@ -487,8 +478,6 @@
     activateSession: activateFileTab,
     reloadEditorFile: fileOpenController.reloadEditorFile,
     reloadLargeFile: reloadLargeFileForPersistence,
-    requestSaveConflictChoice,
-    cancelSaveConflictChoice: () => answerSaveConflictPrompt("cancel"),
     setStatus: (message) => {
       status = message;
     },
@@ -1206,36 +1195,6 @@
     fileController.setLiveText(sessionId, currentEditorText());
   }
 
-  function requestSaveConflictChoice(
-    prompt: SaveConflictPromptState,
-  ) {
-    if (saveConflictPromptPromise) {
-      return saveConflictPromptPromise;
-    }
-
-    saveConflictPromptPromise = new Promise<SaveConflictChoice>((resolve) => {
-      saveConflictPrompt = {
-        ...prompt,
-        resolve: (choice) => {
-          saveConflictPromptPromise = null;
-          resolve(choice);
-        },
-      };
-    });
-
-    return saveConflictPromptPromise;
-  }
-
-  function answerSaveConflictPrompt(choice: SaveConflictChoice) {
-    if (!saveConflictPrompt) {
-      return;
-    }
-
-    const prompt = saveConflictPrompt;
-    saveConflictPrompt = null;
-    prompt.resolve(choice);
-  }
-
   function requestActiveSave() {
     void filePersistenceController.saveActiveFile();
   }
@@ -1279,34 +1238,6 @@
       session.metadata,
       "bottom",
     );
-  }
-
-  function requestLargeFileChoice(prompt: LargeFilePromptState) {
-    if (largeFilePromptPromise) {
-      return largeFilePromptPromise;
-    }
-
-    largeFilePromptPromise = new Promise<LargeFileChoice>((resolve) => {
-      largeFilePrompt = {
-        ...prompt,
-        resolve: (choice) => {
-          largeFilePromptPromise = null;
-          resolve(choice);
-        },
-      };
-    });
-
-    return largeFilePromptPromise;
-  }
-
-  function answerLargeFilePrompt(choice: LargeFileChoice) {
-    if (!largeFilePrompt) {
-      return;
-    }
-
-    const prompt = largeFilePrompt;
-    largeFilePrompt = null;
-    prompt.resolve(choice);
   }
 
   function clearActiveFile(nextStatus: string) {
@@ -1619,19 +1550,19 @@
     />
   {/if}
 
-  {#if saveConflictPrompt}
+  {#if filePersistenceState.saveConflictPrompt}
     <SaveConflictDialog
-      filePath={saveConflictPrompt.filePath}
-      details={saveConflictPrompt.details}
-      onAnswer={answerSaveConflictPrompt}
+      filePath={filePersistenceState.saveConflictPrompt.filePath}
+      details={filePersistenceState.saveConflictPrompt.details}
+      onAnswer={filePersistenceController.answerSaveConflictPrompt}
     />
   {/if}
 
-  {#if largeFilePrompt}
+  {#if fileOpenState.largeFilePrompt}
     <LargeFileDialog
-      filePath={largeFilePrompt.filePath}
-      sizeLabel={formatBytes(largeFilePrompt.size)}
-      onAnswer={answerLargeFilePrompt}
+      filePath={fileOpenState.largeFilePrompt.filePath}
+      sizeLabel={formatBytes(fileOpenState.largeFilePrompt.size)}
+      onAnswer={fileOpenController.answerLargeFilePrompt}
     />
   {/if}
 

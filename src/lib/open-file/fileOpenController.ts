@@ -39,6 +39,12 @@ export type EditorFileLoadResult =
   | { kind: "stale" }
   | { kind: "unavailable" };
 
+export type FileOpenState = {
+  generation: number;
+  resolvingLargeFileChoice: boolean;
+  largeFilePrompt: LargeFilePromptState | null;
+};
+
 type OpenFileWorkspaceController = Pick<
   FileWorkspaceController,
   | "beginOpenRequest"
@@ -50,6 +56,8 @@ type OpenFileWorkspaceController = Pick<
 >;
 
 export type FileOpenControllerOptions = {
+  getState: () => FileOpenState;
+  setState: (state: FileOpenState) => void;
   getWorkspace: () => FileWorkspaceState;
   fileController: OpenFileWorkspaceController;
   getConnection: () => { connectionId: string; busy: boolean };
@@ -59,15 +67,32 @@ export type FileOpenControllerOptions = {
   openLargeFile: (entry: RemoteEntry) => Promise<boolean>;
   resetLargeFile: () => void;
   resolveDirtyBefore: (reason: string) => Promise<boolean>;
-  requestLargeFileChoice: (prompt: LargeFilePromptState) => Promise<LargeFileChoice>;
-  cancelLargeFileChoice: () => void;
   setStatus: (message: string) => void;
   errorMessage: (error: unknown) => string;
 };
 
+type PendingLargeFileChoice = {
+  resolve: (choice: LargeFileChoice) => void;
+};
+
+export function createFileOpenState(): FileOpenState {
+  return {
+    generation: 0,
+    resolvingLargeFileChoice: false,
+    largeFilePrompt: null,
+  };
+}
+
 export function createFileOpenController(options: FileOpenControllerOptions) {
-  let generation = 0;
-  let resolvingLargeFileChoice = false;
+  let pendingLargeFileChoice: PendingLargeFileChoice | null = null;
+
+  function getState() {
+    return options.getState();
+  }
+
+  function setState(state: FileOpenState) {
+    options.setState(state);
+  }
 
   function getWorkspace() {
     return options.getWorkspace();
@@ -170,22 +195,23 @@ export function createFileOpenController(options: FileOpenControllerOptions) {
         if (command.status) options.setStatus(command.status);
         return false;
       case "promptLargeFile": {
-        if (resolvingLargeFileChoice) {
+        const currentState = getState();
+        if (currentState.resolvingLargeFileChoice) {
           options.setStatus("Resolve the large file prompt first");
           return false;
         }
-        const requestGeneration = generation;
-        resolvingLargeFileChoice = true;
+        const requestGeneration = currentState.generation;
+        setState({ ...currentState, resolvingLargeFileChoice: true });
         let choice: LargeFileChoice;
         try {
-          choice = await options.requestLargeFileChoice(command.prompt);
+          choice = await requestLargeFileChoice(command.prompt);
         } finally {
-          if (generation === requestGeneration) {
-            resolvingLargeFileChoice = false;
+          if (getState().generation === requestGeneration) {
+            setState({ ...getState(), resolvingLargeFileChoice: false });
           }
         }
         if (
-          generation !== requestGeneration
+          getState().generation !== requestGeneration
           || !isConnectionCurrent(connectionId)
         ) {
           return false;
@@ -367,10 +393,37 @@ export function createFileOpenController(options: FileOpenControllerOptions) {
     };
   }
 
+  function answerLargeFilePrompt(choice: LargeFileChoice) {
+    const pending = pendingLargeFileChoice;
+    if (!pending) {
+      return false;
+    }
+
+    pendingLargeFileChoice = null;
+    setState({ ...getState(), largeFilePrompt: null });
+    pending.resolve(choice);
+    return true;
+  }
+
+  function requestLargeFileChoice(prompt: LargeFilePromptState) {
+    let resolveChoice!: (choice: LargeFileChoice) => void;
+    const promise = new Promise<LargeFileChoice>((resolve) => {
+      resolveChoice = resolve;
+    });
+    pendingLargeFileChoice = { resolve: resolveChoice };
+    setState({ ...getState(), largeFilePrompt: prompt });
+    return promise;
+  }
+
   function reset() {
-    generation += 1;
-    resolvingLargeFileChoice = false;
-    options.cancelLargeFileChoice();
+    const pending = pendingLargeFileChoice;
+    pendingLargeFileChoice = null;
+    setState({
+      generation: getState().generation + 1,
+      resolvingLargeFileChoice: false,
+      largeFilePrompt: null,
+    });
+    pending?.resolve("cancel");
   }
 
   function isConnectionCurrent(connectionId: string) {
@@ -396,6 +449,7 @@ export function createFileOpenController(options: FileOpenControllerOptions) {
     openEditor,
     openCreatedFile,
     reloadEditorFile,
+    answerLargeFilePrompt,
     reset,
   };
 }

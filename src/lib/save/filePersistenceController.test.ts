@@ -12,7 +12,6 @@ import {
   type FileWorkspaceState,
 } from "../active-file/fileWorkspaceController";
 import type { AppOperationToken } from "../app/appOperation";
-import type { SaveConflictChoice } from "../dialogs/types";
 import {
   createFilePersistenceController,
   createFilePersistenceState,
@@ -56,7 +55,6 @@ function harness() {
   let connectionId = "conn-1";
   let busy = false;
   let activeEditorText = "a = 2\n";
-  let conflictChoice: SaveConflictChoice = "cancel";
   const statuses: string[] = [];
   const fileController = createFileWorkspaceController({
     getWorkspace: () => workspace,
@@ -85,8 +83,6 @@ function harness() {
     generation: 1,
   }) as AppOperationToken);
   const finishOperation = vi.fn(() => true);
-  const requestSaveConflictChoice = vi.fn(async () => conflictChoice);
-  const cancelSaveConflictChoice = vi.fn();
   const controller = createFilePersistenceController({
     getState: () => persistence,
     setState: (next) => {
@@ -107,8 +103,6 @@ function harness() {
     activateSession,
     reloadEditorFile,
     reloadLargeFile,
-    requestSaveConflictChoice,
-    cancelSaveConflictChoice,
     setStatus: (message) => statuses.push(message),
     errorMessage: (error) => error instanceof Error ? error.message : String(error),
   });
@@ -135,9 +129,6 @@ function harness() {
     set activeEditorText(next: string) {
       activeEditorText = next;
     },
-    set conflictChoice(next: SaveConflictChoice) {
-      conflictChoice = next;
-    },
     statuses,
     saveFile,
     statPath,
@@ -146,8 +137,6 @@ function harness() {
     activateSession,
     startOperation,
     finishOperation,
-    requestSaveConflictChoice,
-    cancelSaveConflictChoice,
   };
 }
 
@@ -198,17 +187,19 @@ describe("filePersistenceController", () => {
       },
     }));
 
-    expect(await app.controller.saveActiveFile()).toBe(false);
+    const saving = app.controller.saveActiveFile();
+    await Promise.resolve();
+    expect(app.persistence.saveConflictPrompt).toMatchObject({ filePath: "/work/a.py" });
+    expect(app.controller.answerSaveConflictPrompt("cancel")).toBe(true);
 
-    expect(app.requestSaveConflictChoice).toHaveBeenCalledOnce();
+    expect(await saving).toBe(false);
+    expect(app.persistence.saveConflictPrompt).toBeNull();
     expect(app.saveFile).not.toHaveBeenCalled();
     expect(app.statuses.at(-1)).toBe("Local changes kept");
   });
 
   it("blocks duplicate saves while a conflict decision is pending", async () => {
     const app = harness();
-    const choice = deferred<SaveConflictChoice>();
-    app.requestSaveConflictChoice.mockImplementationOnce(() => choice.promise);
     app.fileController.updateFeedback(app.opened.sessionId, (feedback) => ({
       ...feedback,
       remoteChangeNotice: {
@@ -226,16 +217,42 @@ describe("filePersistenceController", () => {
     expect(app.persistence.resolvingSaveConflict).toBe(true);
     expect(await app.controller.saveActiveFile()).toBe(false);
 
-    choice.resolve("cancel");
+    app.controller.answerSaveConflictPrompt("cancel");
     expect(await firstSave).toBe(false);
-    expect(app.requestSaveConflictChoice).toHaveBeenCalledOnce();
     expect(app.persistence.resolvingSaveConflict).toBe(false);
     expect(app.statuses).toContain("Resolve the save conflict first");
   });
 
+  it("cancels a pending conflict decision on connection reset", async () => {
+    const app = harness();
+    app.fileController.updateFeedback(app.opened.sessionId, (feedback) => ({
+      ...feedback,
+      remoteChangeNotice: {
+        kind: "changed",
+        path: "/work/a.py",
+        details: {
+          expectedMetadata: metadata(6, 1000),
+          currentMetadata: metadata(7, 2000),
+        },
+      },
+    }));
+    const saving = app.controller.saveActiveFile();
+    await Promise.resolve();
+    expect(app.persistence.saveConflictPrompt?.filePath).toBe("/work/a.py");
+
+    app.controller.reset();
+    app.connectionId = "conn-2";
+
+    expect(await saving).toBe(false);
+    expect(app.persistence.saveConflictPrompt).toBeNull();
+    expect(app.persistence.resolvingSaveConflict).toBe(false);
+    expect(app.controller.answerSaveConflictPrompt("overwrite")).toBe(false);
+    expect(app.saveFile).not.toHaveBeenCalled();
+    expect(app.reloadEditorFile).not.toHaveBeenCalled();
+  });
+
   it("retries a server conflict with overwrite after confirmation", async () => {
     const app = harness();
-    app.conflictChoice = "overwrite";
     app.saveFile
       .mockRejectedValueOnce({
         kind: "conflict",
@@ -247,7 +264,13 @@ describe("filePersistenceController", () => {
       })
       .mockResolvedValueOnce({ metadata: metadata(6, 3000) });
 
-    expect(await app.controller.saveActiveFile()).toBe(true);
+    const saving = app.controller.saveActiveFile();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(app.persistence.saveConflictPrompt).not.toBeNull();
+    app.controller.answerSaveConflictPrompt("overwrite");
+
+    expect(await saving).toBe(true);
 
     expect(app.saveFile).toHaveBeenCalledTimes(2);
     expect(app.saveFile.mock.calls[1][1]).toMatchObject({ conflictPolicy: "overwrite" });
@@ -283,7 +306,8 @@ describe("filePersistenceController", () => {
     expect(await saving).toBe(false);
     expect(app.workspace.registry.sessionOrder).toEqual([]);
     expect(app.statuses).not.toContain("Saved 6 B");
-    expect(app.cancelSaveConflictChoice).toHaveBeenCalledOnce();
+    expect(app.persistence.saveConflictPrompt).toBeNull();
+    expect(app.controller.answerSaveConflictPrompt("overwrite")).toBe(false);
   });
 
   it("checks and records unchanged remote metadata", async () => {
@@ -352,7 +376,6 @@ describe("filePersistenceController", () => {
 
   it("reloads from the conflict prompt and keeps the save unresolved", async () => {
     const app = harness();
-    app.conflictChoice = "reload";
     app.fileController.updateFeedback(app.opened.sessionId, (feedback) => ({
       ...feedback,
       remoteChangeNotice: {
@@ -365,7 +388,11 @@ describe("filePersistenceController", () => {
       },
     }));
 
-    expect(await app.controller.saveActiveFile()).toBe(false);
+    const saving = app.controller.saveActiveFile();
+    await Promise.resolve();
+    app.controller.answerSaveConflictPrompt("reload");
+
+    expect(await saving).toBe(false);
     expect(app.reloadEditorFile).toHaveBeenCalledWith("/work/a.py");
     expect(app.saveFile).not.toHaveBeenCalled();
   });

@@ -88,8 +88,10 @@ workspace. It owns only short-lived workflow locks and a reset generation; file
 contents, dirty state, metadata, and feedback remain in the file workspace. A
 connection reset invalidates pending save/stat completions and dismisses a
 pending conflict decision before clearing tabs. While that decision is open it
-blocks duplicate save submissions. App supplies the Monaco text snapshot,
-dialog decision, remote APIs, and narrow Editor/Large Viewer reload adapters.
+blocks duplicate save submissions. The public state contains the renderable
+prompt while its Promise resolver remains private to the controller; App only
+forwards the user's answer. App supplies the Monaco text snapshot, remote APIs,
+and narrow Editor/Large Viewer reload adapters.
 
 The dirty-file controller owns the unsaved-changes prompt lifecycle and the
 sequential safety gates shared by tab close, rename, delete, host switch, and
@@ -102,10 +104,11 @@ The file open controller owns file-selection and Viewer intents, large-file
 confirmation, Agent file-link metadata lookup, remote editor reads, and applying
 concurrent results as foreground or background tabs. It reuses the file
 workspace's open-request generation instead of maintaining a second request
-registry. Large Viewer reads remain delegated to the large-file controller. A
-connection reset dismisses pending large-file confirmation, and both prompt and
-Agent-link continuations verify their originating connection before opening a
-path on the active host.
+registry. Large Viewer reads remain delegated to the large-file controller. The
+controller exposes only renderable large-file prompt state and keeps its pending
+resolver private. A connection reset atomically clears and cancels that prompt,
+and both prompt and Agent-link continuations verify their originating connection
+before opening a path on the active host.
 
 The entry mutation controller owns Create/Rename prompt state, validation,
 operation locking, dirty-file rename gates, and connection/generation freshness.

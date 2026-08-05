@@ -46,6 +46,7 @@ export type FilePersistenceState = {
   generation: number;
   checkingRemoteChange: boolean;
   resolvingSaveConflict: boolean;
+  saveConflictPrompt: SaveConflictPromptState | null;
 };
 
 export type ReloadEditorFileResult =
@@ -84,12 +85,12 @@ export type FilePersistenceControllerOptions = {
   activateSession: (sessionId: FileSessionId) => Promise<boolean>;
   reloadEditorFile: (path: string) => Promise<ReloadEditorFileResult>;
   reloadLargeFile: (session: FileSession) => Promise<boolean>;
-  requestSaveConflictChoice: (
-    prompt: SaveConflictPromptState,
-  ) => Promise<SaveConflictChoice>;
-  cancelSaveConflictChoice: () => void;
   setStatus: (message: string) => void;
   errorMessage: (error: unknown) => string;
+};
+
+type PendingSaveConflictChoice = {
+  resolve: (choice: SaveConflictChoice) => void;
 };
 
 export function createFilePersistenceState(): FilePersistenceState {
@@ -97,12 +98,15 @@ export function createFilePersistenceState(): FilePersistenceState {
     generation: 0,
     checkingRemoteChange: false,
     resolvingSaveConflict: false,
+    saveConflictPrompt: null,
   };
 }
 
 export function createFilePersistenceController(
   options: FilePersistenceControllerOptions,
 ) {
+  let pendingSaveConflictChoice: PendingSaveConflictChoice | null = null;
+
   function getState() {
     return options.getState();
   }
@@ -292,6 +296,7 @@ export function createFilePersistenceController(
 
     const generation = getState().generation + 1;
     setState({
+      ...getState(),
       generation,
       checkingRemoteChange: true,
       resolvingSaveConflict: false,
@@ -351,6 +356,7 @@ export function createFilePersistenceController(
     } finally {
       if (getState().generation === generation) {
         setState({
+          ...getState(),
           generation,
           checkingRemoteChange: false,
           resolvingSaveConflict: false,
@@ -440,7 +446,7 @@ export function createFilePersistenceController(
     const prompt = createSaveConflictWorkflowPrompt(filePath, details);
     let choice: SaveConflictChoice;
     try {
-      choice = await options.requestSaveConflictChoice(prompt);
+      choice = await requestSaveConflictChoice(prompt);
     } finally {
       clearSaveConflictLock(generation);
     }
@@ -481,14 +487,38 @@ export function createFilePersistenceController(
     return true;
   }
 
+  function answerSaveConflictPrompt(choice: SaveConflictChoice) {
+    const pending = pendingSaveConflictChoice;
+    if (!pending) {
+      return false;
+    }
+
+    pendingSaveConflictChoice = null;
+    setState({ ...getState(), saveConflictPrompt: null });
+    pending.resolve(choice);
+    return true;
+  }
+
+  function requestSaveConflictChoice(prompt: SaveConflictPromptState) {
+    let resolveChoice!: (choice: SaveConflictChoice) => void;
+    const promise = new Promise<SaveConflictChoice>((resolve) => {
+      resolveChoice = resolve;
+    });
+    pendingSaveConflictChoice = { resolve: resolveChoice };
+    setState({ ...getState(), saveConflictPrompt: prompt });
+    return promise;
+  }
+
   function reset() {
-    const current = getState();
+    const pending = pendingSaveConflictChoice;
+    pendingSaveConflictChoice = null;
     setState({
-      generation: current.generation + 1,
+      generation: getState().generation + 1,
       checkingRemoteChange: false,
       resolvingSaveConflict: false,
+      saveConflictPrompt: null,
     });
-    options.cancelSaveConflictChoice();
+    pending?.resolve("cancel");
   }
 
   function applyEditorLiveTextEffect(
@@ -528,6 +558,7 @@ export function createFilePersistenceController(
     reloadActiveFile,
     resolveSaveConflict,
     retryLastSaveFailure,
+    answerSaveConflictPrompt,
     reset,
   };
 }

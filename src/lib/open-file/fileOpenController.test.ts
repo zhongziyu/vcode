@@ -10,8 +10,11 @@ import {
   fileWorkspaceActiveSession,
   type FileWorkspaceState,
 } from "../active-file/fileWorkspaceController";
-import type { LargeFileChoice } from "../dialogs/types";
-import { createFileOpenController } from "./fileOpenController";
+import {
+  createFileOpenController,
+  createFileOpenState,
+  type FileOpenState,
+} from "./fileOpenController";
 
 function metadata(size = 6, kind: RemoteMetadata["kind"] = "file"): RemoteMetadata {
   return {
@@ -54,10 +57,9 @@ function deferred<T>() {
 
 function harness() {
   let workspace = createFileWorkspaceState();
+  let openState = createFileOpenState();
   let connectionId = "conn-1";
   let busy = false;
-  let largeChoice: LargeFileChoice = "view";
-  let cancelChoice = () => {};
   const statuses: string[] = [];
   const fileController = createFileWorkspaceController({
     getWorkspace: () => workspace,
@@ -70,10 +72,12 @@ function harness() {
   const openLargeFile = vi.fn(async () => true);
   const resetLargeFile = vi.fn();
   const resolveDirtyBefore = vi.fn(async () => true);
-  const requestLargeFileChoice = vi.fn(async () => largeChoice);
-  const cancelLargeFileChoice = vi.fn(() => cancelChoice());
   const syncActiveEditorLiveText = vi.fn();
   const controller = createFileOpenController({
+    getState: () => openState,
+    setState: (next) => {
+      openState = next;
+    },
     getWorkspace: () => workspace,
     fileController,
     getConnection: () => ({ connectionId, busy }),
@@ -83,8 +87,6 @@ function harness() {
     openLargeFile,
     resetLargeFile,
     resolveDirtyBefore,
-    requestLargeFileChoice,
-    cancelLargeFileChoice,
     setStatus: (message) => statuses.push(message),
     errorMessage: (error) => error instanceof Error
       ? error.message
@@ -99,17 +101,14 @@ function harness() {
     get workspace(): FileWorkspaceState {
       return workspace;
     },
+    get openState(): FileOpenState {
+      return openState;
+    },
     set connectionId(next: string) {
       connectionId = next;
     },
     set busy(next: boolean) {
       busy = next;
-    },
-    set largeChoice(next: LargeFileChoice) {
-      largeChoice = next;
-    },
-    set cancelChoice(next: () => void) {
-      cancelChoice = next;
     },
     statuses,
     openFile,
@@ -117,8 +116,6 @@ function harness() {
     openLargeFile,
     resetLargeFile,
     resolveDirtyBefore,
-    requestLargeFileChoice,
-    cancelLargeFileChoice,
     syncActiveEditorLiveText,
   };
 }
@@ -153,9 +150,16 @@ describe("fileOpenController", () => {
     const app = harness();
     const large = entry("/work/app.log", 6 * 1024 * 1024);
 
-    expect(await app.controller.selectFile(large)).toBe(true);
+    const opening = app.controller.selectFile(large);
+    await Promise.resolve();
+    expect(app.openState.largeFilePrompt).toEqual({
+      filePath: "/work/app.log",
+      size: 6 * 1024 * 1024,
+    });
+    expect(app.controller.answerLargeFilePrompt("view")).toBe(true);
 
-    expect(app.requestLargeFileChoice).toHaveBeenCalledOnce();
+    expect(await opening).toBe(true);
+    expect(app.openState.largeFilePrompt).toBeNull();
     expect(app.openLargeFile).toHaveBeenCalledWith(large);
     expect(app.openFile).not.toHaveBeenCalled();
   });
@@ -167,7 +171,24 @@ describe("fileOpenController", () => {
     expect(await app.controller.openWithViewer(file)).toBe(true);
 
     expect(app.openLargeFile).toHaveBeenCalledWith(file);
-    expect(app.requestLargeFileChoice).not.toHaveBeenCalled();
+    expect(app.openState.largeFilePrompt).toBeNull();
+  });
+
+  it("blocks another large-file decision while the prompt is pending", async () => {
+    const app = harness();
+    const firstEntry = entry("/work/a.log", 6 * 1024 * 1024);
+    const secondEntry = entry("/work/b.log", 7 * 1024 * 1024);
+    const openingFirst = app.controller.selectFile(firstEntry);
+    await Promise.resolve();
+
+    expect(await app.controller.selectFile(secondEntry)).toBe(false);
+    expect(app.openState.largeFilePrompt?.filePath).toBe("/work/a.log");
+    expect(app.statuses.at(-1)).toBe("Resolve the large file prompt first");
+
+    app.controller.answerLargeFilePrompt("view");
+    expect(await openingFirst).toBe(true);
+    expect(app.openLargeFile).toHaveBeenCalledOnce();
+    expect(app.openLargeFile).toHaveBeenCalledWith(firstEntry);
   });
 
   it.each(["older-first", "newer-first"] as const)(
@@ -275,16 +296,19 @@ describe("fileOpenController", () => {
 
   it("cancels a pending large-file decision on reset", async () => {
     const app = harness();
-    const choice = deferred<LargeFileChoice>();
-    app.requestLargeFileChoice.mockImplementationOnce(() => choice.promise);
-    app.cancelChoice = () => choice.resolve("cancel");
     const opening = app.controller.selectFile(entry("/work/a.log", 6 * 1024 * 1024));
     await Promise.resolve();
+    expect(app.openState.largeFilePrompt?.filePath).toBe("/work/a.log");
 
     app.controller.reset();
 
     expect(await opening).toBe(false);
-    expect(app.cancelLargeFileChoice).toHaveBeenCalledOnce();
+    expect(app.openState).toEqual({
+      generation: 1,
+      resolvingLargeFileChoice: false,
+      largeFilePrompt: null,
+    });
+    expect(app.controller.answerLargeFilePrompt("view")).toBe(false);
     expect(app.openLargeFile).not.toHaveBeenCalled();
   });
 
