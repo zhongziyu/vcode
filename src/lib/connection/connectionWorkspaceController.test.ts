@@ -64,6 +64,7 @@ function createHarness() {
   let activeOperation: AppOperationToken | null = null;
   let operationGeneration = 0;
   let busyOverride = false;
+  let resetError: Error | null = null;
   const statuses: string[] = [];
   const events: string[] = [];
   const operationEvents: string[] = [];
@@ -149,6 +150,9 @@ function createHarness() {
     listDir,
     onConnectionReset: () => {
       events.push("reset-features");
+      if (resetError) {
+        throw resetError;
+      }
     },
     onConnectionEstablished: () => {
       events.push("connection-established");
@@ -164,6 +168,9 @@ function createHarness() {
     },
     setBusy(value: boolean) {
       busyOverride = value;
+    },
+    setResetError(error: Error | null) {
+      resetError = error;
     },
     get activeOperation() {
       return activeOperation;
@@ -268,6 +275,39 @@ describe("connectionWorkspaceController", () => {
       "replace:connecting:connecting to gpu",
       "finish:connecting",
     ]);
+  });
+
+  it("does not start a replacement host after dependent reset fails", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize();
+    harness.setWorkspace({
+      ...harness.workspace,
+      selectedHost: "gpu",
+      connectedHostAlias: "dev",
+      directory: connectDirectorySession(
+        harness.workspace.directory,
+        "conn-old",
+        "/old",
+      ),
+    });
+    harness.setResetError(new Error("Connection reset incomplete: file view"));
+
+    await harness.controller.connectSelectedHost();
+
+    expect(harness.disconnectHost).toHaveBeenCalledWith("conn-old");
+    expect(harness.startConnectHost).not.toHaveBeenCalled();
+    expect(harness.workspace).toMatchObject({
+      connectedHostAlias: "",
+      directory: {
+        connectionId: "",
+        currentPath: ".",
+      },
+      workflow: { phase: "idle" },
+    });
+    expect(harness.activeOperation).toBeNull();
+    expect(harness.statuses.at(-1)).toBe(
+      "Connection reset incomplete: file view",
+    );
   });
 
   it("clears connection-owned frontend state only after disconnect succeeds", async () => {

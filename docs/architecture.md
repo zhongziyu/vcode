@@ -64,6 +64,15 @@ generation-scoped, so a stale continuation cannot replace or finish a newer
 operation. App derives `busy` reactively from the canonical operation state;
 there is no independently synchronized busy flag.
 
+The connection-dependent reset coordinator defines the teardown contract used
+after the backend has disconnected an active host. It first invalidates pending
+feature continuations and prompts, then clears task recovery and remote-process
+workspaces, and clears the file view last. Agent panel invalidation always runs
+before Agent process state is removed. Every reset step is attempted even if an
+earlier one throws; failures are aggregated afterward. A failed reset prevents
+the connection workspace from starting a replacement host, avoiding a partially
+cleared old-host frontend being reused with a new backend connection.
+
 The application lifecycle controller owns global shortcut and pointer routing,
 Tauri task/process event subscriptions, the dirty-file window-close gate,
 connection initialization, and top-level resource disposal. It receives only

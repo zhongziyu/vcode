@@ -145,6 +145,9 @@
     type ConnectionWorkspaceState,
   } from "./lib/connection/connectionWorkspaceController";
   import {
+    createConnectionDependentResetCoordinator,
+  } from "./lib/connection/connectionDependentResetCoordinator";
+  import {
     createAppOperationState,
     isAppOperationBusy,
     type AppOperationState,
@@ -204,12 +207,15 @@
   let terminalWorkspace: TerminalWorkspaceState = createTerminalWorkspaceState();
   let agentWorkspace: AgentWorkspaceState = createAgentWorkspaceState();
   let agentPanelState: AgentPanelState = createAgentPanelState();
+  let connectionResetCoordinator: ReturnType<
+    typeof createConnectionDependentResetCoordinator
+  >;
   const terminalController = createTerminalWorkspaceController({
     getWorkspace: () => terminalWorkspace,
     setWorkspace: (nextWorkspace) => {
       terminalWorkspace = nextWorkspace;
     },
-    getConnection: () => terminalConnectionSnapshot(),
+    getConnection: remoteProcessConnectionSnapshot,
     setStatus: (message) => {
       status = message;
     },
@@ -252,7 +258,7 @@
     cancelConnectHost,
     disconnectHost,
     listDir,
-    onConnectionReset: resetConnectionDependents,
+    onConnectionReset: () => connectionResetCoordinator.reset(),
     onConnectionEstablished: () => {
       terminalController.syncConnection();
       fileViewCoordinator.clear();
@@ -588,7 +594,7 @@
     setWorkspace: (nextWorkspace) => {
       agentWorkspace = nextWorkspace;
     },
-    getConnection: agentConnectionSnapshot,
+    getConnection: remoteProcessConnectionSnapshot,
     detectRemoteCodex,
     startAgentSession: (activeConnectionId, cwd, onOutput) => {
       const outputChannel = new Channel<AgentOutput>((payload) => {
@@ -614,7 +620,7 @@
       agentWorkspace = nextWorkspace;
     },
     getContext: () => ({
-      connection: agentConnectionSnapshot(),
+      connection: remoteProcessConnectionSnapshot(),
       currentPath: connectionWorkspace.directory.currentPath,
     }),
     detectIfNeeded: agentProcessController.detectIfNeeded,
@@ -625,6 +631,18 @@
     setStatus: (message) => {
       status = message;
     },
+  });
+  connectionResetCoordinator = createConnectionDependentResetCoordinator({
+    resetEntryMutation: entryMutationController.reset,
+    resetDeleteWorkspace: deleteController.reset,
+    resetDownloadWorkspace: downloadController.resetConnection,
+    invalidateAgentPanel: agentPanelController.invalidateConnection,
+    resetFileOpen: fileOpenController.reset,
+    resetFilePersistence: filePersistenceController.reset,
+    resetDirtyFile: dirtyFileController.reset,
+    resetTerminalWorkspace: terminalController.resetWorkspace,
+    resetAgentProcess: agentProcessController.resetWorkspace,
+    clearFileView: fileViewCoordinator.clear,
   });
   const appLifecycleController = createAppLifecycleController({
     eventTarget: window,
@@ -791,33 +809,12 @@
     status = message;
   }
 
-  function terminalConnectionSnapshot() {
+  function remoteProcessConnectionSnapshot() {
     const workspace = connectionWorkspace;
     return {
       connectionId: workspace.directory.connectionId,
       hostAlias: workspace.connectedHostAlias || workspace.selectedHost,
     };
-  }
-
-  function agentConnectionSnapshot() {
-    const workspace = connectionWorkspace;
-    return {
-      connectionId: workspace.directory.connectionId,
-      hostAlias: workspace.connectedHostAlias || workspace.selectedHost,
-    };
-  }
-
-  function resetConnectionDependents() {
-    entryMutationController.reset();
-    deleteController.reset();
-    downloadController.resetConnection();
-    terminalController.resetWorkspace();
-    agentPanelController.invalidateConnection();
-    agentProcessController.resetWorkspace();
-    fileOpenController.reset();
-    filePersistenceController.reset();
-    dirtyFileController.reset();
-    fileViewCoordinator.clear();
   }
 
   function errorMessage(error: unknown) {
