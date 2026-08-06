@@ -11,10 +11,10 @@ import {
   fileWorkspaceActiveSession,
   type FileWorkspaceState,
 } from "../active-file/fileWorkspaceController";
-import type { AppOperationToken } from "../app/appOperation";
 import {
   createFilePersistenceController,
   createFilePersistenceState,
+  filePersistenceBusy,
   type FilePersistenceState,
 } from "./filePersistenceController";
 
@@ -78,11 +78,6 @@ function harness() {
   const activateSession = vi.fn(async (sessionId: string) => {
     return fileController.activateSession(sessionId).kind === "activated";
   });
-  const startOperation = vi.fn((kind: "savingFile" | "reloadingFile") => ({
-    kind,
-    generation: 1,
-  }) as AppOperationToken);
-  const finishOperation = vi.fn(() => true);
   const controller = createFilePersistenceController({
     getState: () => persistence,
     setState: (next) => {
@@ -96,8 +91,6 @@ function harness() {
       const sessionId = workspace.registry.activeSessionId;
       if (sessionId) fileController.setLiveText(sessionId, activeEditorText);
     },
-    startOperation,
-    finishOperation,
     saveFile,
     statPath,
     activateSession,
@@ -135,8 +128,6 @@ function harness() {
     reloadEditorFile,
     reloadLargeFile,
     activateSession,
-    startOperation,
-    finishOperation,
   };
 }
 
@@ -162,12 +153,19 @@ describe("filePersistenceController", () => {
     app.saveFile.mockImplementationOnce(() => pending.promise);
     const saving = app.controller.saveActiveFile();
     await Promise.resolve();
+    expect(filePersistenceBusy(app.persistence)).toBe(true);
+    expect(app.persistence.operation).toMatchObject({
+      kind: "saving",
+      sessionId: app.opened.sessionId,
+      path: "/work/a.py",
+    });
 
     app.activeEditorText = "a = 3\n";
     app.fileController.updateSession(app.opened.sessionId, markFileSessionDirty);
     pending.resolve({ metadata: metadata(6, 2000) });
 
     expect(await saving).toBe(true);
+    expect(filePersistenceBusy(app.persistence)).toBe(false);
     expect(fileWorkspaceActiveSession(app.workspace).dirty).toBe(true);
     expect(app.workspace.liveText.textBySessionId[app.opened.sessionId]).toBe("a = 3\n");
     expect(app.statuses.at(-1)).toContain("local edits remain");
@@ -345,12 +343,28 @@ describe("filePersistenceController", () => {
     expect(await app.controller.reloadActiveFile("/work/a.py")).toBe(true);
 
     expect(app.reloadEditorFile).toHaveBeenCalledWith("/work/a.py");
-    expect(app.startOperation).toHaveBeenCalledWith(
-      "reloadingFile",
-      "reloading /work/a.py",
-    );
-    expect(app.finishOperation).toHaveBeenCalledOnce();
+    expect(filePersistenceBusy(app.persistence)).toBe(false);
     expect(app.statuses.at(-1)).toBe("Reloaded 12 B");
+  });
+
+  it("keeps a pending reload local to the active file", async () => {
+    const app = harness();
+    const pending = deferred<{ kind: "reloaded"; size: number }>();
+    app.reloadEditorFile.mockImplementationOnce(() => pending.promise);
+
+    const reloading = app.controller.reloadActiveFile("/work/a.py");
+    await Promise.resolve();
+
+    expect(filePersistenceBusy(app.persistence)).toBe(true);
+    expect(app.persistence.operation).toMatchObject({
+      kind: "reloading",
+      path: "/work/a.py",
+    });
+    expect(await app.controller.saveActiveFile()).toBe(false);
+
+    pending.resolve({ kind: "reloaded", size: 12 });
+    expect(await reloading).toBe(true);
+    expect(filePersistenceBusy(app.persistence)).toBe(false);
   });
 
   it("delegates large viewer reloads without entering the editor path", async () => {

@@ -40,31 +40,31 @@ describe("appOperationController", () => {
     const app = createHarness();
 
     const token = app.controller.start(
-      "savingFile",
-      "saving /work/main.py",
+      "creatingEntry",
+      "creating /work/main.py",
     );
 
-    expect(token).toEqual({ kind: "savingFile", generation: 1 });
+    expect(token).toEqual({ kind: "creatingEntry", generation: 1 });
     expect(app.state.current).toEqual({
-      kind: "savingFile",
-      label: "saving /work/main.py",
+      kind: "creatingEntry",
+      label: "creating /work/main.py",
     });
     expect(app.controller.isBusy()).toBe(true);
-    expect(app.controller.busyMessage()).toBe("Wait for saving /work/main.py");
+    expect(app.controller.busyMessage()).toBe("Wait for creating /work/main.py");
     expect(app.statuses).toEqual([]);
   });
 
   it("rejects a second operation with the active operation message", () => {
     const app = createHarness();
     const first = app.controller.start(
-      "reloadingFile",
-      "loading /work/logs",
+      "creatingEntry",
+      "creating /work/logs",
     );
     const stateAfterFirst = app.state;
 
-    expect(app.controller.start("savingFile", "saving app.py")).toBeNull();
+    expect(app.controller.start("deletingEntry", "deleting app.py")).toBeNull();
     expect(app.state).toBe(stateAfterFirst);
-    expect(app.statuses).toEqual(["Wait for loading /work/logs"]);
+    expect(app.statuses).toEqual(["Wait for creating /work/logs"]);
     expect(first).not.toBeNull();
   });
 
@@ -72,7 +72,7 @@ describe("appOperationController", () => {
     const app = createHarness();
 
     app.controller.start("connecting");
-    app.controller.start("reloadingFile", "loading /work");
+    app.controller.start("deletingEntry", "deleting /work");
 
     expect(app.statuses).toEqual(["Wait for the current operation"]);
   });

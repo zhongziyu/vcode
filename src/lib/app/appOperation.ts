@@ -5,9 +5,7 @@ export type AppOperationKind =
   | "disconnecting"
   | "creatingEntry"
   | "renamingEntry"
-  | "deletingEntry"
-  | "savingFile"
-  | "reloadingFile";
+  | "deletingEntry";
 
 export type AppOperationDetails = {
   kind: AppOperationKind;

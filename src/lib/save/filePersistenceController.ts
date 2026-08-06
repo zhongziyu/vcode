@@ -25,7 +25,6 @@ import {
   getFileSessionFeedback,
   setRemoteChangeNotice,
 } from "../active-file/fileSessionFeedback";
-import type { AppOperationToken } from "../app/appOperation";
 import type { SaveConflictChoice } from "../dialogs/types";
 import { getEditorLiveText } from "../editor/editorLiveText";
 import { formatBytes } from "../shared/format";
@@ -48,9 +47,18 @@ import type { SaveConflictPromptState } from "./promptWorkflow";
 
 export type FilePersistenceState = {
   generation: number;
+  operationGeneration: number;
+  operation: FilePersistenceOperation | null;
   checkingRemoteChange: boolean;
   resolvingSaveConflict: boolean;
   saveConflictPrompt: SaveConflictPromptState | null;
+};
+
+export type FilePersistenceOperation = {
+  kind: "saving" | "reloading" | "checkingRemoteChange";
+  generation: number;
+  sessionId: FileSessionId;
+  path: string;
 };
 
 export type ReloadEditorFileResult =
@@ -79,11 +87,6 @@ export type FilePersistenceControllerOptions = {
   getConnection: () => { connectionId: string; busy: boolean };
   getActiveEditorText: () => string;
   syncActiveEditorLiveText: () => void;
-  startOperation: (
-    kind: "savingFile" | "reloadingFile",
-    label: string,
-  ) => AppOperationToken | null;
-  finishOperation: (token: AppOperationToken | null) => boolean;
   saveFile: (connectionId: string, request: SaveRequest) => Promise<SaveResult>;
   statPath: (connectionId: string, path: string) => Promise<RemoteMetadata>;
   activateSession: (sessionId: FileSessionId) => Promise<boolean>;
@@ -100,10 +103,16 @@ type PendingSaveConflictChoice = {
 export function createFilePersistenceState(): FilePersistenceState {
   return {
     generation: 0,
+    operationGeneration: 0,
+    operation: null,
     checkingRemoteChange: false,
     resolvingSaveConflict: false,
     saveConflictPrompt: null,
   };
+}
+
+export function filePersistenceBusy(state: FilePersistenceState) {
+  return state.operation?.kind === "saving" || state.operation?.kind === "reloading";
 }
 
 export function createFilePersistenceController(
@@ -121,6 +130,52 @@ export function createFilePersistenceController(
 
   function getWorkspace() {
     return options.getWorkspace();
+  }
+
+  function beginOperation(
+    kind: FilePersistenceOperation["kind"],
+    sessionId: FileSessionId,
+    path: string,
+  ) {
+    const current = getState();
+    if (current.operation) {
+      options.setStatus("Wait for the current file operation");
+      return null;
+    }
+
+    const operation = {
+      kind,
+      generation: current.operationGeneration + 1,
+      sessionId,
+      path,
+    };
+    setState({
+      ...current,
+      operationGeneration: operation.generation,
+      operation,
+    });
+    return operation;
+  }
+
+  function finishOperation(operation: FilePersistenceOperation | null) {
+    if (!operation) {
+      return false;
+    }
+    const current = getState();
+    if (
+      current.operation?.kind !== operation.kind
+      || current.operation.sessionId !== operation.sessionId
+      || current.operationGeneration !== operation.generation
+    ) {
+      return false;
+    }
+
+    setState({ ...current, operation: null });
+    return true;
+  }
+
+  function isBusy() {
+    return getState().operation !== null;
   }
 
   async function saveActiveFile(
@@ -188,10 +243,7 @@ export function createFilePersistenceController(
         break;
     }
 
-    const operation = options.startOperation(
-      "savingFile",
-      `saving ${prepared.snapshot.path}`,
-    );
+    const operation = beginOperation("saving", sessionId, prepared.snapshot.path);
     if (!operation) {
       return false;
     }
@@ -241,7 +293,7 @@ export function createFilePersistenceController(
         message: options.errorMessage(error),
       });
     } finally {
-      options.finishOperation(operation);
+      finishOperation(operation);
     }
 
     if (!saveFailure || !isRequestCurrent(generation, connection.connectionId)) {
@@ -272,6 +324,7 @@ export function createFilePersistenceController(
     const connection = options.getConnection();
     if (
       connection.busy
+      || isBusy()
       || getState().checkingRemoteChange
       || getState().resolvingSaveConflict
     ) {
@@ -299,6 +352,14 @@ export function createFilePersistenceController(
     }
 
     const generation = getState().generation + 1;
+    const operation = beginOperation(
+      "checkingRemoteChange",
+      getWorkspace().registry.activeSessionId,
+      check.request.path,
+    );
+    if (!operation) {
+      return false;
+    }
     setState({
       ...getState(),
       generation,
@@ -366,6 +427,7 @@ export function createFilePersistenceController(
           resolvingSaveConflict: false,
         });
       }
+      finishOperation(operation);
     }
   }
 
@@ -376,6 +438,7 @@ export function createFilePersistenceController(
       !connection.connectionId
       || !session.path
       || connection.busy
+      || getState().checkingRemoteChange
       || getState().resolvingSaveConflict
     ) {
       return false;
@@ -391,7 +454,7 @@ export function createFilePersistenceController(
       return false;
     }
 
-    const operation = options.startOperation("reloadingFile", `reloading ${session.path}`);
+    const operation = beginOperation("reloading", workspaceSessionId(getWorkspace()), session.path);
     if (!operation) {
       return false;
     }
@@ -415,7 +478,7 @@ export function createFilePersistenceController(
           return false;
       }
     } finally {
-      options.finishOperation(operation);
+      finishOperation(operation);
     }
   }
 
@@ -518,6 +581,8 @@ export function createFilePersistenceController(
     pendingSaveConflictChoice = null;
     setState({
       generation: getState().generation + 1,
+      operationGeneration: getState().operationGeneration + 1,
+      operation: null,
       checkingRemoteChange: false,
       resolvingSaveConflict: false,
       saveConflictPrompt: null,
@@ -564,5 +629,10 @@ export function createFilePersistenceController(
     retryLastSaveFailure,
     answerSaveConflictPrompt,
     reset,
+    isBusy,
   };
+}
+
+function workspaceSessionId(workspace: FileWorkspaceState): FileSessionId {
+  return workspace.registry.activeSessionId;
 }

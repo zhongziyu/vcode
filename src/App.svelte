@@ -117,6 +117,7 @@
   import {
     createFilePersistenceController,
     createFilePersistenceState,
+    filePersistenceBusy,
     type FilePersistenceState,
   } from "./lib/save/filePersistenceController";
   import {
@@ -248,7 +249,7 @@
     setWorkspace: (nextWorkspace) => {
       connectionWorkspace = nextWorkspace;
     },
-    getBusy: appOperationController.isBusy,
+    getBusy: () => appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
     setStatus: (message) => {
       status = message;
     },
@@ -398,7 +399,7 @@
         activePath: activeSession.path,
         activeMode: activeSession.mode,
         activeMetadata: activeSession.metadata,
-        busy: appOperationController.isBusy(),
+        busy: appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
       };
     },
     getOpenRequests: () => fileWorkspace.openRequests,
@@ -425,7 +426,7 @@
     fileController,
     getConnection: () => ({
       connectionId: connectionWorkspace.directory.connectionId,
-      busy: appOperationController.isBusy(),
+      busy: appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
     }),
     syncActiveEditorLiveText: () =>
       fileViewCoordinator.syncActiveEditorLiveText(),
@@ -447,7 +448,7 @@
     readEditorText: () => editorComponent?.getText() ?? null,
     afterSessionActivated: tick,
     openEditor: fileOpenController.openEditor,
-    isBusy: appOperationController.isBusy,
+    isBusy: () => appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
     setStatus: (message) => {
       status = message;
     },
@@ -465,8 +466,6 @@
     }),
     getActiveEditorText: fileViewCoordinator.currentEditorText,
     syncActiveEditorLiveText: fileViewCoordinator.syncActiveEditorLiveText,
-    startOperation: appOperationController.start,
-    finishOperation: appOperationController.finish,
     saveFile,
     statPath,
     activateSession: fileViewCoordinator.activateSession,
@@ -484,7 +483,7 @@
     },
     getWorkspace: () => fileWorkspace,
     fileController,
-    getBusy: appOperationController.isBusy,
+    getBusy: () => appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
     syncActiveEditorLiveText: fileViewCoordinator.syncActiveEditorLiveText,
     activateSession: fileViewCoordinator.activateSession,
     saveFileSession: filePersistenceController.saveFileSession,
@@ -504,7 +503,7 @@
       connectionId: connectionWorkspace.directory.connectionId,
       currentPath: connectionWorkspace.directory.currentPath,
       entries: connectionWorkspace.directory.entries,
-      busy: appOperationController.isBusy(),
+      busy: appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
     }),
     resolveDirtyBeforeRename: dirtyFileController.resolveBeforeRename,
     startOperation: appOperationController.start,
@@ -535,7 +534,7 @@
     },
     getContext: () => ({
       connectionId: connectionWorkspace.directory.connectionId,
-      busy: appOperationController.isBusy(),
+      busy: appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
     }),
     resolveDirtyBeforeDeleting: dirtyFileController.resolveBeforeDelete,
     startOperation: (label) =>
@@ -728,7 +727,8 @@
   $: dirty = fileSession.dirty;
   $: busy = isAppOperationBusy(appOperation);
   $: directoryBusy = connectionWorkspaceDirectoryBusy(connectionWorkspace);
-  $: connectionBusy = busy || directoryBusy;
+  $: activeFileBusy = filePersistenceBusy(filePersistenceState);
+  $: connectionBusy = busy || directoryBusy || activeFileBusy;
   $: treeBusy = connectionBusy;
   $: checkingRemoteChange = filePersistenceState.checkingRemoteChange;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
@@ -747,7 +747,7 @@
     session: fileSession,
     registry: fileSessionRegistry,
     connected: Boolean(connectionId),
-    busy,
+    busy: busy || activeFileBusy,
     checkingRemoteChange,
     remoteChangeNotice,
     lastSaveFailure,

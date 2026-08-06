@@ -22,7 +22,7 @@ describe("appOperation", () => {
   });
 
   it("starts an operation and blocks a second operation", () => {
-    const started = beginAppOperation(createAppOperationState(), "savingFile", "saving /tmp/app.py");
+    const started = beginAppOperation(createAppOperationState(), "creatingEntry", "creating /tmp/app.py");
 
     expect(started.kind).toBe("started");
     if (started.kind !== "started") {
@@ -32,35 +32,35 @@ describe("appOperation", () => {
     expect(started.state).toEqual({
       generation: 1,
       current: {
-        kind: "savingFile",
-        label: "saving /tmp/app.py",
+        kind: "creatingEntry",
+        label: "creating /tmp/app.py",
       },
     });
     expect(started.token).toEqual({
-      kind: "savingFile",
+      kind: "creatingEntry",
       generation: 1,
     });
     expect(isAppOperationBusy(started.state)).toBe(true);
-    expect(appOperationBusyMessage(started.state)).toBe("Wait for saving /tmp/app.py");
+    expect(appOperationBusyMessage(started.state)).toBe("Wait for creating /tmp/app.py");
 
-    expect(beginAppOperation(started.state, "reloadingFile", "reloading /tmp/other.py")).toEqual({
+    expect(beginAppOperation(started.state, "deletingEntry", "deleting /tmp/other.py")).toEqual({
       kind: "busy",
       state: started.state,
       active: {
-        kind: "savingFile",
-        label: "saving /tmp/app.py",
+        kind: "creatingEntry",
+        label: "creating /tmp/app.py",
       },
     });
   });
 
   it("finishes only the matching operation token", () => {
-    const started = beginAppOperation(createAppOperationState(), "reloadingFile", "reloading /tmp/app.py");
+    const started = beginAppOperation(createAppOperationState(), "deletingEntry", "deleting /tmp/app.py");
     if (started.kind !== "started") {
       throw new Error("expected started operation");
     }
 
     expect(
-      finishAppOperation(started.state, { kind: "savingFile", generation: started.token.generation }),
+      finishAppOperation(started.state, { kind: "creatingEntry", generation: started.token.generation }),
     ).toEqual({
       kind: "stale",
       state: started.state,
@@ -82,7 +82,7 @@ describe("appOperation", () => {
     expect(
       replaceAppOperation(
         started.state,
-        { kind: "savingFile", generation: started.token.generation },
+        { kind: "creatingEntry", generation: started.token.generation },
         "stoppingConnection",
         "stopping connection to dev",
       ),

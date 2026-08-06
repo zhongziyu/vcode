@@ -129,8 +129,12 @@ newer activation cannot restore or announce an obsolete tab.
 
 The file persistence controller orchestrates remote saves, metadata checks,
 save-conflict decisions, reloads, and failed-save retries against that canonical
-workspace. It owns only short-lived workflow locks and a reset generation; file
-contents, dirty state, metadata, and feedback remain in the file workspace. A
+workspace. It owns a generation-scoped active-file operation for saves and
+editor reloads; only the active editor/file view and connection safety gates
+consume that busy projection. Metadata checks use the same private operation
+for mutual exclusion but do not publish active-file busy to unrelated panes.
+File contents, dirty state, metadata, and feedback remain in the file workspace.
+A connection reset
 connection reset invalidates pending save/stat completions and dismisses a
 pending conflict decision before clearing tabs. While that decision is open it
 blocks duplicate save submissions. The public state contains the renderable
