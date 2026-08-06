@@ -3,7 +3,6 @@ export type AppOperationKind =
   | "stoppingConnection"
   | "finishingConnection"
   | "disconnecting"
-  | "loadingDirectory"
   | "creatingEntry"
   | "renamingEntry"
   | "deletingEntry"

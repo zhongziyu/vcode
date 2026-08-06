@@ -57,7 +57,7 @@ describe("appOperationController", () => {
   it("rejects a second operation with the active operation message", () => {
     const app = createHarness();
     const first = app.controller.start(
-      "loadingDirectory",
+      "reloadingFile",
       "loading /work/logs",
     );
     const stateAfterFirst = app.state;
@@ -72,7 +72,7 @@ describe("appOperationController", () => {
     const app = createHarness();
 
     app.controller.start("connecting");
-    app.controller.start("loadingDirectory", "loading /work");
+    app.controller.start("reloadingFile", "loading /work");
 
     expect(app.statuses).toEqual(["Wait for the current operation"]);
   });

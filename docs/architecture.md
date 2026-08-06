@@ -64,7 +64,7 @@ controllers must not independently cast `kind` or `details` from unknown error
 objects.
 
 The application operation controller is the single writer for the global
-operation lock shared by connection, directory mutation, save, and delete
+operation lock shared by connection, file mutation, save, and delete
 workflows. It owns start, replace, and finish transitions and
 reports rejected starts using the active operation label. Operation tokens are
 generation-scoped, so a stale continuation cannot replace or finish a newer
@@ -99,11 +99,14 @@ ending a drag, and disposal releases pointer capture and every global listener.
 
 Connection and file workspaces have controller-owned canonical state. The
 connection workspace contains host discovery, selected/connected host identity,
-connection workflow, and `DirectorySession`. `connectionId`, `currentPath`,
-entries, and directory-change notifications in App are read-only projections
-of that state. The controller owns connection operation tokens and the exact
-disconnect/reset/connect sequence, so those fields are never synchronized by
-independent App assignments.
+connection workflow, and `DirectorySession`. It also owns a generation-scoped
+directory operation; directory navigation disables tree actions while leaving
+the editor, Terminal, and Agent usable. Connection switching and disconnect
+remain global and wait for that local directory operation to settle.
+`connectionId`, `currentPath`, entries, and directory-change notifications in
+App are read-only projections of that state. The controller owns connection
+operation tokens and the exact disconnect/reset/connect sequence, so those
+fields are never synchronized by independent App assignments.
 
 The file workspace atomically owns the tab registry, per-tab Monaco live text,
 per-tab save/remote-change feedback, concurrent open requests, and remote-change

@@ -13,6 +13,7 @@ import type {
 } from "../app/appOperation";
 import {
   connectionWorkspaceCanStop,
+  connectionWorkspaceDirectoryBusy,
   createConnectionWorkspaceController,
   createConnectionWorkspaceState,
   type ConnectionWorkspaceState,
@@ -229,9 +230,40 @@ describe("connectionWorkspaceController", () => {
     expect(harness.operationEvents).toEqual([
       "start:connecting:connecting to dev",
       "finish:connecting",
-      "start:loadingDirectory:loading /home/dev",
-      "finish:loadingDirectory",
     ]);
+  });
+
+  it("keeps directory loading local while preserving connection safety", async () => {
+    const harness = createHarness();
+    harness.setWorkspace({
+      ...harness.workspace,
+      selectedHost: "dev",
+      connectedHostAlias: "dev",
+      directory: connectDirectorySession(
+        harness.workspace.directory,
+        "conn-1",
+        "/work",
+      ),
+    });
+    const pending = deferred<RemoteEntry[]>();
+    harness.listDir.mockImplementation(() => pending.promise);
+
+    const loading = harness.controller.loadDirectory("/work/src");
+    await vi.waitFor(() => {
+      expect(connectionWorkspaceDirectoryBusy(harness.workspace)).toBe(true);
+    });
+    expect(harness.activeOperation).toBeNull();
+    expect(harness.workspace.directoryOperation).toMatchObject({
+      kind: "loading",
+      path: "/work/src",
+    });
+
+    await harness.controller.connectSelectedHost();
+    expect(harness.startConnectHost).not.toHaveBeenCalled();
+
+    pending.resolve([entry("/work/src/app.ts")]);
+    await expect(loading).resolves.toBe(true);
+    expect(connectionWorkspaceDirectoryBusy(harness.workspace)).toBe(false);
   });
 
   it("disconnects and resets the old workspace before connecting another host", async () => {

@@ -43,7 +43,15 @@ export type ConnectionWorkspaceState = {
   selectedHost: string;
   connectedHostAlias: string;
   directory: DirectorySession;
+  directoryOperationGeneration: number;
+  directoryOperation: DirectoryOperation | null;
   workflow: ConnectionWorkflowState;
+};
+
+export type DirectoryOperation = {
+  kind: "loading";
+  generation: number;
+  path: string;
 };
 
 export type ConnectionWorkspaceControllerOptions = {
@@ -93,12 +101,18 @@ export function createConnectionWorkspaceState(): ConnectionWorkspaceState {
     selectedHost: "",
     connectedHostAlias: "",
     directory: createDirectorySession(),
+    directoryOperationGeneration: 0,
+    directoryOperation: null,
     workflow: createConnectionWorkflowState(),
   };
 }
 
 export function connectionWorkspaceCanStop(state: ConnectionWorkspaceState) {
   return canStopConnecting(state.workflow);
+}
+
+export function connectionWorkspaceDirectoryBusy(state: ConnectionWorkspaceState) {
+  return state.directoryOperation !== null;
 }
 
 export function createConnectionWorkspaceController(
@@ -130,11 +144,53 @@ export function createConnectionWorkspaceController(
     operationToken = null;
   }
 
+  function beginDirectoryOperation(path: string) {
+    const workspace = getWorkspace();
+    if (workspace.directoryOperation) {
+      options.setStatus("Wait for the current directory operation");
+      return null;
+    }
+
+    const operation = {
+      kind: "loading" as const,
+      generation: workspace.directoryOperationGeneration + 1,
+      path,
+    };
+    updateWorkspace((state) => ({
+      ...state,
+      directoryOperationGeneration: operation.generation,
+      directoryOperation: operation,
+    }));
+    return operation;
+  }
+
+  function finishDirectoryOperation(operation: DirectoryOperation | null) {
+    if (!operation) {
+      return false;
+    }
+    const workspace = getWorkspace();
+    if (
+      workspace.directoryOperation?.kind !== operation.kind
+      || workspace.directoryOperationGeneration !== operation.generation
+    ) {
+      return false;
+    }
+
+    updateWorkspace((state) => ({ ...state, directoryOperation: null }));
+    return true;
+  }
+
+  function connectionBusy() {
+    return options.getBusy() || connectionWorkspaceDirectoryBusy(getWorkspace());
+  }
+
   function resetActiveConnection() {
     updateWorkspace((state) => ({
       ...state,
       connectedHostAlias: "",
       directory: resetDirectorySession(state.directory),
+      directoryOperationGeneration: state.directoryOperationGeneration + 1,
+      directoryOperation: null,
     }));
     options.onConnectionReset();
   }
@@ -161,7 +217,7 @@ export function createConnectionWorkspaceController(
 
   async function connectSelectedHost() {
     const initial = getWorkspace();
-    if (!initial.selectedHost || options.getBusy()) {
+    if (!initial.selectedHost || connectionBusy()) {
       return;
     }
 
@@ -312,7 +368,7 @@ export function createConnectionWorkspaceController(
 
   async function disconnectCurrentHost() {
     const workspace = getWorkspace();
-    if (!workspace.directory.connectionId || options.getBusy()) {
+    if (!workspace.directory.connectionId || connectionBusy()) {
       return;
     }
 
@@ -389,14 +445,19 @@ export function createConnectionWorkspaceController(
   }
 
   async function loadDirectory(path: string) {
-    const load = beginDirectoryLoad(getWorkspace().directory, path);
-    if (load.kind === "notConnected") {
-      options.setStatus("Not connected");
+    if (options.getBusy()) {
       return false;
     }
 
-    const token = options.startOperation("loadingDirectory", `loading ${path}`);
-    if (!token) {
+    const directoryOperation = beginDirectoryOperation(path);
+    if (!directoryOperation) {
+      return false;
+    }
+
+    const load = beginDirectoryLoad(getWorkspace().directory, path);
+    if (load.kind === "notConnected") {
+      options.setStatus("Not connected");
+      finishDirectoryOperation(directoryOperation);
       return false;
     }
 
@@ -425,7 +486,7 @@ export function createConnectionWorkspaceController(
       options.setStatus(errorMessage(error));
       return false;
     } finally {
-      options.finishOperation(token);
+      finishDirectoryOperation(directoryOperation);
     }
   }
 

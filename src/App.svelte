@@ -145,6 +145,7 @@
   } from "./lib/status/statusBarModel";
   import {
     connectionWorkspaceCanStop,
+    connectionWorkspaceDirectoryBusy,
     createConnectionWorkspaceController,
     createConnectionWorkspaceState,
     type ConnectionWorkspaceState,
@@ -726,6 +727,9 @@
   $: activeMode = fileSession.mode;
   $: dirty = fileSession.dirty;
   $: busy = isAppOperationBusy(appOperation);
+  $: directoryBusy = connectionWorkspaceDirectoryBusy(connectionWorkspace);
+  $: connectionBusy = busy || directoryBusy;
+  $: treeBusy = connectionBusy;
   $: checkingRemoteChange = filePersistenceState.checkingRemoteChange;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;
   $: editorSessionIds = fileSessionRegistry.sessionOrder.filter(
@@ -849,18 +853,18 @@
       </select>
     </label>
 
-    <button class="connect-button" type="button" disabled={!selectedHost || busy} onclick={connectionController.connectSelectedHost}>
+    <button class="connect-button" type="button" disabled={!selectedHost || connectionBusy} onclick={connectionController.connectSelectedHost}>
       Connect
     </button>
     <button class="stop-button" type="button" disabled={!canStopConnection} onclick={connectionController.stopConnecting}>
       <Square size={12} />
       <span>Stop</span>
     </button>
-    <button class="disconnect-button" type="button" disabled={!connectionId || busy} onclick={connectionController.disconnectCurrentHost}>
+    <button class="disconnect-button" type="button" disabled={!connectionId || connectionBusy} onclick={connectionController.disconnectCurrentHost}>
       <Power size={14} />
       <span>Disconnect</span>
     </button>
-    <button class="icon-button" type="button" title="Refresh" disabled={!connectionId || busy} onclick={connectionController.refreshDirectory}>
+    <button class="icon-button" type="button" title="Refresh" disabled={!connectionId || connectionBusy} onclick={connectionController.refreshDirectory}>
       <RefreshCw size={16} />
     </button>
     <div
@@ -916,7 +920,7 @@
       {entries}
       {currentPath}
       {directoryChange}
-      {busy}
+      busy={treeBusy}
       canNavigateUp={canGoUp}
       onNavigateUp={loadParentDirectory}
       onLoadChildren={connectionController.loadChildren}
@@ -1085,7 +1089,7 @@
       kind={entryMutationState.createPrompt.kind}
       parentPath={entryMutationState.createPrompt.parentPath}
       error={entryMutationState.createPrompt.error}
-      {busy}
+      busy={treeBusy}
       onCancel={entryMutationController.closeCreatePrompt}
       onSubmit={entryMutationController.submitCreate}
     />
@@ -1095,7 +1099,7 @@
     <RenameEntryDialog
       target={entryMutationState.renamePrompt.target}
       error={entryMutationState.renamePrompt.error}
-      {busy}
+      busy={treeBusy}
       onCancel={entryMutationController.closeRenamePrompt}
       onSubmit={entryMutationController.submitRename}
     />
@@ -1111,7 +1115,7 @@
       taskReady={deleteWorkspaceView.taskReady}
       canConfirmTask={deleteWorkspaceView.canConfirmTask}
       canStopTask={deleteWorkspaceView.canStopTask}
-      {busy}
+      busy={treeBusy}
       onCancel={deleteController.closePrompt}
       onConfirm={deleteController.submit}
       onCancelTask={deleteController.cancelActiveTask}
