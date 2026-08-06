@@ -194,6 +194,7 @@ describe("deleteWorkspaceController", () => {
     expect(app.confirmDeleteTask).not.toHaveBeenCalled();
     expect(app.workspace.snapshot?.phase).toBe("queued");
     expect(app.timers.size).toBe(1);
+    expect(app.finishOperation).not.toHaveBeenCalled();
   });
 
   it("stops recovery polling and exposes confirmation only at readyToDelete", async () => {
@@ -221,9 +222,11 @@ describe("deleteWorkspaceController", () => {
     expect(app.confirmDeleteTask).not.toHaveBeenCalled();
 
     await app.controller.handleProgress(snapshot("readyToDelete"));
+    app.context = { connectionId: "conn-1", busy: true };
     expect(await app.controller.confirmActiveTask()).toBe(true);
     expect(app.confirmDeleteTask).toHaveBeenCalledWith("delete-1");
     expect(app.workspace.snapshot?.phase).toBe("deleting");
+    expect(app.finishOperation).not.toHaveBeenCalled();
   });
 
   it("cancels and dismisses a ready preview without deleting", async () => {
@@ -237,6 +240,7 @@ describe("deleteWorkspaceController", () => {
     expect(app.dismissDeleteTask).toHaveBeenCalledWith("delete-1");
     expect(app.confirmDeleteTask).not.toHaveBeenCalled();
     expect(app.workspace).toEqual(createDeleteWorkspaceState());
+    expect(app.finishOperation).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a stopped running task visible until the user closes it", async () => {
@@ -247,6 +251,7 @@ describe("deleteWorkspaceController", () => {
     expect(app.workspace.snapshot?.phase).toBe("canceled");
     expect(app.refreshAfterDelete).toHaveBeenCalledTimes(1);
     expect(app.dismissDeleteTask).not.toHaveBeenCalled();
+    expect(app.finishOperation).toHaveBeenCalledTimes(1);
 
     expect(await app.controller.closePrompt()).toBe(true);
     expect(app.dismissDeleteTask).toHaveBeenCalledWith("delete-1");
@@ -265,6 +270,7 @@ describe("deleteWorkspaceController", () => {
     expect(app.applyDeletedPath).toHaveBeenCalledTimes(1);
     expect(app.dismissDeleteTask).toHaveBeenCalledTimes(1);
     expect(app.workspace).toEqual(createDeleteWorkspaceState());
+    expect(app.finishOperation).toHaveBeenCalledTimes(1);
   });
 
   it("ignores stale, cross-connection, and regressive progress", async () => {
@@ -329,5 +335,6 @@ describe("deleteWorkspaceController", () => {
     expect(app.workspace).toEqual(createDeleteWorkspaceState());
     expect(app.timers.size).toBe(0);
     expect(app.clearTimeout).toHaveBeenCalled();
+    expect(app.finishOperation).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,7 +3,6 @@ import type {
   DeleteTaskStarted,
   RemoteEntry,
 } from "../api/api";
-import type { AppOperationToken } from "../app/appOperation";
 import { basenameRemotePath } from "../shared/remotePath";
 import {
   createDeleteEntryIntent,
@@ -16,6 +15,7 @@ import {
   deleteTaskProgressLabel,
   isDeleteTaskTerminal,
 } from "./deleteTaskProgressModel";
+import type { FileMutationOperationToken } from "./fileMutationOperation";
 
 const DELETE_TASK_INITIAL_POLL_MS = 100;
 const DELETE_TASK_POLL_MS = 400;
@@ -49,8 +49,8 @@ export type DeleteWorkspaceControllerOptions = {
     entry: RemoteEntry,
     actionLabel: string,
   ) => Promise<boolean>;
-  startOperation: (label: string) => AppOperationToken | null;
-  finishOperation: (token: AppOperationToken | null) => boolean;
+  startOperation: (label: string) => FileMutationOperationToken | null;
+  finishOperation: (token: FileMutationOperationToken | null) => boolean;
   deleteEntry: (connectionId: string, path: string) => Promise<RemoteEntry>;
   startDeleteEntry: (connectionId: string, path: string) => Promise<DeleteTaskStarted>;
   confirmDeleteTask: (taskId: string) => Promise<DeleteTaskSnapshot>;
@@ -95,6 +95,7 @@ export function createDeleteWorkspaceController(
   let pollTimer: number | null = null;
   let lifecycleGeneration = 0;
   let openRequestGeneration = 0;
+  let taskOperation: FileMutationOperationToken | null = null;
 
   function getWorkspace() {
     return options.getWorkspace();
@@ -118,10 +119,20 @@ export function createDeleteWorkspaceController(
     pollTimer = null;
   }
 
+  function finishTaskOperation() {
+    const operation = taskOperation;
+    taskOperation = null;
+    if (!operation) {
+      return false;
+    }
+    return options.finishOperation(operation);
+  }
+
   function clearWorkspace() {
     lifecycleGeneration += 1;
     openRequestGeneration += 1;
     clearPollTimer();
+    finishTaskOperation();
     setWorkspace(createDeleteWorkspaceState());
   }
 
@@ -231,6 +242,7 @@ export function createDeleteWorkspaceController(
       shouldUseDeleteTask(target) ? `Scanning ${target.name}` : `Deleting ${target.name}`,
     );
 
+    let operationTransferred = false;
     try {
       if (shouldUseDeleteTask(target)) {
         const started = await options.startDeleteEntry(connectionId, target.path);
@@ -250,6 +262,8 @@ export function createDeleteWorkspaceController(
           snapshot: started.snapshot,
           handledTerminalTaskId: "",
         });
+        taskOperation = operation;
+        operationTransferred = true;
         options.setStatus(deleteTaskProgressLabel(started.snapshot));
         schedulePoll(started.taskId, pollDelay(started.snapshot));
         await syncSnapshot(started.taskId);
@@ -277,7 +291,9 @@ export function createDeleteWorkspaceController(
       options.setStatus(message);
       return false;
     } finally {
-      options.finishOperation(operation);
+      if (!operationTransferred) {
+        options.finishOperation(operation);
+      }
     }
   }
 
@@ -315,15 +331,21 @@ export function createDeleteWorkspaceController(
   async function confirmActiveTask() {
     const workspace = getWorkspace();
     const snapshot = workspace.snapshot;
-    if (!canConfirmDeleteTask(snapshot) || !snapshot || options.getContext().busy) {
+    if (
+      !canConfirmDeleteTask(snapshot)
+      || !snapshot
+      || (options.getContext().busy && !taskOperation)
+    ) {
       return false;
     }
 
-    const operation = options.startOperation(
-      `deleting ${basenameRemotePath(snapshot.rootPath)}`,
-    );
-    if (!operation) {
-      return false;
+    if (!taskOperation) {
+      taskOperation = options.startOperation(
+        `deleting ${basenameRemotePath(snapshot.rootPath)}`,
+      );
+      if (!taskOperation) {
+        return false;
+      }
     }
     updateWorkspace((current) => ({ ...current, error: "" }));
     options.setStatus(`Deleting ${basenameRemotePath(snapshot.rootPath)}`);
@@ -337,8 +359,6 @@ export function createDeleteWorkspaceController(
         setError(error);
       }
       return false;
-    } finally {
-      options.finishOperation(operation);
     }
   }
 
@@ -432,6 +452,10 @@ export function createDeleteWorkspaceController(
       return false;
     }
 
+    // The remote mutation is finished at this point. Keep refresh and task
+    // cleanup above the release so another tree action cannot race them.
+    finishTaskOperation();
+
     if (snapshot.phase === "completed") {
       await dismissTaskSafely(snapshot.taskId);
       const current = getWorkspace();
@@ -488,7 +512,10 @@ export function createDeleteWorkspaceController(
   }
 
   return {
-    dispose: clearPollTimer,
+    dispose: () => {
+      clearPollTimer();
+      finishTaskOperation();
+    },
     reset,
     openPrompt,
     closePrompt,

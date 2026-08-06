@@ -40,31 +40,31 @@ describe("appOperationController", () => {
     const app = createHarness();
 
     const token = app.controller.start(
-      "creatingEntry",
-      "creating /work/main.py",
+      "connecting",
+      "connecting to dev",
     );
 
-    expect(token).toEqual({ kind: "creatingEntry", generation: 1 });
+    expect(token).toEqual({ kind: "connecting", generation: 1 });
     expect(app.state.current).toEqual({
-      kind: "creatingEntry",
-      label: "creating /work/main.py",
+      kind: "connecting",
+      label: "connecting to dev",
     });
     expect(app.controller.isBusy()).toBe(true);
-    expect(app.controller.busyMessage()).toBe("Wait for creating /work/main.py");
+    expect(app.controller.busyMessage()).toBe("Wait for connecting to dev");
     expect(app.statuses).toEqual([]);
   });
 
   it("rejects a second operation with the active operation message", () => {
     const app = createHarness();
     const first = app.controller.start(
-      "creatingEntry",
-      "creating /work/logs",
+      "connecting",
+      "connecting to logs",
     );
     const stateAfterFirst = app.state;
 
-    expect(app.controller.start("deletingEntry", "deleting app.py")).toBeNull();
+    expect(app.controller.start("disconnecting", "disconnecting from another host")).toBeNull();
     expect(app.state).toBe(stateAfterFirst);
-    expect(app.statuses).toEqual(["Wait for creating /work/logs"]);
+    expect(app.statuses).toEqual(["Wait for connecting to logs"]);
     expect(first).not.toBeNull();
   });
 
@@ -72,7 +72,7 @@ describe("appOperationController", () => {
     const app = createHarness();
 
     app.controller.start("connecting");
-    app.controller.start("deletingEntry", "deleting /work");
+    app.controller.start("disconnecting", "disconnecting from /work");
 
     expect(app.statuses).toEqual(["Wait for the current operation"]);
   });

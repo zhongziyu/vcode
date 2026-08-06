@@ -5,7 +5,6 @@ import type {
   RemoteFileKind,
   RemoteMetadata,
 } from "../api/api";
-import type { AppOperationToken } from "../app/appOperation";
 import type { EditorFileLoadResult } from "../open-file/fileOpenController";
 import {
   createEntryMutationController,
@@ -13,6 +12,7 @@ import {
   type EntryMutationContext,
   type EntryMutationState,
 } from "./entryMutationController";
+import type { FileMutationOperationToken } from "./fileMutationOperation";
 
 function metadata(kind: RemoteFileKind): RemoteMetadata {
   return {
@@ -71,7 +71,7 @@ function harness() {
   const startOperation = vi.fn((kind: "creatingEntry" | "renamingEntry") => ({
     kind,
     generation: ++operationGeneration,
-  }) as AppOperationToken);
+  }) as FileMutationOperationToken);
   const finishOperation = vi.fn(() => true);
   const createFile = vi.fn(async (_connectionId: string, parent: string, name: string) => (
     entry(`${parent}/${name}`)

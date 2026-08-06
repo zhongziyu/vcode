@@ -131,6 +131,13 @@
     type EntryMutationState,
   } from "./lib/tree/entryMutationController";
   import {
+    beginFileMutationOperation,
+    createFileMutationOperationState,
+    fileMutationOperationBusy,
+    finishFileMutationOperation,
+    resetFileMutationOperation,
+  } from "./lib/tree/fileMutationOperation";
+  import {
     createEditorToolbarState,
     type EditorToolbarState,
   } from "./lib/editor/editorToolbarModel";
@@ -249,7 +256,9 @@
     setWorkspace: (nextWorkspace) => {
       connectionWorkspace = nextWorkspace;
     },
-    getBusy: () => appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
+    getBusy: () => appOperationController.isBusy()
+      || filePersistenceBusy(filePersistenceState)
+      || fileMutationOperationBusy(fileMutationOperationState),
     setStatus: (message) => {
       status = message;
     },
@@ -329,6 +338,7 @@
   let busy = false;
   let checkingRemoteChange = filePersistenceState.checkingRemoteChange;
   let entryMutationState: EntryMutationState = createEntryMutationState();
+  let fileMutationOperationState = createFileMutationOperationState();
   let deleteWorkspace: DeleteWorkspaceState = createDeleteWorkspaceState();
   let deleteWorkspaceView: DeleteWorkspaceViewState = createDeleteWorkspaceViewState(
     deleteWorkspace,
@@ -399,7 +409,9 @@
         activePath: activeSession.path,
         activeMode: activeSession.mode,
         activeMetadata: activeSession.metadata,
-        busy: appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
+        busy: appOperationController.isBusy()
+          || filePersistenceBusy(filePersistenceState)
+          || fileMutationOperationBusy(fileMutationOperationState),
       };
     },
     getOpenRequests: () => fileWorkspace.openRequests,
@@ -426,7 +438,9 @@
     fileController,
     getConnection: () => ({
       connectionId: connectionWorkspace.directory.connectionId,
-      busy: appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
+      busy: appOperationController.isBusy()
+        || filePersistenceBusy(filePersistenceState)
+        || fileMutationOperationBusy(fileMutationOperationState),
     }),
     syncActiveEditorLiveText: () =>
       fileViewCoordinator.syncActiveEditorLiveText(),
@@ -448,7 +462,9 @@
     readEditorText: () => editorComponent?.getText() ?? null,
     afterSessionActivated: tick,
     openEditor: fileOpenController.openEditor,
-    isBusy: () => appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
+    isBusy: () => appOperationController.isBusy()
+      || filePersistenceBusy(filePersistenceState)
+      || fileMutationOperationBusy(fileMutationOperationState),
     setStatus: (message) => {
       status = message;
     },
@@ -462,7 +478,8 @@
     fileController,
     getConnection: () => ({
       connectionId: connectionWorkspace.directory.connectionId,
-      busy: appOperationController.isBusy(),
+      busy: appOperationController.isBusy()
+        || fileMutationOperationBusy(fileMutationOperationState),
     }),
     getActiveEditorText: fileViewCoordinator.currentEditorText,
     syncActiveEditorLiveText: fileViewCoordinator.syncActiveEditorLiveText,
@@ -483,7 +500,9 @@
     },
     getWorkspace: () => fileWorkspace,
     fileController,
-    getBusy: () => appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
+    getBusy: () => appOperationController.isBusy()
+      || filePersistenceBusy(filePersistenceState)
+      || fileMutationOperationBusy(fileMutationOperationState),
     syncActiveEditorLiveText: fileViewCoordinator.syncActiveEditorLiveText,
     activateSession: fileViewCoordinator.activateSession,
     saveFileSession: filePersistenceController.saveFileSession,
@@ -503,11 +522,30 @@
       connectionId: connectionWorkspace.directory.connectionId,
       currentPath: connectionWorkspace.directory.currentPath,
       entries: connectionWorkspace.directory.entries,
-      busy: appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
+      busy: treeBusy,
     }),
     resolveDirtyBeforeRename: dirtyFileController.resolveBeforeRename,
-    startOperation: appOperationController.start,
-    finishOperation: appOperationController.finish,
+    startOperation: (kind, label) => {
+      const result = beginFileMutationOperation(
+        fileMutationOperationState,
+        kind,
+        label,
+      );
+      if (result.kind === "busy") {
+        status = `Wait for ${result.active.label}`;
+        return null;
+      }
+      fileMutationOperationState = result.state;
+      return result.token;
+    },
+    finishOperation: (token) => {
+      const result = finishFileMutationOperation(fileMutationOperationState, token);
+      if (result.kind === "stale") {
+        return false;
+      }
+      fileMutationOperationState = result.state;
+      return true;
+    },
     createFile,
     createDir,
     renameEntry,
@@ -534,12 +572,30 @@
     },
     getContext: () => ({
       connectionId: connectionWorkspace.directory.connectionId,
-      busy: appOperationController.isBusy() || filePersistenceBusy(filePersistenceState),
+      busy: treeBusy,
     }),
     resolveDirtyBeforeDeleting: dirtyFileController.resolveBeforeDelete,
-    startOperation: (label) =>
-      appOperationController.start("deletingEntry", label),
-    finishOperation: appOperationController.finish,
+    startOperation: (label) => {
+      const result = beginFileMutationOperation(
+        fileMutationOperationState,
+        "deletingEntry",
+        label,
+      );
+      if (result.kind === "busy") {
+        status = `Wait for ${result.active.label}`;
+        return null;
+      }
+      fileMutationOperationState = result.state;
+      return result.token;
+    },
+    finishOperation: (token) => {
+      const result = finishFileMutationOperation(fileMutationOperationState, token);
+      if (result.kind === "stale") {
+        return false;
+      }
+      fileMutationOperationState = result.state;
+      return true;
+    },
     deleteEntry,
     startDeleteEntry,
     confirmDeleteTask,
@@ -636,7 +692,10 @@
     },
   });
   connectionResetCoordinator = createConnectionDependentResetCoordinator({
-    resetEntryMutation: entryMutationController.reset,
+    resetEntryMutation: () => {
+      entryMutationController.reset();
+      fileMutationOperationState = resetFileMutationOperation(fileMutationOperationState);
+    },
     resetDeleteWorkspace: deleteController.reset,
     resetDownloadWorkspace: downloadController.resetConnection,
     invalidateAgentPanel: agentPanelController.invalidateConnection,
@@ -728,7 +787,8 @@
   $: busy = isAppOperationBusy(appOperation);
   $: directoryBusy = connectionWorkspaceDirectoryBusy(connectionWorkspace);
   $: activeFileBusy = filePersistenceBusy(filePersistenceState);
-  $: connectionBusy = busy || directoryBusy || activeFileBusy;
+  $: fileMutationBusy = fileMutationOperationBusy(fileMutationOperationState);
+  $: connectionBusy = busy || directoryBusy || activeFileBusy || fileMutationBusy;
   $: treeBusy = connectionBusy;
   $: checkingRemoteChange = filePersistenceState.checkingRemoteChange;
   $: editorDocumentVersion = fileSession.editorDocumentVersion;

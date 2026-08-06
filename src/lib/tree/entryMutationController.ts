@@ -1,5 +1,4 @@
 import type { RemoteEntry } from "../api/api";
-import type { AppOperationToken } from "../app/appOperation";
 import type { EditorFileLoadResult } from "../open-file/fileOpenController";
 import { parentRemotePath } from "../shared/remotePath";
 import {
@@ -7,6 +6,10 @@ import {
   validateRenameEntryName,
 } from "./createEntryModel";
 import type { CreateEntryKind } from "./fileTreeTypes";
+import type {
+  FileMutationKind,
+  FileMutationOperationToken,
+} from "./fileMutationOperation";
 
 export type CreateEntryPromptState = {
   kind: CreateEntryKind;
@@ -37,10 +40,10 @@ export type EntryMutationControllerOptions = {
   getContext: () => EntryMutationContext;
   resolveDirtyBeforeRename: (entry: RemoteEntry) => Promise<boolean>;
   startOperation: (
-    kind: "creatingEntry" | "renamingEntry",
+    kind: Extract<FileMutationKind, "creatingEntry" | "renamingEntry">,
     label: string,
-  ) => AppOperationToken | null;
-  finishOperation: (token: AppOperationToken | null) => boolean;
+  ) => FileMutationOperationToken | null;
+  finishOperation: (token: FileMutationOperationToken | null) => boolean;
   createFile: (
     connectionId: string,
     parent: string,

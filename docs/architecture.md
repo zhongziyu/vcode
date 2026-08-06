@@ -64,12 +64,12 @@ controllers must not independently cast `kind` or `details` from unknown error
 objects.
 
 The application operation controller is the single writer for the global
-operation lock shared by connection, file mutation, save, and delete
-workflows. It owns start, replace, and finish transitions and
+connection lifecycle lock. It owns start, replace, and finish transitions and
 reports rejected starts using the active operation label. Operation tokens are
 generation-scoped, so a stale continuation cannot replace or finish a newer
-operation. App derives `busy` reactively from the canonical operation state;
-there is no independently synchronized busy flag.
+operation. File-tree mutations and active-file persistence use their own
+resource-scoped controllers; App derives each busy projection reactively from
+the corresponding canonical state rather than maintaining synchronized flags.
 
 The connection-dependent reset coordinator defines the teardown contract used
 after the backend has disconnected an active host. It first invalidates pending
@@ -160,12 +160,16 @@ and both prompt and Agent-link continuations verify their originating connection
 before opening a path on the active host.
 
 The entry mutation controller owns Create/Rename prompt state, validation,
-operation locking, dirty-file rename gates, and connection/generation freshness.
-A successful remote create or rename is the commit point: the prompt closes and
-renamed file sessions update immediately. Directory refresh and opening a newly
-created file are follow-up recovery steps, so their failure is reported without
-leaving a duplicate mutation action available. Connection reset invalidates all
-pending prompt, dirty-check, mutation, refresh, and open continuations.
+the tree-scoped `fileMutation` operation, dirty-file rename gates, and
+connection/generation freshness. Create, rename, and delete share the same
+generation-scoped mutation state, so tree actions and connection switching are
+blocked while the affected remote mutation is active, but Terminal, Codex,
+Downloads, and unrelated editor work remain usable. A successful remote create
+or rename is the commit point: the prompt closes and renamed file sessions
+update immediately. Directory refresh and opening a newly created file are
+follow-up recovery steps, so their failure is reported without leaving a
+duplicate mutation action available. Connection reset invalidates all pending
+prompt, dirty-check, mutation, refresh, and open continuations.
 
 The large-file workspace owns page mode, the visible window, page index,
 scroll requests, neighboring-page cache, incremental page fill, prefetch, and
@@ -183,9 +187,13 @@ Stream fields.
 The delete workspace owns the selected destructive target, confirmation prompt,
 task snapshot, error, terminal-task deduplication, and its single recovery poll
 timer. It rejects progress from another task or connection and invalidates late
-direct-delete results when the connection or prompt lifecycle changes. App only
-injects the remote commands, operation lock, directory refresh, and file-session
-cleanup callback. Connection reset clears the entire delete workspace and timer.
+direct-delete results when the connection or prompt lifecycle changes. Recursive
+delete retains the tree-scoped `fileMutation` operation through queued,
+scanning, ready-to-confirm, and deleting phases, releasing it only after the
+remote task reaches `completed`, `canceled`, or `failed`. Symlinks are deleted
+as links and are never followed recursively. App only injects the remote
+commands, operation lock, directory refresh, and file-session cleanup callback.
+Connection reset clears the entire delete workspace, timer, and mutation token.
 
 The download workspace owns the pending start request, active task snapshot,
 terminal-task deduplication, recovery poll timer, bounded recent history, unread

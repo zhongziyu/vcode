@@ -2,10 +2,7 @@ export type AppOperationKind =
   | "connecting"
   | "stoppingConnection"
   | "finishingConnection"
-  | "disconnecting"
-  | "creatingEntry"
-  | "renamingEntry"
-  | "deletingEntry";
+  | "disconnecting";
 
 export type AppOperationDetails = {
   kind: AppOperationKind;
