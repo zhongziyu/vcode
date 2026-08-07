@@ -55,7 +55,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
   const readRemoteByteRange = vi.fn(async () =>
     new TextEncoder().encode("name,score\na,1\nb,2\n"));
-  const readXlsxPreview = vi.fn(async () => ({
+  const readWorkbookPreview = vi.fn(async () => ({
     sheetNames: ["Sheet1"],
     sheetIndex: 0,
     sheetName: "Sheet1",
@@ -82,7 +82,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     statPath,
     readRemoteSnapshot,
     readRemoteByteRange,
-    readXlsxPreview,
+    readWorkbookPreview,
     createObjectUrl,
     revokeObjectUrl,
     setStatus: (message) => statuses.push(message),
@@ -97,7 +97,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     statPath,
     readRemoteSnapshot,
     readRemoteByteRange,
-    readXlsxPreview,
+    readWorkbookPreview,
     createObjectUrl,
     revokeObjectUrl,
     get fileWorkspace(): FileWorkspaceState {
@@ -201,7 +201,7 @@ describe("previewWorkspaceController", () => {
   });
 
   it("loads workbook rows and switches worksheets", async () => {
-    const readXlsxPreview = vi.fn()
+    const readWorkbookPreview = vi.fn()
       .mockResolvedValueOnce({
         sheetNames: ["Input", "Output"],
         sheetIndex: 0,
@@ -228,7 +228,7 @@ describe("previewWorkspaceController", () => {
         hasNext: false,
         truncated: false,
       });
-    const app = harness({ readXlsxPreview });
+    const app = harness({ readWorkbookPreview });
 
     expect(await app.controller.openWorkbook(entry("/work/data.xlsx"))).toBe(true);
     const sessionId = app.fileWorkspace.registry.activeSessionId;
@@ -244,7 +244,7 @@ describe("previewWorkspaceController", () => {
       sheetIndex: 1,
       rows: [["done"]],
     });
-    expect(readXlsxPreview).toHaveBeenNthCalledWith(2, "conn-1", expect.objectContaining({
+    expect(readWorkbookPreview).toHaveBeenNthCalledWith(2, "conn-1", expect.objectContaining({
       sheetIndex: 1,
       startRow: 0,
     }));

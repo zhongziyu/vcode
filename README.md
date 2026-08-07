@@ -47,11 +47,10 @@ platform.
 - Opens CSV and TSV files in a readonly virtual table Preview. It reads
   256 KiB remote byte ranges on demand, supports quoted fields and multiline
   records, and caps the table at 128 columns and 20,000 rows per preview.
-- Opens `.xlsx` workbooks in the same virtual table Preview with a worksheet
+- Opens `.xls` and `.xlsx` workbooks in the same virtual table Preview with a worksheet
   selector. Workbook parsing is readonly, does not execute formulas or macros,
   and is bounded to a 64 MiB source, 512 worksheet rows per request, and
-  safety-checked worksheet dimensions. `.xls`, `.xlsb`, and `.ods` are not yet
-  enabled.
+  safety-checked worksheet dimensions. `.xlsb` and `.ods` are not yet enabled.
 
 ### Large files and logs
 

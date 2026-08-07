@@ -36,11 +36,12 @@ describe("documentRouter", () => {
     expect(tableDelimiterForEntry(entry("/work/data.tsv"))).toBe("\t");
   });
 
-  it("routes xlsx files to the workbook table preview", () => {
+  it("routes xls and xlsx files to the workbook table preview", () => {
     const workbook = entry("/work/report.XLSX");
     expect(previewKindForEntry(workbook)).toBe("table");
     expect(isWorkbookEntry(workbook)).toBe(true);
-    expect(isWorkbookEntry(entry("/work/report.xls"))).toBe(false);
+    expect(previewKindForEntry(entry("/work/report.xls"))).toBe("table");
+    expect(isWorkbookEntry(entry("/work/report.xls"))).toBe(true);
   });
 
   it("keeps unsupported files and non-files out of Preview", () => {

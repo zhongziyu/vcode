@@ -3,7 +3,7 @@ import type { PreviewKind } from "../preview/previewTypes";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
 const TABLE_EXTENSIONS = new Set(["csv", "tsv"]);
-const WORKBOOK_EXTENSIONS = new Set(["xlsx"]);
+const WORKBOOK_EXTENSIONS = new Set(["xls", "xlsx"]);
 
 export function previewKindForEntry(entry: RemoteEntry): PreviewKind | null {
   if (entry.metadata.kind !== "file") {

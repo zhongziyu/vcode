@@ -53,7 +53,7 @@ export type PreviewWorkspaceControllerOptions = {
     connectionId: string,
     request: RemoteByteRangeRequest,
   ) => Promise<Uint8Array>;
-  readXlsxPreview: (
+  readWorkbookPreview: (
     connectionId: string,
     request: RemoteWorkbookPreviewRequest,
   ) => Promise<RemoteWorkbookPreviewResult>;
@@ -560,7 +560,7 @@ export function createPreviewWorkspaceController(
     startRow: number,
   ) {
     try {
-      const result = await options.readXlsxPreview(connectionId, {
+      const result = await options.readWorkbookPreview(connectionId, {
         path: { raw: path },
         expectedSize: metadata.size,
         expectedMtimeMs: metadata.mtimeMs,

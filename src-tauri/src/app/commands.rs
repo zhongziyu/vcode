@@ -762,14 +762,21 @@ pub async fn read_remote_byte_range(
 }
 
 #[tauri::command]
-pub async fn read_xlsx_preview(
+pub async fn read_workbook_preview(
     connection_id: String,
     request: RemoteWorkbookPreviewRequest,
     state: State<'_, AppState>,
 ) -> Result<RemoteWorkbookPreviewResult, CommandError> {
-    if !request.path.raw.to_ascii_lowercase().ends_with(".xlsx") {
+    let extension = request
+        .path
+        .raw
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(extension.as_str(), "xls" | "xlsx") {
         return Err(CommandError::RemoteFs {
-            message: "Only .xlsx workbook previews are enabled in this MVP".to_string(),
+            message: "Only .xls and .xlsx workbook previews are enabled".to_string(),
         });
     }
 
@@ -790,7 +797,7 @@ pub async fn read_xlsx_preview(
     drop(connection);
 
     tauri::async_runtime::spawn_blocking(move || {
-        crate::remote_fs::workbook_ops::parse_xlsx_preview(bytes, request)
+        crate::remote_fs::workbook_ops::parse_workbook_preview(bytes, request, &extension)
     })
     .await
     .map_err(|error| CommandError::RemoteFs {

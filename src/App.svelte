@@ -51,7 +51,7 @@
     readRemoteByteRange,
     readFileWindow,
     readRemoteSnapshot,
-    readXlsxPreview,
+    readWorkbookPreview,
     renameEntry,
     resizeTerminal,
     runConnectHost,
@@ -435,7 +435,7 @@
     statPath,
     readRemoteSnapshot,
     readRemoteByteRange,
-    readXlsxPreview,
+    readWorkbookPreview,
     createObjectUrl: (bytes, mimeType) => {
       const buffer = bytes.buffer.slice(
         bytes.byteOffset,

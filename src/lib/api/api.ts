@@ -491,11 +491,11 @@ export async function readRemoteByteRange(
   return new Uint8Array(bytes);
 }
 
-export async function readXlsxPreview(
+export async function readWorkbookPreview(
   connectionId: string,
   request: RemoteWorkbookPreviewRequest,
 ): Promise<RemoteWorkbookPreviewResult> {
-  return invoke<RemoteWorkbookPreviewResult>("read_xlsx_preview", { connectionId, request });
+  return invoke<RemoteWorkbookPreviewResult>("read_workbook_preview", { connectionId, request });
 }
 
 export async function statPath(connectionId: string, path: string): Promise<RemoteMetadata> {

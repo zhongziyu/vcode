@@ -1,6 +1,6 @@
 use std::io::{BufReader, Cursor, Read};
 
-use calamine::{open_workbook_from_rs, Data, DataType, Reader, Xlsx};
+use calamine::{open_workbook_from_rs, Data, DataType, Reader, Xls, Xlsx};
 use quick_xml::events::Event;
 use quick_xml::Reader as XmlReader;
 use zip::read::ZipArchive;
@@ -17,15 +17,39 @@ const MAX_WORKSHEET_CELLS: u64 = 2_000_000;
 const MAX_PREVIEW_ROWS: usize = 512;
 const MAX_PREVIEW_COLUMNS: usize = 128;
 
-pub fn parse_xlsx_preview(
+pub fn parse_workbook_preview(
     bytes: Vec<u8>,
     request: RemoteWorkbookPreviewRequest,
+    extension: &str,
 ) -> Result<RemoteWorkbookPreviewResult, CommandError> {
-    validate_xlsx_container(&bytes).map_err(workbook_error)?;
+    match extension {
+        "xls" => {
+            let workbook =
+                open_workbook_from_rs::<Xls<Cursor<Vec<u8>>>, Cursor<Vec<u8>>>(Cursor::new(bytes))
+                    .map_err(|error| workbook_error(format!("{error:?}")))?;
+            read_workbook_page(workbook, request)
+        }
+        "xlsx" => {
+            validate_xlsx_container(&bytes).map_err(workbook_error)?;
+            let workbook =
+                open_workbook_from_rs::<Xlsx<Cursor<Vec<u8>>>, Cursor<Vec<u8>>>(Cursor::new(bytes))
+                    .map_err(|error| workbook_error(format!("{error:?}")))?;
+            read_workbook_page(workbook, request)
+        }
+        _ => Err(workbook_error(
+            "Only .xls and .xlsx workbooks are supported",
+        )),
+    }
+}
 
-    let mut workbook =
-        open_workbook_from_rs::<Xlsx<Cursor<Vec<u8>>>, Cursor<Vec<u8>>>(Cursor::new(bytes))
-            .map_err(|error| workbook_error(error.to_string()))?;
+fn read_workbook_page<R>(
+    mut workbook: R,
+    request: RemoteWorkbookPreviewRequest,
+) -> Result<RemoteWorkbookPreviewResult, CommandError>
+where
+    R: Reader<Cursor<Vec<u8>>>,
+    R::Error: std::fmt::Debug,
+{
     let sheet_names = workbook.sheet_names().to_owned();
     if sheet_names.is_empty() {
         return Err(workbook_error("The workbook has no worksheets"));
@@ -35,8 +59,9 @@ pub fn parse_xlsx_preview(
     let sheet_name = sheet_names[sheet_index].clone();
     let range: calamine::Range<Data> = workbook
         .worksheet_range(&sheet_name)
-        .map_err(|error| workbook_error(error.to_string()))?;
+        .map_err(|error| workbook_error(format!("{error:?}")))?;
     let (total_rows, total_columns) = range.get_size();
+    validate_range_dimensions(total_rows, total_columns).map_err(workbook_error)?;
     let max_columns = request.max_columns.clamp(1, MAX_PREVIEW_COLUMNS);
     let start_row = request.start_row.min(total_rows);
     let max_rows = request.max_rows.clamp(1, MAX_PREVIEW_ROWS);
@@ -70,6 +95,20 @@ pub fn parse_xlsx_preview(
         has_next: next_row < total_rows,
         truncated: total_columns > max_columns,
     })
+}
+
+fn validate_range_dimensions(rows: usize, columns: usize) -> Result<(), String> {
+    if rows > MAX_WORKSHEET_ROWS as usize || columns > MAX_WORKSHEET_COLUMNS as usize {
+        return Err("The worksheet dimensions exceed the safety limit".to_string());
+    }
+    if (rows as u64)
+        .checked_mul(columns as u64)
+        .unwrap_or(u64::MAX)
+        > MAX_WORKSHEET_CELLS
+    {
+        return Err("The worksheet cell range exceeds the safety limit".to_string());
+    }
+    Ok(())
 }
 
 fn validate_xlsx_container(bytes: &[u8]) -> Result<(), String> {
@@ -209,7 +248,9 @@ fn workbook_error(message: impl Into<String>) -> CommandError {
 
 #[cfg(test)]
 mod tests {
-    use super::{column_name, parse_cell_reference, validate_worksheet_xml};
+    use super::{
+        column_name, parse_cell_reference, validate_range_dimensions, validate_worksheet_xml,
+    };
 
     #[test]
     fn parses_excel_cell_references() {
@@ -247,5 +288,12 @@ mod tests {
             &br#"<worksheet><sheetData><row><c r="XFD1"/></row></sheetData></worksheet>"#[..],
         )
         .is_err());
+    }
+
+    #[test]
+    fn validates_legacy_workbook_dimensions() {
+        assert!(validate_range_dimensions(100, 20).is_ok());
+        assert!(validate_range_dimensions(200_001, 1).is_err());
+        assert!(validate_range_dimensions(2_001, 1_001).is_err());
     }
 }
