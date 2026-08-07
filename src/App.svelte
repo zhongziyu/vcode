@@ -51,6 +51,7 @@
     readRemoteByteRange,
     readFileWindow,
     readRemoteSnapshot,
+    readXlsxPreview,
     renameEntry,
     resizeTerminal,
     runConnectHost,
@@ -126,6 +127,7 @@
     PreviewWorkspaceState,
   } from "./lib/preview/previewTypes";
   import type { SaveRetryState } from "./lib/save/saveWorkflow";
+  import { isWorkbookEntry } from "./lib/documents/documentRouter";
   import {
     createFilePersistenceController,
     createFilePersistenceState,
@@ -433,6 +435,7 @@
     statPath,
     readRemoteSnapshot,
     readRemoteByteRange,
+    readXlsxPreview,
     createObjectUrl: (bytes, mimeType) => {
       const buffer = bytes.buffer.slice(
         bytes.byteOffset,
@@ -498,7 +501,9 @@
     openLargeFile: (entry) => fileViewCoordinator.openLargeFile(entry),
     openPreview: (entry, previewKind) => previewKind === "image"
       ? previewController.openImage(entry)
-      : previewController.openTable(entry),
+      : isWorkbookEntry(entry)
+        ? previewController.openWorkbook(entry)
+        : previewController.openTable(entry),
     resetLargeFile: () => largeFileController.reset(null),
     resolveDirtyBefore: (reason) => dirtyFileController.resolveBefore(reason),
     setStatus: (message) => {
@@ -1126,6 +1131,7 @@
               record={activePreview}
               onRetry={previewController.reload}
               onLoadMore={previewController.loadMore}
+              onSelectSheet={previewController.selectSheet}
             />
           </div>
         {/if}

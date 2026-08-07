@@ -3,6 +3,7 @@ import type { RemoteEntry, RemoteMetadata } from "../api/api";
 import {
   previewKindForEntry,
   remoteFileExtension,
+  isWorkbookEntry,
   tableDelimiterForEntry,
 } from "./documentRouter";
 
@@ -33,6 +34,13 @@ describe("documentRouter", () => {
     expect(previewKindForEntry(entry("/work/data.tsv"))).toBe("table");
     expect(tableDelimiterForEntry(entry("/work/data.csv"))).toBe(",");
     expect(tableDelimiterForEntry(entry("/work/data.tsv"))).toBe("\t");
+  });
+
+  it("routes xlsx files to the workbook table preview", () => {
+    const workbook = entry("/work/report.XLSX");
+    expect(previewKindForEntry(workbook)).toBe("table");
+    expect(isWorkbookEntry(workbook)).toBe(true);
+    expect(isWorkbookEntry(entry("/work/report.xls"))).toBe(false);
   });
 
   it("keeps unsupported files and non-files out of Preview", () => {

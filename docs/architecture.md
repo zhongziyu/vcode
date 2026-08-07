@@ -449,6 +449,21 @@ retained rows; reaching a row or column limit stops loading and labels the
 preview as truncated. These limits protect the UI while leaving the original
 remote file untouched.
 
+`.xlsx` workbooks use the same Table Preview component but a Rust workbook
+command. The command reads a fixed 64 MiB-or-smaller SFTP snapshot, performs
+a ZIP entry and expanded-size preflight, then streams every worksheet XML
+cell reference before calamine builds its range. A worksheet whose cell
+coordinates or bounding rectangle exceed the safety budget is rejected
+before range allocation. Parsing runs in `spawn_blocking` so ZIP/XML work
+does not block the async SFTP runtime.
+
+The frontend requests one worksheet page at a time: 512 rows and at most 128
+columns. The workbook result contains sheet names, dimensions, generated
+column labels, and the requested cell strings. Switching sheets starts a new
+generation and discards the old page; scrolling near the bottom requests the
+next row page. Cached formula results may be displayed as values, but vcode
+does not execute formulas, macros, external links, or workbook actions.
+
 ## Delete and Download Tasks
 
 Recursive delete uses SFTP and never invokes `rm -rf`. The UI first requests a
@@ -551,9 +566,9 @@ Changes must preserve these rules:
 
 ## Current Boundaries
 
-There is no Excel workbook viewer, NPY/checkpoint decoder, LSP, notebook
-runtime, Python runner, debugger, extension host, workspace search, file
-watcher, automatic recovery persistence, or Git UI.
+There is no `.xls`, `.xlsb`, or `.ods` workbook viewer, NPY/checkpoint decoder,
+LSP, notebook runtime, Python runner, debugger, extension host, workspace
+search, file watcher, automatic recovery persistence, or Git UI.
 Monaco contributes local editing and syntax services only. A future remote
 capability must remain optional and must not enlarge the baseline connect/open
 path.

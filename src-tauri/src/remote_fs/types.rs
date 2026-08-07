@@ -123,6 +123,35 @@ pub struct RemoteByteRangeRequest {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RemoteWorkbookPreviewRequest {
+    pub path: RemotePath,
+    pub expected_size: u64,
+    pub expected_mtime_ms: Option<i64>,
+    pub max_bytes: u64,
+    pub sheet_index: usize,
+    pub start_row: usize,
+    pub max_rows: usize,
+    pub max_columns: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteWorkbookPreviewResult {
+    pub sheet_names: Vec<String>,
+    pub sheet_index: usize,
+    pub sheet_name: String,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub start_row: usize,
+    pub next_row: usize,
+    pub total_rows: usize,
+    pub total_columns: usize,
+    pub has_next: bool,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub enum FileWindowEncoding {
     Utf8,

@@ -6,12 +6,13 @@
   export let record: PreviewRecord | null = null;
   export let onRetry: () => void | Promise<void> = () => {};
   export let onLoadMore: () => void | Promise<void> = () => {};
+  export let onSelectSheet: (sheetIndex: number) => void | Promise<void> = () => {};
 </script>
 
 {#if record?.kind === "image"}
   <ImagePreview {record} {onRetry} />
 {:else if record?.kind === "table"}
-  <TablePreview {record} {onRetry} {onLoadMore} />
+  <TablePreview {record} {onRetry} {onLoadMore} {onSelectSheet} />
 {:else}
   <div class="preview-empty">Preview unavailable</div>
 {/if}

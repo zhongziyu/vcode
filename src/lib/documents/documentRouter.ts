@@ -3,6 +3,7 @@ import type { PreviewKind } from "../preview/previewTypes";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
 const TABLE_EXTENSIONS = new Set(["csv", "tsv"]);
+const WORKBOOK_EXTENSIONS = new Set(["xlsx"]);
 
 export function previewKindForEntry(entry: RemoteEntry): PreviewKind | null {
   if (entry.metadata.kind !== "file") {
@@ -13,7 +14,13 @@ export function previewKindForEntry(entry: RemoteEntry): PreviewKind | null {
   if (IMAGE_EXTENSIONS.has(extension)) {
     return "image";
   }
-  return TABLE_EXTENSIONS.has(extension) ? "table" : null;
+  return TABLE_EXTENSIONS.has(extension) || WORKBOOK_EXTENSIONS.has(extension)
+    ? "table"
+    : null;
+}
+
+export function isWorkbookEntry(entry: RemoteEntry) {
+  return WORKBOOK_EXTENSIONS.has(remoteFileExtension(entry.name || entry.path));
 }
 
 export function tableDelimiterForEntry(entry: RemoteEntry): "," | "\t" {

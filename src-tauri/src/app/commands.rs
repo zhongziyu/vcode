@@ -14,8 +14,8 @@ use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, Dele
 use crate::remote_fs::download_task::{DownloadTaskCancelToken, DownloadTaskSnapshot};
 use crate::remote_fs::types::{
     DownloadEntryResult, FileWindowRequest, FileWindowResult, OpenFileResult,
-    RemoteByteRangeRequest, RemoteEntry, RemoteMetadata, RemoteSnapshotRequest, SaveRequest,
-    SaveResult,
+    RemoteByteRangeRequest, RemoteEntry, RemoteMetadata, RemoteSnapshotRequest,
+    RemoteWorkbookPreviewRequest, RemoteWorkbookPreviewResult, SaveRequest, SaveResult,
 };
 use crate::ssh::config::{read_ssh_hosts, SshHost};
 use crate::ssh::session::connect_sftp;
@@ -759,6 +759,43 @@ pub async fn read_remote_byte_range(
     drop(sftp);
     drop(connection);
     result
+}
+
+#[tauri::command]
+pub async fn read_xlsx_preview(
+    connection_id: String,
+    request: RemoteWorkbookPreviewRequest,
+    state: State<'_, AppState>,
+) -> Result<RemoteWorkbookPreviewResult, CommandError> {
+    if !request.path.raw.to_ascii_lowercase().ends_with(".xlsx") {
+        return Err(CommandError::RemoteFs {
+            message: "Only .xlsx workbook previews are enabled in this MVP".to_string(),
+        });
+    }
+
+    let snapshot_request = RemoteSnapshotRequest {
+        path: request.path.clone(),
+        expected_size: request.expected_size,
+        expected_mtime_ms: request.expected_mtime_ms,
+        max_bytes: request.max_bytes,
+    };
+    let connection = state
+        .sftp_guard(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
+    let bytes =
+        crate::remote_fs::russh_backend::read_remote_snapshot(&sftp, snapshot_request).await?;
+    drop(sftp);
+    drop(connection);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::remote_fs::workbook_ops::parse_xlsx_preview(bytes, request)
+    })
+    .await
+    .map_err(|error| CommandError::RemoteFs {
+        message: format!("Workbook preview worker failed: {error}"),
+    })?
 }
 
 #[tauri::command]

@@ -279,6 +279,31 @@ export type RemoteByteRangeRequest = {
   maxFileBytes: number;
 };
 
+export type RemoteWorkbookPreviewRequest = {
+  path: { raw: string };
+  expectedSize: number;
+  expectedMtimeMs: number | null;
+  maxBytes: number;
+  sheetIndex: number;
+  startRow: number;
+  maxRows: number;
+  maxColumns: number;
+};
+
+export type RemoteWorkbookPreviewResult = {
+  sheetNames: string[];
+  sheetIndex: number;
+  sheetName: string;
+  columns: string[];
+  rows: string[][];
+  startRow: number;
+  nextRow: number;
+  totalRows: number;
+  totalColumns: number;
+  hasNext: boolean;
+  truncated: boolean;
+};
+
 export type SaveRequest = {
   path: { raw: string };
   text: string;
@@ -464,6 +489,13 @@ export async function readRemoteByteRange(
 ): Promise<Uint8Array> {
   const bytes = await invoke<ArrayBuffer>("read_remote_byte_range", { connectionId, request });
   return new Uint8Array(bytes);
+}
+
+export async function readXlsxPreview(
+  connectionId: string,
+  request: RemoteWorkbookPreviewRequest,
+): Promise<RemoteWorkbookPreviewResult> {
+  return invoke<RemoteWorkbookPreviewResult>("read_xlsx_preview", { connectionId, request });
 }
 
 export async function statPath(connectionId: string, path: string): Promise<RemoteMetadata> {

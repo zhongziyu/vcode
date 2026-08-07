@@ -5,6 +5,7 @@
   export let record: TablePreviewRecord;
   export let onRetry: () => void | Promise<void> = () => {};
   export let onLoadMore: () => void | Promise<void> = () => {};
+  export let onSelectSheet: (sheetIndex: number) => void | Promise<void> = () => {};
 
   const ROW_HEIGHT = 28;
   const OVERSCAN_ROWS = 8;
@@ -45,13 +46,44 @@
   function cellValue(row: string[], index: number) {
     return row[index] ?? "";
   }
+
+  function handleSheetChange(event: Event) {
+    const sheetIndex = Number((event.currentTarget as HTMLSelectElement).value);
+    if (!Number.isInteger(sheetIndex) || sheetIndex === record.sheetIndex) {
+      return;
+    }
+    if (viewport) {
+      viewport.scrollTop = 0;
+      viewport.scrollLeft = 0;
+    }
+    void onSelectSheet(sheetIndex);
+  }
 </script>
 
 <section class="table-preview" aria-label="Table preview">
   <header class="table-preview-toolbar">
-    <span class="table-preview-title">{record.path.split("/").at(-1) ?? record.path}</span>
+    <div class="table-preview-heading">
+      <span class="table-preview-title">{record.path.split("/").at(-1) ?? record.path}</span>
+      {#if record.source === "workbook" && record.sheetNames.length > 0}
+        <select
+          class="table-preview-sheet"
+          title="Worksheet"
+          value={record.sheetIndex ?? 0}
+          disabled={record.phase === "loading"}
+          onchange={handleSheetChange}
+        >
+          {#each record.sheetNames as sheet, index}
+            <option value={index}>{sheet}</option>
+          {/each}
+        </select>
+      {/if}
+    </div>
     <span class="table-preview-meta">
-      {record.rows.length} rows | {record.columns.length} columns | {Math.round(record.loadedBytes / 1024)} KiB
+      {#if record.source === "workbook"}
+        {record.rows.length}/{record.totalRows ?? 0} rows | {record.columns.length}/{record.totalColumns ?? 0} columns
+      {:else}
+        {record.rows.length} rows | {record.columns.length} columns | {Math.round(record.loadedBytes / 1024)} KiB
+      {/if}
       {#if record.truncated} | Preview limit reached{/if}
     </span>
   </header>
@@ -134,8 +166,25 @@
     white-space: nowrap;
   }
 
+  .table-preview-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
   .table-preview-title {
     color: #cccccc;
+    font-size: 12px;
+  }
+
+  .table-preview-sheet {
+    width: min(180px, 30vw);
+    height: 24px;
+    border: 1px solid #454545;
+    border-radius: 3px;
+    color: #cccccc;
+    background: #1f1f1f;
     font-size: 12px;
   }
 

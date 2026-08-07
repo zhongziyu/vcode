@@ -22,6 +22,7 @@ export type ImagePreviewRecord = {
 };
 
 export type TableDelimiter = "," | "\t";
+export type TableSource = "delimited" | "workbook";
 
 export type TablePreviewRecord = {
   kind: "table";
@@ -30,15 +31,21 @@ export type TablePreviewRecord = {
   metadata: RemoteMetadata;
   phase: "loading" | "ready" | "failed";
   requestGeneration: number;
+  source: TableSource;
   delimiter: TableDelimiter;
   columns: string[];
   rows: string[][];
-  parserState: DelimitedParserState;
+  parserState: DelimitedParserState | null;
   nextOffset: number;
+  nextRow: number;
   loadedBytes: number;
   hasMore: boolean;
   truncated: boolean;
   error: string;
+  sheetNames: string[];
+  sheetIndex: number | null;
+  totalRows: number | null;
+  totalColumns: number | null;
 };
 
 export type PreviewRecord = ImagePreviewRecord | TablePreviewRecord;

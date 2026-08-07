@@ -55,6 +55,19 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
   const readRemoteByteRange = vi.fn(async () =>
     new TextEncoder().encode("name,score\na,1\nb,2\n"));
+  const readXlsxPreview = vi.fn(async () => ({
+    sheetNames: ["Sheet1"],
+    sheetIndex: 0,
+    sheetName: "Sheet1",
+    columns: ["A", "B"],
+    rows: [["name", "score"], ["a", "1"]],
+    startRow: 0,
+    nextRow: 2,
+    totalRows: 2,
+    totalColumns: 2,
+    hasNext: false,
+    truncated: false,
+  }));
   const createObjectUrl = vi.fn(() => "blob:image-1");
   const revokeObjectUrl = vi.fn();
   const options: PreviewWorkspaceControllerOptions = {
@@ -69,6 +82,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     statPath,
     readRemoteSnapshot,
     readRemoteByteRange,
+    readXlsxPreview,
     createObjectUrl,
     revokeObjectUrl,
     setStatus: (message) => statuses.push(message),
@@ -83,6 +97,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     statPath,
     readRemoteSnapshot,
     readRemoteByteRange,
+    readXlsxPreview,
     createObjectUrl,
     revokeObjectUrl,
     get fileWorkspace(): FileWorkspaceState {
@@ -182,6 +197,56 @@ describe("previewWorkspaceController", () => {
     expect(readRemoteByteRange).toHaveBeenNthCalledWith(2, "conn-1", expect.objectContaining({
       offset: 12,
       expectedSize: 19,
+    }));
+  });
+
+  it("loads workbook rows and switches worksheets", async () => {
+    const readXlsxPreview = vi.fn()
+      .mockResolvedValueOnce({
+        sheetNames: ["Input", "Output"],
+        sheetIndex: 0,
+        sheetName: "Input",
+        columns: ["A", "B"],
+        rows: [["x", "1"]],
+        startRow: 0,
+        nextRow: 1,
+        totalRows: 1,
+        totalColumns: 2,
+        hasNext: false,
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        sheetNames: ["Input", "Output"],
+        sheetIndex: 1,
+        sheetName: "Output",
+        columns: ["A"],
+        rows: [["done"]],
+        startRow: 0,
+        nextRow: 1,
+        totalRows: 1,
+        totalColumns: 1,
+        hasNext: false,
+        truncated: false,
+      });
+    const app = harness({ readXlsxPreview });
+
+    expect(await app.controller.openWorkbook(entry("/work/data.xlsx"))).toBe(true);
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      source: "workbook",
+      sheetNames: ["Input", "Output"],
+      sheetIndex: 0,
+      rows: [["x", "1"]],
+    });
+
+    expect(await app.controller.selectSheet(1, sessionId)).toBe(true);
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      sheetIndex: 1,
+      rows: [["done"]],
+    });
+    expect(readXlsxPreview).toHaveBeenNthCalledWith(2, "conn-1", expect.objectContaining({
+      sheetIndex: 1,
+      startRow: 0,
     }));
   });
 

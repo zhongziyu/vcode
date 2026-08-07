@@ -3,6 +3,8 @@ import type {
   RemoteEntry,
   RemoteMetadata,
   RemoteSnapshotRequest,
+  RemoteWorkbookPreviewRequest,
+  RemoteWorkbookPreviewResult,
 } from "../api/api";
 import { commandErrorMessage } from "../api/commandError";
 import { updateFileSessionMetadata, type FileSession } from "../active-file/fileSession";
@@ -19,10 +21,12 @@ import type {
   PreviewRecord,
   TableDelimiter,
   TablePreviewRecord,
+  TableSource,
   PreviewWorkspaceState,
 } from "./previewTypes";
 
 export const MAX_IMAGE_PREVIEW_BYTES = 64 * 1024 * 1024;
+export const MAX_WORKBOOK_PREVIEW_BYTES = 64 * 1024 * 1024;
 export const MAX_TABLE_PREVIEW_BYTES = 256 * 1024 * 1024;
 export const TABLE_PREVIEW_CHUNK_BYTES = 256 * 1024;
 export const MAX_TABLE_ROWS = 20_000;
@@ -49,6 +53,10 @@ export type PreviewWorkspaceControllerOptions = {
     connectionId: string,
     request: RemoteByteRangeRequest,
   ) => Promise<Uint8Array>;
+  readXlsxPreview: (
+    connectionId: string,
+    request: RemoteWorkbookPreviewRequest,
+  ) => Promise<RemoteWorkbookPreviewResult>;
   createObjectUrl: (bytes: Uint8Array, mimeType: ImageMimeType) => string;
   revokeObjectUrl: (objectUrl: string) => void;
   setStatus: (message: string) => void;
@@ -126,6 +134,25 @@ export function createPreviewWorkspaceController(
     );
   }
 
+  async function openWorkbook(entry: RemoteEntry) {
+    const connection = options.getConnection();
+    if (!connection.connectionId || connection.busy) {
+      options.setStatus(connection.connectionId ? "Busy" : "Not connected");
+      return false;
+    }
+
+    const opened = options.fileController.openPreviewEntry(entry);
+    const existing = getWorkspace().recordsBySessionId[opened.sessionId];
+    if (existing?.kind === "table" && existing.path === entry.path && existing.phase !== "failed") {
+      options.setStatus(existing.phase === "ready"
+        ? `Previewing ${entry.name}`
+        : `Loading ${entry.name}`);
+      return true;
+    }
+
+    return loadWorkbook(opened.sessionId, connection.connectionId, entry.path, entry.metadata, 0);
+  }
+
   async function reload(sessionId = options.getActiveSessionId()) {
     const session = options.getSession(sessionId);
     const connection = options.getConnection();
@@ -144,6 +171,15 @@ export function createPreviewWorkspaceController(
     }
     const record = getWorkspace().recordsBySessionId[sessionId];
     if (record?.kind === "table") {
+      if (record.source === "workbook") {
+        return loadWorkbook(
+          sessionId,
+          connection.connectionId,
+          session.path,
+          session.metadata,
+          record.sheetIndex ?? 0,
+        );
+      }
       return loadTable(
         sessionId,
         connection.connectionId,
@@ -276,15 +312,21 @@ export function createPreviewWorkspaceController(
       metadata: initialMetadata,
       phase: "loading",
       requestGeneration: generation,
+      source: "delimited",
       delimiter,
       columns: [],
       rows: [],
       parserState: createDelimitedParserState(),
       nextOffset: 0,
+      nextRow: 0,
       loadedBytes: 0,
       hasMore: true,
       truncated: false,
       error: "",
+      sheetNames: [],
+      sheetIndex: null,
+      totalRows: null,
+      totalColumns: null,
     }, generation);
     setActiveStatus(sessionId, `Loading ${path}`);
 
@@ -300,6 +342,64 @@ export function createPreviewWorkspaceController(
         updateFileSessionMetadata(session, metadata));
       updateRecord(sessionId, generation, (record) => ({ ...record, metadata }));
       return readTableChunk(sessionId, connectionId, path, metadata, generation);
+    } catch (error) {
+      return failTableLoad(sessionId, connectionId, path, generation, error);
+    }
+  }
+
+  async function loadWorkbook(
+    sessionId: FileSessionId,
+    connectionId: string,
+    path: string,
+    initialMetadata: RemoteMetadata,
+    sheetIndex: number,
+  ) {
+    const generation = getWorkspace().generation + 1;
+    replaceRecord(sessionId, {
+      kind: "table",
+      sessionId,
+      path,
+      metadata: initialMetadata,
+      phase: "loading",
+      requestGeneration: generation,
+      source: "workbook",
+      delimiter: ",",
+      columns: [],
+      rows: [],
+      parserState: null,
+      nextOffset: 0,
+      nextRow: 0,
+      loadedBytes: 0,
+      hasMore: true,
+      truncated: false,
+      error: "",
+      sheetNames: [],
+      sheetIndex,
+      totalRows: null,
+      totalColumns: null,
+    }, generation);
+    setActiveStatus(sessionId, `Loading ${path}`);
+
+    try {
+      const metadata = await options.statPath(connectionId, path);
+      if (!isRequestCurrent(sessionId, connectionId, path, generation)) {
+        return false;
+      }
+      if (metadata.size > MAX_WORKBOOK_PREVIEW_BYTES) {
+        throw new Error("Workbook preview is limited to 64 MiB");
+      }
+      options.fileController.updateSession(sessionId, (session) =>
+        updateFileSessionMetadata(session, metadata));
+      updateRecord(sessionId, generation, (record) => ({ ...record, metadata }));
+      return readWorkbookPage(
+        sessionId,
+        connectionId,
+        path,
+        metadata,
+        generation,
+        sheetIndex,
+        0,
+      );
     } catch (error) {
       return failTableLoad(sessionId, connectionId, path, generation, error);
     }
@@ -327,6 +427,26 @@ export function createPreviewWorkspaceController(
     }
 
     const generation = getWorkspace().generation + 1;
+    if (record.source === "workbook") {
+      updateRecord(sessionId, record.requestGeneration, (current) => ({
+        ...current,
+        phase: "loading",
+        requestGeneration: generation,
+      }));
+      setWorkspace({
+        ...getWorkspace(),
+        generation,
+      });
+      return readWorkbookPage(
+        sessionId,
+        connection.connectionId,
+        session.path,
+        record.metadata,
+        generation,
+        record.sheetIndex ?? 0,
+        record.nextRow,
+      );
+    }
     updateRecord(sessionId, record.requestGeneration, (current) => ({
       ...current,
       phase: "loading",
@@ -337,6 +457,39 @@ export function createPreviewWorkspaceController(
       generation,
     });
     return readTableChunk(sessionId, connection.connectionId, session.path, record.metadata, generation);
+  }
+
+  async function selectSheet(
+    sheetIndex: number,
+    sessionId = options.getActiveSessionId(),
+  ) {
+    const connection = options.getConnection();
+    const session = options.getSession(sessionId);
+    const record = getWorkspace().recordsBySessionId[sessionId];
+    if (
+      !session
+      || session.mode !== "preview"
+      || !session.path
+      || !session.metadata
+      || !connection.connectionId
+      || connection.busy
+      || record?.kind !== "table"
+      || record.source !== "workbook"
+      || sheetIndex < 0
+      || sheetIndex >= record.sheetNames.length
+    ) {
+      if (connection.connectionId && connection.busy) {
+        options.setStatus("Busy");
+      }
+      return false;
+    }
+    return loadWorkbook(
+      sessionId,
+      connection.connectionId,
+      session.path,
+      session.metadata,
+      sheetIndex,
+    );
   }
 
   async function readTableChunk(
@@ -372,7 +525,7 @@ export function createPreviewWorkspaceController(
       tableDecoders.set(sessionId, decoder);
       const text = decoder.decode(bytes, { stream: hasMore });
       const parsed = consumeDelimitedText(
-        record.parserState,
+        record.parserState ?? createDelimitedParserState(),
         text,
         record.delimiter,
         !hasMore,
@@ -388,6 +541,46 @@ export function createPreviewWorkspaceController(
       if (next?.kind === "table" && !next.hasMore) {
         tableDecoders.delete(sessionId);
       }
+      setActiveStatus(sessionId, next?.kind === "table"
+        ? `Previewing ${path} | ${next.rows.length} rows`
+        : `Previewing ${path}`);
+      return true;
+    } catch (error) {
+      return failTableLoad(sessionId, connectionId, path, generation, error);
+    }
+  }
+
+  async function readWorkbookPage(
+    sessionId: FileSessionId,
+    connectionId: string,
+    path: string,
+    metadata: RemoteMetadata,
+    generation: number,
+    sheetIndex: number,
+    startRow: number,
+  ) {
+    try {
+      const result = await options.readXlsxPreview(connectionId, {
+        path: { raw: path },
+        expectedSize: metadata.size,
+        expectedMtimeMs: metadata.mtimeMs,
+        maxBytes: MAX_WORKBOOK_PREVIEW_BYTES,
+        sheetIndex,
+        startRow,
+        maxRows: 512,
+        maxColumns: MAX_TABLE_COLUMNS,
+      });
+      if (!isRequestCurrent(sessionId, connectionId, path, generation)) {
+        return false;
+      }
+      const updated = updateRecord(sessionId, generation, (current) =>
+        current.kind === "table" && current.source === "workbook"
+          ? applyWorkbookPage(current, result)
+          : current);
+      if (!updated) {
+        return false;
+      }
+      const next = getWorkspace().recordsBySessionId[sessionId];
       setActiveStatus(sessionId, next?.kind === "table"
         ? `Previewing ${path} | ${next.rows.length} rows`
         : `Previewing ${path}`);
@@ -513,8 +706,10 @@ export function createPreviewWorkspaceController(
   return {
     openImage,
     openTable,
+    openWorkbook,
     reload,
     loadMore,
+    selectSheet,
     renamePath,
     removeSessions,
     reset,
@@ -570,5 +765,25 @@ function applyParsedTableRows(
     loadedBytes: record.loadedBytes + bytesRead,
     hasMore: !truncated && hasMore,
     truncated,
+  };
+}
+
+function applyWorkbookPage(
+  record: TablePreviewRecord,
+  result: RemoteWorkbookPreviewResult,
+): TablePreviewRecord {
+  return {
+    ...record,
+    phase: "ready",
+    columns: result.columns,
+    rows: [...record.rows, ...result.rows].slice(0, MAX_TABLE_ROWS),
+    parserState: null,
+    nextRow: result.nextRow,
+    hasMore: result.hasNext && record.rows.length + result.rows.length < MAX_TABLE_ROWS,
+    truncated: result.truncated || record.rows.length + result.rows.length > MAX_TABLE_ROWS,
+    sheetNames: result.sheetNames,
+    sheetIndex: result.sheetIndex,
+    totalRows: result.totalRows,
+    totalColumns: result.totalColumns,
   };
 }

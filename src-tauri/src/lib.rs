@@ -57,6 +57,7 @@ pub fn run() {
             app::commands::read_file_window,
             app::commands::read_remote_byte_range,
             app::commands::read_remote_snapshot,
+            app::commands::read_xlsx_preview,
             app::commands::stat_path,
             app::commands::save_file,
             app::commands::start_terminal,
