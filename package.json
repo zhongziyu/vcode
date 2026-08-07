@@ -4,11 +4,11 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY GIO_USE_PROXY_RESOLVER=gnome GSETTINGS_BACKEND=memory NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost vite --host 127.0.0.1",
+    "dev": "node scripts/clean-env.mjs vite --host 127.0.0.1",
     "build": "vite build",
     "test": "vitest run",
     "preview": "vite preview",
-    "tauri": "env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY GIO_USE_PROXY_RESOLVER=gnome GSETTINGS_BACKEND=memory NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost tauri"
+    "tauri": "node scripts/clean-env.mjs tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

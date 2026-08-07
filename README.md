@@ -1,7 +1,7 @@
 # vcode
 
 vcode is a lightweight, SSH-first desktop workbench for editing files on remote
-Linux servers. It reuses the local OpenSSH configuration and keeps the normal
+Linux servers. It resolves hosts from the local OpenSSH configuration and keeps the normal
 file workflow local, without installing a VS Code server, extension host, or
 project indexer on the remote machine.
 
@@ -12,8 +12,10 @@ platform.
 
 ### Remote workspace
 
-- Lists concrete host aliases from `~/.ssh/config`; authentication, keys,
-  jump hosts, agents, and connection behavior are delegated to OpenSSH.
+- Lists concrete host aliases from `~/.ssh/config`; HostName, User, Port, and
+  IdentityFile are resolved through `ssh -G`. SSH keys, the local SSH agent,
+  and known_hosts are handled by the native Russh client. ProxyJump and
+  ProxyCommand are not yet supported.
 - Connects through SFTP and browses directories lazily.
 - Supports expandable tree rows, keyboard navigation, direct folder entry, and
   a resizable file-tree pane.
@@ -89,7 +91,7 @@ Install dependencies and start the desktop app:
 
 ```sh
 npm ci
-npm run tauri dev
+npm run tauri -- dev
 ```
 
 Run the main verification commands:
@@ -97,6 +99,7 @@ Run the main verification commands:
 ```sh
 npm test
 npm run build
+npm run tauri -- build
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 ```

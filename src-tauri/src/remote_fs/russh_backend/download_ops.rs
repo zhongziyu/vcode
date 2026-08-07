@@ -2,9 +2,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use futures_util::{pin_mut, StreamExt};
-use openssh_sftp_client::file::TokioCompatFile;
-use openssh_sftp_client::Sftp;
+use russh_sftp::client::error::Error as SftpError;
+use russh_sftp::client::SftpSession;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::app::errors::CommandError;
@@ -36,7 +35,7 @@ struct DownloadTaskObserver<'a> {
 }
 
 pub async fn download_entry(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     path: &str,
     host_alias: &str,
 ) -> Result<DownloadEntryResult, CommandError> {
@@ -86,7 +85,7 @@ pub async fn download_entry(
 }
 
 pub async fn run_download_task<F>(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     task_id: String,
     connection_id: String,
     path: String,
@@ -143,7 +142,7 @@ where
 }
 
 async fn run_download_task_inner(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     remote_path: &str,
     name: &str,
     host_alias: &str,
@@ -214,7 +213,7 @@ async fn run_download_task_inner(
 }
 
 async fn download_directory_recursive(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     remote_root: &str,
     local_root: &Path,
     summary: &mut DownloadSummary,
@@ -230,18 +229,13 @@ async fn download_directory_recursive(
             return Ok(false);
         }
 
-        let mut fs = sftp.fs();
-        let dir = fs
-            .open_dir(Path::new(&remote_dir))
+        let read_dir = sftp
+            .read_dir(&remote_dir)
             .await
             .map_err(|error| download_sftp_error("read folder", &remote_dir, error))?;
-        let read_dir = dir.read_dir();
-        pin_mut!(read_dir);
 
-        while let Some(entry) = read_dir.next().await {
-            let entry =
-                entry.map_err(|error| download_sftp_error("read folder", &remote_dir, error))?;
-            let name = entry.filename().to_string_lossy().to_string();
+        for entry in read_dir {
+            let name = entry.file_name();
 
             if name == "." || name == ".." {
                 continue;
@@ -296,7 +290,7 @@ async fn download_directory_recursive(
 }
 
 async fn copy_remote_file_to_unique_path(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     remote_path: &str,
     local_parent: &Path,
     remote_name: &str,
@@ -351,18 +345,16 @@ async fn copy_remote_file_to_unique_path(
 }
 
 async fn copy_remote_file_to_open_local(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     remote_path: &str,
     mut local_file: tokio::fs::File,
     mut observer: Option<&mut DownloadTaskObserver<'_>>,
 ) -> Result<Option<u64>, CommandError> {
     let remote_file = sftp
-        .options()
-        .read(true)
-        .open(Path::new(remote_path))
+        .open(remote_path)
         .await
         .map_err(|error| download_sftp_error("open file", remote_path, error))?;
-    let remote_file = TokioCompatFile::new(remote_file);
+    let remote_file = remote_file;
     tokio::pin!(remote_file);
 
     if let Some(observer) = observer.as_deref_mut() {
@@ -509,12 +501,11 @@ fn create_local_dir_all(path: &Path) -> Result<(), CommandError> {
 }
 
 async fn symlink_metadata_for_download(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     path: &str,
 ) -> Result<RemoteMetadata, CommandError> {
-    let mut fs = sftp.fs();
     Ok(metadata_to_remote(
-        fs.symlink_metadata(Path::new(path))
+        sftp.symlink_metadata(path)
             .await
             .map_err(|error| download_sftp_error("inspect entry", path, error))?,
     ))
@@ -569,11 +560,7 @@ fn numbered_local_name(name: &str, index: u32) -> String {
     format!("{name}-{index}")
 }
 
-fn download_sftp_error(
-    action: &str,
-    path: &str,
-    error: openssh_sftp_client::Error,
-) -> CommandError {
+fn download_sftp_error(action: &str, path: &str, error: SftpError) -> CommandError {
     remote_fs_error(format!(
         "Download failed for {path}: {action}: {}",
         concise_sftp_error(&error)

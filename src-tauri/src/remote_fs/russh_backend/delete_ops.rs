@@ -1,8 +1,6 @@
-use std::path::Path;
 use std::sync::Arc;
 
-use futures_util::{pin_mut, StreamExt};
-use openssh_sftp_client::Sftp;
+use russh_sftp::client::SftpSession;
 
 use crate::app::errors::CommandError;
 use crate::remote_fs::delete_task::{
@@ -15,19 +13,21 @@ use super::errors::{delete_sftp_error, remote_fs_error};
 use super::metadata_to_remote;
 use super::path::{join_remote_path, normalized_delete_task_path, split_remote_child_path};
 
-pub async fn delete_entry(sftp: &Arc<Sftp>, path: &str) -> Result<RemoteEntry, CommandError> {
+pub async fn delete_entry(
+    sftp: &Arc<SftpSession>,
+    path: &str,
+) -> Result<RemoteEntry, CommandError> {
     let (parent, name) = split_remote_child_path(path)?;
     let target_path = join_remote_path(&parent, &name);
-    let mut fs = sftp.fs();
     let metadata = metadata_to_remote(
-        fs.symlink_metadata(Path::new(&target_path))
+        sftp.symlink_metadata(&target_path)
             .await
             .map_err(|error| delete_sftp_error("inspect entry", &target_path, error))?,
     );
 
     match metadata.kind {
         RemoteFileKind::File | RemoteFileKind::Symlink => {
-            fs.remove_file(Path::new(&target_path))
+            sftp.remove_file(&target_path)
                 .await
                 .map_err(|error| delete_sftp_error("delete file", &target_path, error))?;
         }
@@ -55,7 +55,7 @@ fn direct_directory_delete_error(path: &str) -> CommandError {
 }
 
 pub async fn run_delete_task_scan<F>(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     task_id: String,
     connection_id: String,
     path: String,
@@ -112,7 +112,7 @@ where
 }
 
 pub async fn run_delete_task_execution<F>(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     mut snapshot: DeleteTaskSnapshot,
     cancel_token: DeleteTaskCancelToken,
     mut emit_snapshot: F,
@@ -157,7 +157,7 @@ where
 }
 
 async fn delete_directory_recursive_for_task<F>(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     root_path: &str,
     cancel_token: &DeleteTaskCancelToken,
     snapshot: &mut DeleteTaskSnapshot,
@@ -191,22 +191,17 @@ where
                     RemoteFileKind::Directory => {
                         stack.push(DeleteVisit::RemoveDirectory(path.clone()));
 
-                        let mut fs = sftp.fs();
-                        let dir = fs
-                            .open_dir(Path::new(&path))
+                        let read_dir = sftp
+                            .read_dir(&path)
                             .await
                             .map_err(|error| delete_sftp_error("read folder", &path, error))?;
-                        let read_dir = dir.read_dir();
-                        pin_mut!(read_dir);
 
-                        while let Some(entry) = read_dir.next().await {
+                        for entry in read_dir {
                             if cancel_token.is_cancel_requested() {
                                 return Ok(false);
                             }
 
-                            let entry = entry
-                                .map_err(|error| delete_sftp_error("read folder", &path, error))?;
-                            let name = entry.filename().to_string_lossy().to_string();
+                            let name = entry.file_name();
 
                             if name == "." || name == ".." {
                                 continue;
@@ -235,7 +230,7 @@ where
 }
 
 async fn scan_delete_task_preview<F>(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     root_path: &str,
     cancel_token: &DeleteTaskCancelToken,
     snapshot: &mut DeleteTaskSnapshot,
@@ -255,21 +250,17 @@ where
         )));
     }
 
-    let mut fs = sftp.fs();
-    let dir = fs
-        .open_dir(Path::new(root_path))
+    let read_dir = sftp
+        .read_dir(root_path)
         .await
         .map_err(|error| delete_sftp_error("read folder", root_path, error))?;
-    let read_dir = dir.read_dir();
-    pin_mut!(read_dir);
 
-    while let Some(entry) = read_dir.next().await {
+    for entry in read_dir {
         if cancel_token.is_cancel_requested() {
             return Ok(None);
         }
 
-        let entry = entry.map_err(|error| delete_sftp_error("read folder", root_path, error))?;
-        let name = entry.filename().to_string_lossy().to_string();
+        let name = entry.file_name();
 
         if name == "." || name == ".." {
             continue;
@@ -304,32 +295,27 @@ where
 }
 
 async fn run_delete_plan_action(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     action: &DeletePlanAction,
 ) -> Result<(), CommandError> {
     match action {
-        DeletePlanAction::RemoveFileLike(path) => {
-            let mut fs = sftp.fs();
-            fs.remove_file(Path::new(path))
-                .await
-                .map_err(|error| delete_sftp_error("delete file", path, error))
-        }
-        DeletePlanAction::RemoveDirectory(path) => {
-            let mut fs = sftp.fs();
-            fs.remove_dir(Path::new(path))
-                .await
-                .map_err(|error| delete_sftp_error("delete folder", path, error))
-        }
+        DeletePlanAction::RemoveFileLike(path) => sftp
+            .remove_file(path)
+            .await
+            .map_err(|error| delete_sftp_error("delete file", path, error)),
+        DeletePlanAction::RemoveDirectory(path) => sftp
+            .remove_dir(path)
+            .await
+            .map_err(|error| delete_sftp_error("delete folder", path, error)),
     }
 }
 
 async fn symlink_metadata_for_delete(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     path: &str,
 ) -> Result<RemoteMetadata, CommandError> {
-    let mut fs = sftp.fs();
     Ok(metadata_to_remote(
-        fs.symlink_metadata(Path::new(path))
+        sftp.symlink_metadata(path)
             .await
             .map_err(|error| delete_sftp_error("inspect entry", path, error))?,
     ))

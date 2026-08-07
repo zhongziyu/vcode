@@ -1,7 +1,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use futures_util::future::join_all;
-use openssh_sftp_client::Sftp;
+use russh_sftp::client::SftpSession;
 use tauri::async_runtime::JoinHandle;
 use tokio::{sync::RwLock, time::timeout};
 
@@ -21,7 +21,7 @@ const DISCONNECT_TASK_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct AppState {
-    connections: ConnectionManager<Sftp>,
+    connections: ConnectionManager<SftpSession>,
     pub connect_attempts: RwLock<HashMap<String, ConnectAttemptState>>,
     pub delete_tasks: RwLock<HashMap<String, DeleteTaskState>>,
     pub download_tasks: RwLock<HashMap<String, DownloadTaskState>>,
@@ -68,7 +68,7 @@ impl AppState {
             .map(|_| ())
     }
 
-    pub async fn finish_connection(&self, id: &str, sftp: Sftp) -> bool {
+    pub async fn finish_connection(&self, id: &str, sftp: SftpSession) -> bool {
         self.connections.finish_connect(id, sftp).await.is_some()
     }
 
@@ -76,7 +76,7 @@ impl AppState {
         self.connections.cancel_connect(id).await
     }
 
-    pub async fn sftp_guard(&self, id: &str) -> Option<OpenConnectionGuard<'_, Sftp>> {
+    pub async fn sftp_guard(&self, id: &str) -> Option<OpenConnectionGuard<'_, SftpSession>> {
         self.connections.open_guard(id).await
     }
 
@@ -142,7 +142,7 @@ impl AppState {
         false
     }
 
-    pub async fn complete_connect_attempt(&self, id: &str, sftp: Sftp) -> bool {
+    pub async fn complete_connect_attempt(&self, id: &str, sftp: SftpSession) -> bool {
         if self.connect_attempts.write().await.remove(id).is_none() {
             return false;
         }
@@ -175,7 +175,7 @@ impl AppState {
         &self,
         snapshot: DeleteTaskSnapshot,
         cancel_token: DeleteTaskCancelToken,
-    ) -> Option<OpenConnectionGuard<'_, Sftp>> {
+    ) -> Option<OpenConnectionGuard<'_, SftpSession>> {
         let connection = self.connections.open_guard(&snapshot.connection_id).await?;
         self.insert_delete_task(snapshot, cancel_token).await;
         Some(connection)
@@ -303,7 +303,7 @@ impl AppState {
         &self,
         snapshot: DownloadTaskSnapshot,
         cancel_token: DownloadTaskCancelToken,
-    ) -> Option<(OpenConnectionGuard<'_, Sftp>, String)> {
+    ) -> Option<(OpenConnectionGuard<'_, SftpSession>, String)> {
         let connection = self.connections.open_guard(&snapshot.connection_id).await?;
         let host_alias = connection.host_alias().to_string();
         self.insert_download_task(snapshot, cancel_token).await;

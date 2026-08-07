@@ -359,7 +359,7 @@ pub async fn list_dir(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
 
-    let result = crate::remote_fs::openssh_backend::list_dir(&sftp, &path).await;
+    let result = crate::remote_fs::russh_backend::list_dir(&sftp, &path).await;
     drop(sftp);
     drop(connection);
     result
@@ -378,7 +378,7 @@ pub async fn create_file(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
 
-    let result = crate::remote_fs::openssh_backend::create_file(&sftp, &parent, &name).await;
+    let result = crate::remote_fs::russh_backend::create_file(&sftp, &parent, &name).await;
     drop(sftp);
     drop(connection);
     result
@@ -397,7 +397,7 @@ pub async fn create_dir(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
 
-    let result = crate::remote_fs::openssh_backend::create_dir(&sftp, &parent, &name).await;
+    let result = crate::remote_fs::russh_backend::create_dir(&sftp, &parent, &name).await;
     drop(sftp);
     drop(connection);
     result
@@ -416,7 +416,7 @@ pub async fn rename_entry(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
 
-    let result = crate::remote_fs::openssh_backend::rename_entry(&sftp, &path, &new_name).await;
+    let result = crate::remote_fs::russh_backend::rename_entry(&sftp, &path, &new_name).await;
     drop(sftp);
     drop(connection);
     result
@@ -434,7 +434,7 @@ pub async fn delete_entry(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
 
-    let result = crate::remote_fs::openssh_backend::delete_entry(&sftp, &path).await;
+    let result = crate::remote_fs::russh_backend::delete_entry(&sftp, &path).await;
     drop(sftp);
     drop(connection);
     result
@@ -453,7 +453,7 @@ pub async fn download_entry(
     let sftp = connection.resource();
     let host_alias = connection.host_alias().to_string();
 
-    let result = crate::remote_fs::openssh_backend::download_entry(&sftp, &path, &host_alias).await;
+    let result = crate::remote_fs::russh_backend::download_entry(&sftp, &path, &host_alias).await;
     drop(sftp);
     drop(connection);
     result
@@ -482,7 +482,7 @@ pub async fn start_download_entry(
     let connection_id_for_run = connection_id.clone();
     let path_for_run = path.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        crate::remote_fs::openssh_backend::run_download_task(
+        crate::remote_fs::russh_backend::run_download_task(
             &task_sftp,
             task_id_for_run,
             connection_id_for_run,
@@ -564,7 +564,7 @@ pub async fn start_delete_entry(
     let connection_id_for_run = connection_id.clone();
     let path_for_run = path.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        crate::remote_fs::openssh_backend::run_delete_task_scan(
+        crate::remote_fs::russh_backend::run_delete_task_scan(
             &task_sftp,
             task_id_for_run,
             connection_id_for_run,
@@ -621,7 +621,7 @@ pub async fn confirm_delete_task(
     let snapshot_tx = spawn_delete_task_snapshot_updater(app);
     let task_id_for_handle = task_id.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        crate::remote_fs::openssh_backend::run_delete_task_execution(
+        crate::remote_fs::russh_backend::run_delete_task_execution(
             &sftp,
             snapshot,
             cancel_token,
@@ -693,7 +693,7 @@ pub async fn open_file(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
 
-    let result = crate::remote_fs::openssh_backend::open_file(&sftp, &path).await;
+    let result = crate::remote_fs::russh_backend::open_file(&sftp, &path).await;
     drop(sftp);
     drop(connection);
     result
@@ -711,7 +711,7 @@ pub async fn read_file_window(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
 
-    let result = crate::remote_fs::openssh_backend::read_file_window(&sftp, request).await;
+    let result = crate::remote_fs::russh_backend::read_file_window(&sftp, request).await;
     drop(sftp);
     drop(connection);
     result
@@ -729,7 +729,7 @@ pub async fn stat_path(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
 
-    let result = crate::remote_fs::openssh_backend::stat_path(&sftp, &path).await;
+    let result = crate::remote_fs::russh_backend::stat_path(&sftp, &path).await;
     drop(sftp);
     drop(connection);
     result
@@ -747,7 +747,7 @@ pub async fn save_file(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
 
-    let result = crate::remote_fs::openssh_backend::save_file(&sftp, request).await;
+    let result = crate::remote_fs::russh_backend::save_file(&sftp, request).await;
     drop(sftp);
     drop(connection);
     result

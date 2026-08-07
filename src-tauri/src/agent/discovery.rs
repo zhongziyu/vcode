@@ -506,8 +506,8 @@ mod tests {
             "__VCODE_CODEX_FOUND__=1\n__VCODE_CODEX_PATH__=/usr/bin/codex\n__VCODE_CODEX_APP_SERVER__=0\n__VCODE_CODEX_ERROR__=/usr/bin/env: node: No such file or directory\n",
         );
 
-        assert_eq!(detection.found, true);
-        assert_eq!(detection.app_server_supported, false);
+        assert!(detection.found);
+        assert!(!detection.app_server_supported);
         assert_eq!(
             detection.error,
             Some("/usr/bin/env: node: No such file or directory".to_string())

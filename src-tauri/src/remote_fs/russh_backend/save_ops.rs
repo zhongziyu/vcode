@@ -1,8 +1,8 @@
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use openssh_sftp_client::metadata::Permissions;
-use openssh_sftp_client::Sftp;
+use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::FileAttributes;
+use tokio::io::AsyncWriteExt;
 
 use crate::app::errors::CommandError;
 use crate::remote_fs::types::{
@@ -13,10 +13,12 @@ use crate::remote_fs::types::{
 use super::errors::remote_fs_error;
 use super::metadata_to_remote;
 
-pub async fn save_file(sftp: &Arc<Sftp>, request: SaveRequest) -> Result<SaveResult, CommandError> {
+pub async fn save_file(
+    sftp: &Arc<SftpSession>,
+    request: SaveRequest,
+) -> Result<SaveResult, CommandError> {
     let path = request.path.raw;
-    let mut fs = sftp.fs();
-    let current_metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
+    let current_metadata = metadata_to_remote(sftp.metadata(&path).await?);
 
     if !matches!(current_metadata.kind, RemoteFileKind::File) {
         return Err(remote_fs_error(format!("{path} is not a regular file")));
@@ -27,39 +29,43 @@ pub async fn save_file(sftp: &Arc<Sftp>, request: SaveRequest) -> Result<SaveRes
     {
         return Err(CommandError::Conflict {
             message: format!("{path} changed on the remote host; reload before saving"),
-            details: crate::remote_fs::types::SaveConflictDetails {
+            details: Box::new(crate::remote_fs::types::SaveConflictDetails {
                 expected_metadata: request.expected_metadata.clone(),
                 current_metadata: current_metadata.clone(),
-            },
+            }),
         });
     }
 
     let bytes = encode_text(&request.text, &request.encoding, &request.line_ending)?;
     let temp_path = temporary_path_for(&path)?;
-    if let Err(error) = fs.write(temp_path.as_path(), &bytes).await {
-        let _ = fs.remove_file(temp_path.as_path()).await;
+    let mut temp_file = match sftp.create(&temp_path).await {
+        Ok(file) => file,
+        Err(error) => return Err(error.into()),
+    };
+    if let Err(error) = temp_file.write_all(&bytes).await {
+        let _ = sftp.remove_file(&temp_path).await;
+        return Err(error.into());
+    }
+    if let Err(error) = temp_file.shutdown().await {
+        let _ = sftp.remove_file(&temp_path).await;
         return Err(error.into());
     }
 
     if let Some(permissions) = request.expected_metadata.permissions {
-        if let Err(error) = fs
-            .set_permissions(
-                temp_path.as_path(),
-                Permissions::from((permissions & 0o7777) as u16),
-            )
-            .await
-        {
-            let _ = fs.remove_file(temp_path.as_path()).await;
+        let mut metadata = FileAttributes::empty();
+        metadata.permissions = Some(permissions & 0o7777);
+        if let Err(error) = sftp.set_metadata(&temp_path, metadata).await {
+            let _ = sftp.remove_file(&temp_path).await;
             return Err(error.into());
         }
     }
 
-    if let Err(error) = fs.rename(temp_path.as_path(), Path::new(&path)).await {
-        let _ = fs.remove_file(temp_path.as_path()).await;
+    if let Err(error) = sftp.rename(&temp_path, &path).await {
+        let _ = sftp.remove_file(&temp_path).await;
         return Err(error.into());
     }
 
-    let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
+    let metadata = metadata_to_remote(sftp.metadata(&path).await?);
     Ok(SaveResult { metadata })
 }
 
@@ -100,19 +106,23 @@ fn normalize_to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-fn temporary_path_for(path: &str) -> Result<PathBuf, CommandError> {
-    let path = Path::new(path);
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| {
-            remote_fs_error("cannot save a path without a valid file name".to_string())
-        })?;
+fn temporary_path_for(path: &str) -> Result<String, CommandError> {
+    let (parent, file_name) = path.rsplit_once('/').unwrap_or(("", path));
+    if file_name.is_empty() {
+        return Err(remote_fs_error(
+            "cannot save a path without a valid file name".to_string(),
+        ));
+    }
     let temp_name = format!(".{file_name}.vcode-{}.tmp", uuid::Uuid::new_v4().simple());
 
-    Ok(match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(temp_name),
-        _ => PathBuf::from(temp_name),
+    Ok(if parent.is_empty() {
+        if path.starts_with('/') {
+            format!("/{temp_name}")
+        } else {
+            temp_name
+        }
+    } else {
+        format!("{parent}/{temp_name}")
     })
 }
 

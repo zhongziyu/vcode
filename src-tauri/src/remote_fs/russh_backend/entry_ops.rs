@@ -1,7 +1,8 @@
-use std::path::Path;
 use std::sync::Arc;
 
-use openssh_sftp_client::Sftp;
+use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::OpenFlags;
+use tokio::io::AsyncWriteExt;
 
 use crate::app::errors::CommandError;
 use crate::remote_fs::types::RemoteEntry;
@@ -11,23 +12,22 @@ use super::metadata_to_remote;
 use super::path::{join_remote_path, split_remote_child_path, validate_child_name};
 
 pub async fn create_file(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     parent: &str,
     name: &str,
 ) -> Result<RemoteEntry, CommandError> {
     validate_child_name(name)?;
     let path = join_remote_path(parent, name);
     ensure_entry_does_not_exist(sftp, &path, name).await?;
-    let file = sftp
-        .options()
-        .write(true)
-        .create_new(true)
-        .open(Path::new(&path))
+    let mut file = sftp
+        .open_with_flags(
+            &path,
+            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+        )
         .await?;
-    file.close().await?;
+    file.shutdown().await?;
 
-    let mut fs = sftp.fs();
-    let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
+    let metadata = metadata_to_remote(sftp.metadata(&path).await?);
     Ok(RemoteEntry {
         path,
         name: name.to_string(),
@@ -36,16 +36,15 @@ pub async fn create_file(
 }
 
 pub async fn create_dir(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     parent: &str,
     name: &str,
 ) -> Result<RemoteEntry, CommandError> {
     validate_child_name(name)?;
     let path = join_remote_path(parent, name);
     ensure_entry_does_not_exist(sftp, &path, name).await?;
-    let mut fs = sftp.fs();
-    fs.create_dir(Path::new(&path)).await?;
-    let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
+    sftp.create_dir(&path).await?;
+    let metadata = metadata_to_remote(sftp.metadata(&path).await?);
 
     Ok(RemoteEntry {
         path,
@@ -55,17 +54,15 @@ pub async fn create_dir(
 }
 
 pub async fn rename_entry(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     path: &str,
     new_name: &str,
 ) -> Result<RemoteEntry, CommandError> {
     validate_child_name(new_name)?;
     let (parent, old_name) = split_remote_child_path(path)?;
     let new_path = join_remote_path(&parent, new_name);
-    let mut fs = sftp.fs();
-
     if old_name == new_name {
-        let metadata = metadata_to_remote(fs.metadata(Path::new(path)).await?);
+        let metadata = metadata_to_remote(sftp.metadata(path).await?);
         return Ok(RemoteEntry {
             path: path.to_string(),
             name: old_name,
@@ -75,8 +72,8 @@ pub async fn rename_entry(
 
     ensure_entry_does_not_exist(sftp, &new_path, new_name).await?;
 
-    fs.rename(Path::new(path), Path::new(&new_path)).await?;
-    let metadata = metadata_to_remote(fs.metadata(Path::new(&new_path)).await?);
+    sftp.rename(path, &new_path).await?;
+    let metadata = metadata_to_remote(sftp.metadata(&new_path).await?);
 
     Ok(RemoteEntry {
         path: new_path,
@@ -86,12 +83,11 @@ pub async fn rename_entry(
 }
 
 async fn ensure_entry_does_not_exist(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     path: &str,
     name: &str,
 ) -> Result<(), CommandError> {
-    let mut fs = sftp.fs();
-    match fs.symlink_metadata(Path::new(path)).await {
+    match sftp.symlink_metadata(path).await {
         Ok(metadata) => {
             let kind = metadata_to_remote(metadata).kind;
             Err(remote_fs_error(format!(

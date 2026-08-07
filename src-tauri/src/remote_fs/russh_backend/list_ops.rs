@@ -1,9 +1,8 @@
 use std::cmp::Reverse;
-use std::path::Path;
 use std::sync::Arc;
 
-use futures_util::{pin_mut, stream, StreamExt};
-use openssh_sftp_client::Sftp;
+use futures_util::{stream, StreamExt};
+use russh_sftp::client::SftpSession;
 
 use crate::app::errors::CommandError;
 use crate::remote_fs::types::{RemoteEntry, RemoteFileKind};
@@ -13,17 +12,15 @@ use super::path::join_remote_path;
 
 const MAX_CONCURRENT_SYMLINK_STATS: usize = 8;
 
-pub async fn list_dir(sftp: &Arc<Sftp>, path: &str) -> Result<Vec<RemoteEntry>, CommandError> {
-    let mut fs = sftp.fs();
-    let dir = fs.open_dir(Path::new(path)).await?;
-    let read_dir = dir.read_dir();
-    pin_mut!(read_dir);
+pub async fn list_dir(
+    sftp: &Arc<SftpSession>,
+    path: &str,
+) -> Result<Vec<RemoteEntry>, CommandError> {
     let mut entries = Vec::new();
     let mut symlink_entries = Vec::new();
 
-    while let Some(entry) = read_dir.next().await {
-        let entry = entry?;
-        let name = entry.filename().to_string_lossy().to_string();
+    for entry in sftp.read_dir(path).await? {
+        let name = entry.file_name();
 
         if name == "." || name == ".." {
             continue;
@@ -60,7 +57,7 @@ fn sort_directory_entries(entries: &mut [RemoteEntry]) {
 }
 
 async fn resolve_list_symlink_metadata(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     entries: &mut [RemoteEntry],
     symlink_entries: Vec<(usize, String)>,
 ) {
@@ -72,12 +69,7 @@ async fn resolve_list_symlink_metadata(
         .map(|(index, path)| {
             let sftp = Arc::clone(sftp);
             async move {
-                let mut fs = sftp.fs();
-                let metadata = fs
-                    .metadata(Path::new(&path))
-                    .await
-                    .ok()
-                    .map(metadata_to_remote);
+                let metadata = sftp.metadata(&path).await.ok().map(metadata_to_remote);
                 (index, metadata)
             }
         })

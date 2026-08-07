@@ -1,9 +1,7 @@
-use std::path::Path;
 use std::sync::Arc;
 
-use bytes::BytesMut;
-use openssh_sftp_client::Sftp;
-use tokio::io::AsyncSeekExt;
+use russh_sftp::client::SftpSession;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::app::errors::CommandError;
 use crate::remote_fs::types::{
@@ -17,15 +15,17 @@ use super::metadata_to_remote;
 const BINARY_SAMPLE_BYTES: usize = 8 * 1024;
 const MAX_FILE_WINDOW_BYTES: u64 = 512 * 1024;
 
-pub async fn open_file(sftp: &Arc<Sftp>, path: &str) -> Result<OpenFileResult, CommandError> {
-    let mut fs = sftp.fs();
-    let metadata = metadata_to_remote(fs.metadata(Path::new(path)).await?);
+pub async fn open_file(
+    sftp: &Arc<SftpSession>,
+    path: &str,
+) -> Result<OpenFileResult, CommandError> {
+    let metadata = metadata_to_remote(sftp.metadata(path).await?);
 
     if !matches!(metadata.kind, RemoteFileKind::File) {
         return Err(remote_fs_error(format!("{path} is not a regular file")));
     }
 
-    let bytes = fs.read(Path::new(path)).await?.to_vec();
+    let bytes = sftp.read(path).await?;
 
     if looks_binary(&bytes) {
         return Err(CommandError::BinaryFile {
@@ -54,9 +54,11 @@ pub async fn open_file(sftp: &Arc<Sftp>, path: &str) -> Result<OpenFileResult, C
     })
 }
 
-pub async fn stat_path(sftp: &Arc<Sftp>, path: &str) -> Result<RemoteMetadata, CommandError> {
-    let mut fs = sftp.fs();
-    let metadata = metadata_to_remote(fs.metadata(Path::new(path)).await?);
+pub async fn stat_path(
+    sftp: &Arc<SftpSession>,
+    path: &str,
+) -> Result<RemoteMetadata, CommandError> {
+    let metadata = metadata_to_remote(sftp.metadata(path).await?);
 
     if !matches!(metadata.kind, RemoteFileKind::File) {
         return Err(remote_fs_error(format!("{path} is not a regular file")));
@@ -66,12 +68,11 @@ pub async fn stat_path(sftp: &Arc<Sftp>, path: &str) -> Result<RemoteMetadata, C
 }
 
 pub async fn read_file_window(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     request: FileWindowRequest,
 ) -> Result<FileWindowResult, CommandError> {
     let path = request.path.raw;
-    let mut fs = sftp.fs();
-    let metadata = metadata_to_remote(fs.metadata(Path::new(&path)).await?);
+    let metadata = metadata_to_remote(sftp.metadata(&path).await?);
 
     if !matches!(metadata.kind, RemoteFileKind::File) {
         return Err(remote_fs_error(format!("{path} is not a regular file")));
@@ -127,20 +128,18 @@ fn file_window_start_offset(
 }
 
 async fn read_remote_file_window(
-    sftp: &Arc<Sftp>,
+    sftp: &Arc<SftpSession>,
     path: &str,
     start_offset: u64,
     bytes_to_read: u64,
 ) -> Result<Vec<u8>, CommandError> {
     let read_len = usize::try_from(bytes_to_read).unwrap_or(usize::MAX);
-    let mut file = sftp.options().read(true).open(Path::new(path)).await?;
+    let mut file = sftp.open(path).await?;
 
     file.seek(std::io::SeekFrom::Start(start_offset)).await?;
-
-    Ok(file
-        .read_all(read_len, BytesMut::with_capacity(read_len))
-        .await?
-        .to_vec())
+    let mut bytes = Vec::with_capacity(read_len);
+    file.take(bytes_to_read).read_to_end(&mut bytes).await?;
+    Ok(bytes)
 }
 
 fn looks_binary(bytes: &[u8]) -> bool {

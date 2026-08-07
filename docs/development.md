@@ -7,7 +7,21 @@ Install:
 - Node.js and npm
 - Rust and Cargo
 - a local OpenSSH client
-- the native dependencies required by Tauri 2 and WebKitGTK
+- the native dependencies required by Tauri 2 for your platform
+
+On Windows, install the following in addition to Node.js and Rust:
+
+- Visual Studio 2022 Build Tools with the **Desktop development with C++** workload
+  (including the Windows 10/11 SDK and MSVC toolset)
+- Microsoft Edge WebView2 Runtime (normally already present on Windows 10/11)
+- The optional OpenSSH Client feature, or another `ssh.exe` available on `PATH`
+
+Install Rust with the MSVC toolchain. Verify it with:
+
+```powershell
+rustup default stable-x86_64-pc-windows-msvc
+rustc -vV
+```
 
 Use the current Tauri documentation for distributions not listed here:
 https://v2.tauri.app/start/prerequisites/
@@ -39,6 +53,12 @@ Install the locked frontend dependencies:
 npm ci
 ```
 
+PowerShell uses the same commands. The npm scripts clear proxy variables through
+`scripts/clean-env.mjs`, so `npm run dev` and `npm run tauri -- dev` work on both
+Windows and Linux. If PowerShell reports that `npm.ps1` is blocked by the
+execution policy, use `npm.cmd` instead, for example `npm.cmd ci` and
+`npm.cmd run tauri -- dev`.
+
 The host picker reads concrete aliases from `~/.ssh/config`. Verify the target
 works with the system client before debugging vcode:
 
@@ -50,12 +70,17 @@ The remote server must expose SFTP. Codex integration additionally requires a
 remote Codex CLI with `app-server` support, either on the login shell path or in
 a compatible remote VS Code extension installation.
 
+The native SSH backend currently resolves HostName, User, Port, and IdentityFile
+with `ssh -G`, then connects with Russh. It supports unencrypted private keys and
+the local SSH agent. ProxyJump, ProxyCommand, and interactive private-key
+passphrase prompts are not yet supported.
+
 ## Running
 
 Run the complete Tauri app:
 
 ```sh
-npm run tauri dev
+npm run tauri -- dev
 ```
 
 Run only the frontend in a browser when working on UI that does not require

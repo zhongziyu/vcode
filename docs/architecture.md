@@ -16,7 +16,7 @@ Svelte 5 / Monaco / xterm
         v
 Rust application state and command boundary
         |
-        +-- OpenSSH session + SFTP ---------- remote files
+        +-- Russh session + SFTP ------------ remote files
         +-- local ssh + PTY ----------------- remote shell
         +-- local ssh + JSON-RPC stdio ------ remote Codex app-server
 ```
@@ -238,7 +238,7 @@ The Rust command surface is registered in `src-tauri/src/lib.rs`.
 | `app/state.rs` | Registries for connect attempts, tasks, terminals, and agents |
 | `app/commands.rs` | Coarse Tauri commands and resource ownership checks |
 | `app/local_open.rs` | Restricted opening of local download directories |
-| `ssh/` | SSH host discovery and SFTP connection creation |
+| `ssh/` | OpenSSH config resolution and Russh/SFTP connection creation |
 | `remote_fs/` | Listing, metadata, open, paged reads, save, delete, and download |
 | `terminal/` | Remote PTY processes, input writers, output channels, recovery buffer |
 | `agent/` | Remote Codex discovery, process lifecycle, JSON-RPC byte transport |

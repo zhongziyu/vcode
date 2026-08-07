@@ -7,6 +7,10 @@ export default defineConfig({
   server: {
     strictPort: true,
     port: 1420,
+    watch: {
+      // Rust/Tauri owns this tree; watching build artifacts causes EBUSY on Windows.
+      ignored: ["**/src-tauri/**"],
+    },
   },
   envPrefix: ["VITE_", "TAURI_"],
   build: {

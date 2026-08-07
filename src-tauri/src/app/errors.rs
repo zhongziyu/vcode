@@ -1,3 +1,5 @@
+use russh_sftp::client::error::Error as SftpError;
+use russh_sftp::protocol::StatusCode;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -17,7 +19,7 @@ pub enum CommandError {
     #[error("{message}")]
     Conflict {
         message: String,
-        details: SaveConflictDetails,
+        details: Box<SaveConflictDetails>,
     },
     #[error("{path} looks like a binary file; vcode MVP only opens UTF-8 text")]
     BinaryFile { path: String },
@@ -27,15 +29,41 @@ pub enum CommandError {
     MissingConnection(String),
 }
 
-impl From<openssh::Error> for CommandError {
-    fn from(value: openssh::Error) -> Self {
+impl From<russh::Error> for CommandError {
+    fn from(value: russh::Error) -> Self {
         Self::Ssh(value.to_string())
     }
 }
 
-impl From<openssh_sftp_client::Error> for CommandError {
-    fn from(value: openssh_sftp_client::Error) -> Self {
-        Self::Sftp(value.to_string())
+impl From<SftpError> for CommandError {
+    fn from(value: SftpError) -> Self {
+        Self::Sftp(concise_sftp_error(&value))
+    }
+}
+
+pub(crate) fn concise_sftp_error(error: &SftpError) -> String {
+    match error {
+        SftpError::Status(status) => {
+            let reason = match status.status_code {
+                StatusCode::NoSuchFile => "not found",
+                StatusCode::PermissionDenied => "permission denied",
+                StatusCode::Failure => "remote host returned Failure",
+                StatusCode::BadMessage => "bad SFTP message",
+                StatusCode::OpUnsupported => "operation unsupported by remote host",
+                StatusCode::NoConnection => "not connected",
+                StatusCode::ConnectionLost => "connection lost",
+                StatusCode::Eof => "end of file",
+                StatusCode::Ok => "SFTP error",
+            };
+
+            let server_message = status.error_message.trim();
+            if server_message.is_empty() || server_message.eq_ignore_ascii_case("failure") {
+                reason.to_string()
+            } else {
+                format!("{reason}: {server_message}")
+            }
+        }
+        _ => error.to_string(),
     }
 }
 
@@ -78,7 +106,7 @@ impl CommandError {
 
     fn details(&self) -> Option<SaveConflictDetails> {
         match self {
-            CommandError::Conflict { details, .. } => Some(details.clone()),
+            CommandError::Conflict { details, .. } => Some((**details).clone()),
             _ => None,
         }
     }
