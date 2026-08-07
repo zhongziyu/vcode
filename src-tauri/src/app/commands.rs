@@ -1,5 +1,8 @@
 use serde::Serialize;
-use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
+use tauri::{
+    ipc::{Channel, Response},
+    AppHandle, Emitter, Manager, State,
+};
 
 use crate::agent::discovery::RemoteCodexDetection;
 use crate::agent::process::{write_agent_input, AgentProcess};
@@ -11,7 +14,7 @@ use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, Dele
 use crate::remote_fs::download_task::{DownloadTaskCancelToken, DownloadTaskSnapshot};
 use crate::remote_fs::types::{
     DownloadEntryResult, FileWindowRequest, FileWindowResult, OpenFileResult, RemoteEntry,
-    RemoteMetadata, SaveRequest, SaveResult,
+    RemoteMetadata, RemoteSnapshotRequest, SaveRequest, SaveResult,
 };
 use crate::ssh::config::{read_ssh_hosts, SshHost};
 use crate::ssh::session::connect_sftp;
@@ -712,6 +715,26 @@ pub async fn read_file_window(
     let sftp = connection.resource();
 
     let result = crate::remote_fs::russh_backend::read_file_window(&sftp, request).await;
+    drop(sftp);
+    drop(connection);
+    result
+}
+
+#[tauri::command]
+pub async fn read_remote_snapshot(
+    connection_id: String,
+    request: RemoteSnapshotRequest,
+    state: State<'_, AppState>,
+) -> Result<Response, CommandError> {
+    let connection = state
+        .sftp_guard(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
+
+    let result = crate::remote_fs::russh_backend::read_remote_snapshot(&sftp, request)
+        .await
+        .map(Response::new);
     drop(sftp);
     drop(connection);
     result

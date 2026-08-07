@@ -70,6 +70,7 @@ function harness() {
   const openFile = vi.fn(async (_connectionId: string, path: string) => openResult(path));
   const statPath = vi.fn(async () => metadata());
   const openLargeFile = vi.fn(async () => true);
+  const openPreview = vi.fn(async () => true);
   const resetLargeFile = vi.fn();
   const resolveDirtyBefore = vi.fn(async () => true);
   const syncActiveEditorLiveText = vi.fn();
@@ -85,6 +86,7 @@ function harness() {
     openFile,
     statPath,
     openLargeFile,
+    openPreview,
     resetLargeFile,
     resolveDirtyBefore,
     setStatus: (message) => statuses.push(message),
@@ -114,6 +116,7 @@ function harness() {
     openFile,
     statPath,
     openLargeFile,
+    openPreview,
     resetLargeFile,
     resolveDirtyBefore,
     syncActiveEditorLiveText,

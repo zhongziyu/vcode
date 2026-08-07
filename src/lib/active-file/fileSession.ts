@@ -103,6 +103,23 @@ export function openLargeFileSession(
   };
 }
 
+export function openPreviewFileSession(
+  session: FileSession,
+  entry: { path: string; metadata: RemoteMetadata },
+): FileSession {
+  return {
+    ...session,
+    path: entry.path,
+    metadata: entry.metadata,
+    encoding: "utf8",
+    lineEnding: "lf",
+    mode: "preview",
+    editorText: "",
+    editorChangeVersion: 0,
+    dirty: false,
+  };
+}
+
 export function markFileSessionDirty(session: FileSession): FileSession {
   if (!session.path || session.mode !== "editor") {
     return session;

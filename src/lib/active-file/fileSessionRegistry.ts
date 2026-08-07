@@ -13,6 +13,7 @@ import {
   createFileSession,
   openEditorFileSession,
   openLargeFileSession,
+  openPreviewFileSession,
   renameFileSessionPath,
   type FileSession,
   type SaveSnapshot,
@@ -220,6 +221,21 @@ export function openLargeFileInRegistry(
   return addFileSessionToRegistry(
     state,
     openLargeFileSession(createFileSession(), result),
+  );
+}
+
+export function openPreviewFileInRegistry(
+  state: FileSessionRegistryState,
+  entry: RemoteEntry,
+): OpenFileSessionRegistryResult {
+  const existingSessionId = findFileSessionId(state, entry.path, "preview");
+  if (existingSessionId) {
+    return activateExistingSession(state, existingSessionId);
+  }
+
+  return addFileSessionToRegistry(
+    state,
+    openPreviewFileSession(createFileSession(), entry),
   );
 }
 

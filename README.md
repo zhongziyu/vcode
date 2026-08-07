@@ -37,6 +37,14 @@ platform.
 - Prompts before losing dirty buffers during close, rename, delete, disconnect,
   or host switching.
 
+### Document previews
+
+- Opens PNG, JPEG, GIF, and WebP files in a readonly image Preview tab with
+  fit-to-pane, actual-size, zoom, and reload controls.
+- Reads a fixed remote SFTP snapshot, validates the image magic bytes, and
+  limits image previews to 64 MiB. Preview bytes are not retained in the
+  reactive frontend state.
+
 ### Large files and logs
 
 - Prompts at 5 MiB and defaults confirmed files to a readonly Viewer.

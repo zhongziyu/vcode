@@ -171,5 +171,10 @@ export function remoteBaseName(path: string) {
 }
 
 function sessionTabLabel(session: FileSession) {
-  return `${remoteBaseName(session.path)}${session.mode === "largeView" ? " (view)" : ""}`;
+  const suffix = session.mode === "largeView"
+    ? " (view)"
+    : session.mode === "preview"
+      ? " (preview)"
+      : "";
+  return `${remoteBaseName(session.path)}${suffix}`;
 }

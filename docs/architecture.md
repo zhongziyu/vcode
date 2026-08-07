@@ -41,11 +41,13 @@ and request freshness checks remain in colocated TypeScript models.
 | `connection/` | Canonical host/directory workspace, connection effects, cancel, disconnect, and host-switch transitions |
 | `directory/` | Directory session state and mutation refresh decisions owned by the connection workspace |
 | `dialogs/` | Destructive, dirty, large-file, rename, and conflict prompts |
+| `documents/` | Extension-based document routing decisions before a file enters an editor or preview |
 | `downloads/` | Download-task lifecycle, recent records, and Downloads panel |
 | `editor/` | Monaco lifecycle, document models, lazy language/worker loading |
 | `large-file/` | Paged Viewer cache, incremental fill, stream state and runners |
 | `layout/` | Resize constraints and pointer/keyboard lifecycle for sidebar, agent, and terminal panes |
 | `open-file/` | Open intent, dirty-buffer coordination, stale request handling |
+| `preview/` | Readonly document preview resources, image snapshot loading, Blob URL lifecycle, and preview UI |
 | `save/` | Save, retry, remote-change, dirty prompt, and conflict workflows |
 | `shared/` | Small formatting and remote-path helpers shared across domains |
 | `status/` | Bottom status-bar projection |
@@ -134,8 +136,7 @@ editor reloads; only the active editor/file view and connection safety gates
 consume that busy projection. Metadata checks use the same private operation
 for mutual exclusion but do not publish active-file busy to unrelated panes.
 File contents, dirty state, metadata, and feedback remain in the file workspace.
-A connection reset
-connection reset invalidates pending save/stat completions and dismisses a
+A connection reset invalidates pending save/stat completions and dismisses a
 pending conflict decision before clearing tabs. While that decision is open it
 blocks duplicate save submissions. The public state contains the renderable
 prompt while its Promise resolver remains private to the controller; App only
@@ -399,6 +400,38 @@ Stream mode polls metadata every second. It reads at most 256 KiB per poll and
 keeps at most 2 MiB in the frontend buffer. Growth appends data; truncation or
 rotation resets to the current tail. Pause/Resume controls polling, while Follow
 controls scroll behavior.
+
+## Document Routing and Image Preview
+
+`documents/documentRouter.ts` makes the first routing decision from the remote
+entry name and metadata. The router currently recognizes PNG, JPEG, GIF, and
+WebP as the single `image` Preview kind; it does not treat SVG as a trusted
+image document. The extension is only a hint. `preview/image/imageMime.ts`
+checks the returned bytes against image signatures before a Blob URL is made.
+
+The image path is deliberately separate from Monaco and the Large Viewer:
+
+```text
+FileTree -> DocumentRouter -> preview FileSession
+         -> PreviewWorkspace -> stat -> fixed SFTP snapshot
+         -> magic validation -> Blob URL -> ImagePreview
+```
+
+`PreviewWorkspaceState` stores only the session id, path, metadata, phase,
+detected MIME type, error, and object URL. It never stores the original byte
+array. Every load is tied to the connection id, session id, path, and request
+generation. A result that arrives after a tab close, rename, host switch, or
+newer load is discarded; any object URL created by such a result is revoked.
+Closing a tab, deleting a path, clearing the workspace, or disconnecting also
+revokes all URLs owned by the affected sessions.
+
+The Rust `read_remote_snapshot` command is bounded and consistency-oriented:
+it stats before reading, reads exactly the observed size, stats again, and
+rejects a size or available-mtime change. The caller's limit is capped by the
+backend's 64 MiB hard limit. Raw bytes use Tauri's binary IPC response rather
+than Base64 or JSON arrays. A file that grows while being read therefore does
+not leave a preview request waiting on a moving EOF and does not silently show
+an unverified partial image.
 
 ## Delete and Download Tasks
 

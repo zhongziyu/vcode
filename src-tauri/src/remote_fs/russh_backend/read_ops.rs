@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use crate::app::errors::CommandError;
 use crate::remote_fs::types::{
     FileWindowAnchor, FileWindowEncoding, FileWindowRequest, FileWindowResult, LineEnding,
-    OpenFileResult, RemoteFileKind, RemoteMetadata, TextEncoding,
+    OpenFileResult, RemoteFileKind, RemoteMetadata, RemoteSnapshotRequest, TextEncoding,
 };
 
 use super::errors::remote_fs_error;
@@ -14,6 +14,7 @@ use super::metadata_to_remote;
 
 const BINARY_SAMPLE_BYTES: usize = 8 * 1024;
 const MAX_FILE_WINDOW_BYTES: u64 = 512 * 1024;
+const MAX_REMOTE_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 
 pub async fn open_file(
     sftp: &Arc<SftpSession>,
@@ -67,6 +68,42 @@ pub async fn stat_path(
     }
 
     Ok(metadata)
+}
+
+pub async fn read_remote_snapshot(
+    sftp: &Arc<SftpSession>,
+    request: RemoteSnapshotRequest,
+) -> Result<Vec<u8>, CommandError> {
+    let path = request.path.raw;
+    let metadata = metadata_to_remote(sftp.metadata(&path).await?);
+
+    if !matches!(metadata.kind, RemoteFileKind::File) {
+        return Err(remote_fs_error(format!("{path} is not a regular file")));
+    }
+    if !snapshot_matches_expected(&metadata, request.expected_size, request.expected_mtime_ms) {
+        return Err(remote_fs_error(format!(
+            "{path} changed before its preview could be read"
+        )));
+    }
+
+    let max_bytes = request.max_bytes.min(MAX_REMOTE_SNAPSHOT_BYTES);
+    if metadata.size > max_bytes {
+        return Err(remote_fs_error(format!(
+            "Preview is limited to {max_bytes} bytes"
+        )));
+    }
+
+    let bytes = read_remote_file_window(sftp, &path, 0, metadata.size).await?;
+    let current_metadata = metadata_to_remote(sftp.metadata(&path).await?);
+    if bytes.len() as u64 != metadata.size
+        || !snapshot_matches_expected(&current_metadata, metadata.size, metadata.mtime_ms)
+    {
+        return Err(remote_fs_error(format!(
+            "{path} changed while its preview was being read"
+        )));
+    }
+
+    Ok(bytes)
 }
 
 pub async fn read_file_window(
@@ -144,6 +181,15 @@ async fn read_remote_file_window(
     Ok(bytes)
 }
 
+fn snapshot_matches_expected(
+    metadata: &RemoteMetadata,
+    expected_size: u64,
+    expected_mtime_ms: Option<i64>,
+) -> bool {
+    metadata.size == expected_size
+        && expected_mtime_ms.is_none_or(|mtime_ms| metadata.mtime_ms == Some(mtime_ms))
+}
+
 fn looks_binary(bytes: &[u8]) -> bool {
     let sample = &bytes[..bytes.len().min(BINARY_SAMPLE_BYTES)];
 
@@ -201,8 +247,10 @@ fn detect_line_ending(text: &str) -> LineEnding {
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_line_ending, file_window_start_offset, looks_binary};
-    use crate::remote_fs::types::{FileWindowAnchor, LineEnding};
+    use super::{
+        detect_line_ending, file_window_start_offset, looks_binary, snapshot_matches_expected,
+    };
+    use crate::remote_fs::types::{FileWindowAnchor, LineEnding, RemoteFileKind, RemoteMetadata};
 
     #[test]
     fn detects_line_endings() {
@@ -241,5 +289,22 @@ mod tests {
             file_window_start_offset(&FileWindowAnchor::Offset, 140, 100, 20),
             100
         );
+    }
+
+    #[test]
+    fn validates_snapshot_size_and_optional_mtime() {
+        let metadata = RemoteMetadata {
+            kind: RemoteFileKind::File,
+            size: 1024,
+            mtime_ms: Some(2_000),
+            permissions: Some(0o644),
+            uid: None,
+            gid: None,
+        };
+
+        assert!(snapshot_matches_expected(&metadata, 1024, Some(2_000)));
+        assert!(snapshot_matches_expected(&metadata, 1024, None));
+        assert!(!snapshot_matches_expected(&metadata, 2048, Some(2_000)));
+        assert!(!snapshot_matches_expected(&metadata, 1024, Some(3_000)));
     }
 }

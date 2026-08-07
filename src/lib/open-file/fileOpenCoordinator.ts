@@ -20,7 +20,8 @@ export type FileOpenCommand =
 
 export type FileOpenExecutableAction =
   | { kind: "openEditor"; path: string }
-  | { kind: "openViewer"; entry: RemoteEntry };
+  | { kind: "openViewer"; entry: RemoteEntry }
+  | Extract<FileOpenIntentAction, { kind: "openPreview" }>;
 
 export function createFileOpenCommand({
   action,
@@ -38,6 +39,7 @@ export function createFileOpenCommand({
       return { ...action, dirtyReason };
     case "openEditor":
     case "openViewer":
+    case "openPreview":
       return state.dirty && !state.preserveDirtyTabs
         ? { kind: "confirmDirty", action, reason: dirtyReason }
         : action;

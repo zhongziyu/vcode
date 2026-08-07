@@ -1,4 +1,4 @@
-export type ActiveMode = "empty" | "editor" | "largeView";
+export type ActiveMode = "empty" | "editor" | "largeView" | "preview";
 
 export type FileOpenMode = "editor" | "largeView" | "cancel";
 

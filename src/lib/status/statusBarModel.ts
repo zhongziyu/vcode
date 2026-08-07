@@ -80,6 +80,10 @@ export function statusBarMetaText({
       : `View ${largeFilePageIndex}/${largeFileTotalPages(session.metadata)} | ${formatBytes(session.metadata.size)}`;
   }
 
+  if (session.mode === "preview") {
+    return `Preview | ${formatBytes(session.metadata.size)}`;
+  }
+
   return `${formatEncoding(session.encoding)} | ${formatLineEnding(session.lineEnding)} | ${formatBytes(session.metadata.size)}`;
 }
 

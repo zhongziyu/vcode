@@ -128,6 +128,21 @@ describe("fileOpenIntent", () => {
     });
   });
 
+  it("routes supported images to Preview before applying the text size policy", () => {
+    const image = remoteEntry("/tmp/chart.PNG", metadata({ size: 20 * 1024 * 1024 }));
+
+    expect(resolveFileSelectionIntent({ entry: image, state: intentState() })).toEqual({
+      kind: "openPreview",
+      entry: image,
+      previewKind: "image",
+    });
+    expect(resolveOpenWithViewerIntent({ entry: image, state: intentState() })).toEqual({
+      kind: "openPreview",
+      entry: image,
+      previewKind: "image",
+    });
+  });
+
   it("requests a prompt for large selected files", () => {
     const entry = remoteEntry("/var/log/app.log", metadata({ size: 1024 }));
 

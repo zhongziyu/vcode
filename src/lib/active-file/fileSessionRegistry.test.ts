@@ -19,6 +19,7 @@ import {
   getFileSession,
   openEditorFileInRegistry,
   openLargeFileInRegistry,
+  openPreviewFileInRegistry,
   removeFileSessionsUnderPath,
   renameFileSessionsInRegistry,
   setSingleActiveFileSessionInRegistry,
@@ -213,6 +214,25 @@ describe("fileSessionRegistry", () => {
     expect(findFileSessionId(largeView.state, "/var/log/app.log", "largeView")).toBe(
       largeView.sessionId,
     );
+  });
+
+  it("reuses previews while keeping editor and preview sessions separate", () => {
+    const path = "/tmp/chart.png";
+    const editor = openEditorFileInRegistry(
+      createFileSessionRegistry(),
+      openFileResult({ path, text: "not really an image\n" }),
+    );
+    const preview = openPreviewFileInRegistry(editor.state, remoteEntry(path));
+    const reopened = openPreviewFileInRegistry(preview.state, remoteEntry(path));
+
+    expect(preview.kind).toBe("created");
+    expect(preview.sessionId).not.toBe(editor.sessionId);
+    expect(preview.session.mode).toBe("preview");
+    expect(reopened.kind).toBe("activated");
+    expect(reopened.sessionId).toBe(preview.sessionId);
+    expect(reopened.state.sessionOrder).toEqual([editor.sessionId, preview.sessionId]);
+    expect(findFileSessionId(reopened.state, path, "editor")).toBe(editor.sessionId);
+    expect(findFileSessionId(reopened.state, path, "preview")).toBe(preview.sessionId);
   });
 
   it("activates existing sessions and ignores stale session ids", () => {

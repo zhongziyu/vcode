@@ -263,6 +263,13 @@ export type FileWindowResult = {
   hasNext: boolean;
 };
 
+export type RemoteSnapshotRequest = {
+  path: { raw: string };
+  expectedSize: number;
+  expectedMtimeMs: number | null;
+  maxBytes: number;
+};
+
 export type SaveRequest = {
   path: { raw: string };
   text: string;
@@ -432,6 +439,14 @@ export async function readFileWindow(
   request: FileWindowRequest,
 ): Promise<FileWindowResult> {
   return invoke<FileWindowResult>("read_file_window", { connectionId, request });
+}
+
+export async function readRemoteSnapshot(
+  connectionId: string,
+  request: RemoteSnapshotRequest,
+): Promise<Uint8Array> {
+  const bytes = await invoke<ArrayBuffer>("read_remote_snapshot", { connectionId, request });
+  return new Uint8Array(bytes);
 }
 
 export async function statPath(connectionId: string, path: string): Promise<RemoteMetadata> {

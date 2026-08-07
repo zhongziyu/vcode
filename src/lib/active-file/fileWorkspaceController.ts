@@ -57,6 +57,7 @@ import {
   createFileSessionRegistry,
   openEditorFileInRegistry,
   openLargeFileInRegistry,
+  openPreviewFileInRegistry,
   removeFileSessionsUnderPath,
   renameFileSessionsInRegistry,
   updateFileSessionInRegistry,
@@ -84,6 +85,7 @@ export type FileWorkspaceControllerOptions = {
   getWorkspace: () => FileWorkspaceState;
   setWorkspace: (workspace: FileWorkspaceState) => void;
   onActiveSessionChanged?: (previous: FileSession, next: FileSession) => void;
+  onSessionsRemoved?: (sessions: Array<{ sessionId: FileSessionId; session: FileSession }>) => void;
 };
 
 export type FileWorkspaceUpdateOptions = {
@@ -110,6 +112,7 @@ export type FileWorkspaceController = {
   ) => OpenFileSessionRegistryResult;
   reloadActiveEditor: (result: OpenFileResult) => UpdateFileSessionRegistryResult | null;
   openLargeFileResult: (result: FileWindowResult) => OpenFileSessionRegistryResult;
+  openPreviewEntry: (entry: RemoteEntry) => OpenFileSessionRegistryResult;
   renameSessions: (oldPath: string, renamed: RemoteEntry) => RenameFileSessionsRegistryResult;
   removeSessions: (
     path: string,
@@ -210,10 +213,20 @@ export function createFileWorkspaceController(
     next: FileWorkspaceState,
     updateOptions: FileWorkspaceUpdateOptions = {},
   ) {
-    const previousSession = fileWorkspaceActiveSession(getWorkspace());
+    const previousWorkspace = getWorkspace();
+    const previousSession = fileWorkspaceActiveSession(previousWorkspace);
     options.setWorkspace(next);
     if (updateOptions.syncActiveSession !== false) {
       options.onActiveSessionChanged?.(previousSession, fileWorkspaceActiveSession(next));
+    }
+    const removedSessions = previousWorkspace.registry.sessionOrder.flatMap((sessionId) => {
+      const session = previousWorkspace.registry.sessionsById[sessionId];
+      return session && !next.registry.sessionsById[sessionId]
+        ? [{ sessionId, session }]
+        : [];
+    });
+    if (removedSessions.length > 0) {
+      options.onSessionsRemoved?.(removedSessions);
     }
   }
 
@@ -330,6 +343,25 @@ export function createFileWorkspaceController(
   function openLargeFileResult(result: FileWindowResult) {
     const current = getWorkspace();
     const opened = openLargeFileInRegistry(current.registry, result);
+    const feedback = opened.kind === "created"
+      ? setFileSessionFeedback(
+        current.feedback,
+        opened.sessionId,
+        createFileSessionFeedback(),
+      )
+      : current.feedback;
+    commit({
+      ...current,
+      registry: opened.state,
+      liveText: retainEditorLiveText(current.liveText, opened.state.sessionOrder),
+      feedback: retainFileSessionFeedback(feedback, opened.state.sessionOrder),
+    }, { syncActiveSession: false });
+    return opened;
+  }
+
+  function openPreviewEntry(entry: RemoteEntry) {
+    const current = getWorkspace();
+    const opened = openPreviewFileInRegistry(current.registry, entry);
     const feedback = opened.kind === "created"
       ? setFileSessionFeedback(
         current.feedback,
@@ -553,6 +585,7 @@ export function createFileWorkspaceController(
     openEditorResult,
     reloadActiveEditor,
     openLargeFileResult,
+    openPreviewEntry,
     renameSessions,
     removeSessions,
     setLiveText: setLiveTextForSession,

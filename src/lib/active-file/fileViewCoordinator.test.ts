@@ -69,6 +69,7 @@ function createHarness() {
   const afterSessionActivated = vi.fn(async () => {});
   const loadPage = vi.fn(async () => true);
   const renamePath = vi.fn();
+  const previewRenamePath = vi.fn(() => true);
   const startStream = vi.fn(async () => true);
   const stopStream = vi.fn();
   const syncActiveSession = vi.fn();
@@ -94,6 +95,9 @@ function createHarness() {
       stopStream,
       syncActiveSession,
     },
+    previewController: {
+      renamePath: previewRenamePath,
+    },
     readEditorText: () => editorText,
     afterSessionActivated,
     openEditor,
@@ -110,6 +114,7 @@ function createHarness() {
     afterSessionActivated,
     loadPage,
     renamePath,
+    previewRenamePath,
     startStream,
     stopStream,
     syncActiveSession,
@@ -326,6 +331,10 @@ describe("fileViewCoordinator", () => {
       "/work/project",
       "/work/renamed",
       renamed.metadata,
+    );
+    expect(app.previewRenamePath).toHaveBeenCalledWith(
+      "/work/project",
+      "/work/renamed",
     );
 
     expect(app.coordinator.applyDeletedPath("/work/renamed")).toBe(true);

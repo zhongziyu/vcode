@@ -3,7 +3,9 @@ import {
   type RemoteEntry,
 } from "../api/api";
 import type { LargeFileChoice } from "../dialogs/types";
+import { previewKindForEntry } from "../documents/documentRouter";
 import type { ActiveMode, FileOpenMode } from "../large-file/largeFileTypes";
+import type { PreviewKind } from "../preview/previewTypes";
 import {
   createLargeFilePrompt,
   resolveFileOpenModeFromLargeFileChoice,
@@ -19,6 +21,7 @@ export type FileOpenIntentState = {
 export type FileOpenIntentAction =
   | { kind: "openEditor"; path: string }
   | { kind: "openViewer"; entry: RemoteEntry }
+  | { kind: "openPreview"; entry: RemoteEntry; previewKind: PreviewKind }
   | { kind: "promptLargeFile"; entry: RemoteEntry; prompt: LargeFilePromptState }
   | { kind: "cancel"; status?: string };
 
@@ -38,13 +41,20 @@ export function resolveFileSelectionIntent({
         ? "File has unsaved changes"
         : state.activeMode === "largeView"
           ? "File view already open"
-          : "File already open",
+          : state.activeMode === "preview"
+            ? "File preview already open"
+            : "File already open",
     };
   }
 
   const regularFile = requireRegularFile(entry);
   if (regularFile) {
     return regularFile;
+  }
+
+  const previewKind = previewKindForEntry(entry);
+  if (previewKind) {
+    return { kind: "openPreview", entry, previewKind };
   }
 
   if (entry.metadata.size <= warnBytes) {
@@ -68,6 +78,14 @@ export function resolveOpenWithViewerIntent({
   const regularFile = requireRegularFile(entry);
   if (regularFile) {
     return regularFile;
+  }
+
+  const previewKind = previewKindForEntry(entry);
+  if (previewKind) {
+    if (state.activePath === entry.path && state.activeMode === "preview") {
+      return { kind: "cancel", status: "File preview already open" };
+    }
+    return { kind: "openPreview", entry, previewKind };
   }
 
   if (state.activePath === entry.path && state.activeMode === "largeView") {

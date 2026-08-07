@@ -691,7 +691,8 @@ textarea {
 }
 
 .editor-layer,
-.viewer-layer {
+.viewer-layer,
+.preview-layer {
   position: absolute;
   inset: 0;
   min-width: 0;

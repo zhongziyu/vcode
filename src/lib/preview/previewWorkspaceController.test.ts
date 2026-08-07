@@ -1,0 +1,180 @@
+import { describe, expect, it, vi } from "vitest";
+import type { RemoteEntry, RemoteMetadata } from "../api/api";
+import {
+  createFileWorkspaceController,
+  createFileWorkspaceState,
+  type FileWorkspaceState,
+} from "../active-file/fileWorkspaceController";
+import {
+  activePreviewRecord,
+  createPreviewWorkspaceController,
+  createPreviewWorkspaceState,
+  type PreviewWorkspaceControllerOptions,
+} from "./previewWorkspaceController";
+import type { PreviewWorkspaceState } from "./previewTypes";
+
+function metadata(size = 8): RemoteMetadata {
+  return {
+    kind: "file",
+    size,
+    mtimeMs: 1_000,
+    permissions: 0o644,
+    uid: null,
+    gid: null,
+  };
+}
+
+function entry(path = "/work/chart.png"): RemoteEntry {
+  return {
+    path,
+    name: path.split("/").at(-1) ?? path,
+    metadata: metadata(),
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
+  let fileWorkspace = createFileWorkspaceState();
+  let previewWorkspace = createPreviewWorkspaceState();
+  const statuses: string[] = [];
+  const fileController = createFileWorkspaceController({
+    getWorkspace: () => fileWorkspace,
+    setWorkspace: (next) => {
+      fileWorkspace = next;
+    },
+  });
+  const statPath = vi.fn(async () => metadata());
+  const readRemoteSnapshot = vi.fn(async () =>
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const createObjectUrl = vi.fn(() => "blob:image-1");
+  const revokeObjectUrl = vi.fn();
+  const options: PreviewWorkspaceControllerOptions = {
+    getWorkspace: () => previewWorkspace,
+    setWorkspace: (next) => {
+      previewWorkspace = next;
+    },
+    getConnection: () => ({ connectionId: "conn-1", busy: false }),
+    getSession: (sessionId) => fileWorkspace.registry.sessionsById[sessionId] ?? null,
+    getActiveSessionId: () => fileWorkspace.registry.activeSessionId,
+    fileController,
+    statPath,
+    readRemoteSnapshot,
+    createObjectUrl,
+    revokeObjectUrl,
+    setStatus: (message) => statuses.push(message),
+    ...overrides,
+  };
+  const controller = createPreviewWorkspaceController(options);
+
+  return {
+    controller,
+    fileController,
+    statuses,
+    statPath,
+    readRemoteSnapshot,
+    createObjectUrl,
+    revokeObjectUrl,
+    get fileWorkspace(): FileWorkspaceState {
+      return fileWorkspace;
+    },
+    get previewWorkspace(): PreviewWorkspaceState {
+      return previewWorkspace;
+    },
+  };
+}
+
+describe("previewWorkspaceController", () => {
+  it("opens a validated image snapshot without retaining its bytes", async () => {
+    const app = harness();
+
+    expect(await app.controller.openImage(entry())).toBe(true);
+
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+    expect(app.fileWorkspace.registry.sessionsById[sessionId]).toMatchObject({
+      path: "/work/chart.png",
+      mode: "preview",
+    });
+    expect(app.readRemoteSnapshot).toHaveBeenCalledWith("conn-1", {
+      path: { raw: "/work/chart.png" },
+      expectedSize: 8,
+      expectedMtimeMs: 1_000,
+      maxBytes: 64 * 1024 * 1024,
+    });
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      phase: "ready",
+      mimeType: "image/png",
+      objectUrl: "blob:image-1",
+    });
+    expect(app.previewWorkspace).not.toHaveProperty("bytes");
+  });
+
+  it("keeps an error tab when the extension does not match the payload", async () => {
+    const app = harness({
+      readRemoteSnapshot: async () => new TextEncoder().encode("not an image"),
+    });
+
+    expect(await app.controller.openImage(entry())).toBe(false);
+
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      phase: "failed",
+      objectUrl: "",
+    });
+    expect(app.createObjectUrl).not.toHaveBeenCalled();
+  });
+
+  it("drops late snapshot results after the preview session is removed", async () => {
+    const pending = deferred<Uint8Array>();
+    const app = harness({ readRemoteSnapshot: async () => pending.promise });
+    const opening = app.controller.openImage(entry());
+    await Promise.resolve();
+    await Promise.resolve();
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+
+    app.controller.removeSessions([sessionId]);
+    pending.resolve(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+    expect(await opening).toBe(false);
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toBeNull();
+    expect(app.createObjectUrl).not.toHaveBeenCalled();
+  });
+
+  it("updates preview paths when a file or parent directory is renamed", async () => {
+    const app = harness();
+    await app.controller.openImage(entry("/work/project/chart.png"));
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+
+    expect(app.controller.renamePath("/work/project", "/work/renamed")).toBe(true);
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      path: "/work/renamed/chart.png",
+    });
+    expect(app.controller.renamePath("/work/unused", "/work/noop")).toBe(false);
+  });
+
+  it("does not reload while a connection-bound operation is busy", async () => {
+    const app = harness({
+      getConnection: () => ({ connectionId: "conn-1", busy: true }),
+    });
+
+    expect(await app.controller.reload()).toBe(false);
+    expect(app.statPath).not.toHaveBeenCalled();
+    expect(app.statuses).toContain("Busy");
+  });
+
+  it("revokes object URLs when previews are reset", async () => {
+    const app = harness();
+    await app.controller.openImage(entry());
+
+    app.controller.reset();
+
+    expect(app.revokeObjectUrl).toHaveBeenCalledWith("blob:image-1");
+    expect(app.previewWorkspace.recordsBySessionId).toEqual({});
+  });
+});

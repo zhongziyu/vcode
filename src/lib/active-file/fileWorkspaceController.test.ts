@@ -46,12 +46,14 @@ function renamedEntry(path: string): RemoteEntry {
 function harness() {
   let state = createFileWorkspaceState();
   const onActiveSessionChanged = vi.fn();
+  const onSessionsRemoved = vi.fn();
   const controller = createFileWorkspaceController({
     getWorkspace: () => state,
     setWorkspace: (next) => {
       state = next;
     },
     onActiveSessionChanged,
+    onSessionsRemoved,
   });
   return {
     controller,
@@ -59,6 +61,7 @@ function harness() {
       return state;
     },
     onActiveSessionChanged,
+    onSessionsRemoved,
   };
 }
 
@@ -97,6 +100,12 @@ describe("fileWorkspaceController", () => {
       [second.sessionId]: "edited b",
     });
     expect(Object.keys(app.state.feedback.feedbackBySessionId)).toEqual([second.sessionId]);
+    expect(app.onSessionsRemoved).toHaveBeenCalledWith([
+      expect.objectContaining({
+        sessionId: first.sessionId,
+        session: expect.objectContaining({ path: "/tmp/a.py" }),
+      }),
+    ]);
   });
 
   it("updates inactive sessions without changing the active tab", () => {
@@ -179,7 +188,7 @@ describe("fileWorkspaceController", () => {
 
   it("invalidates open and remote-change requests when cleared", () => {
     const app = harness();
-    app.controller.openEditorResult(openResult("/tmp/a.py"));
+    const session = app.controller.openEditorResult(openResult("/tmp/a.py"));
     const opened = app.controller.beginOpenRequest("editorOpen", "conn-1", "/tmp/b.py");
     expect(opened.kind).toBe("ready");
     const checked = app.controller.beginRemoteChange("conn-1");
@@ -199,6 +208,12 @@ describe("fileWorkspaceController", () => {
       generation: checkGeneration + 1,
       active: null,
     });
+    expect(app.onSessionsRemoved).toHaveBeenCalledWith([
+      expect.objectContaining({
+        sessionId: session.sessionId,
+        session: expect.objectContaining({ path: "/tmp/a.py" }),
+      }),
+    ]);
   });
 
   it("renames and removes sessions without leaking associated state", () => {
@@ -236,6 +251,12 @@ describe("fileWorkspaceController", () => {
     expect(app.state.registry.sessionOrder).toEqual([sibling.sessionId]);
     expect(app.state.liveText.textBySessionId[nested.sessionId]).toBeUndefined();
     expect(app.state.feedback.feedbackBySessionId[nested.sessionId]).toBeUndefined();
+    expect(app.onSessionsRemoved).toHaveBeenCalledWith([
+      expect.objectContaining({
+        sessionId: nested.sessionId,
+        session: expect.objectContaining({ path: "/tmp/renamed/a.py" }),
+      }),
+    ]);
   });
 
   it("ignores stale session mutations safely", () => {

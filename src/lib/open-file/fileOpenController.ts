@@ -13,6 +13,7 @@ import {
   fileWorkspaceActiveSession,
 } from "../active-file/fileWorkspaceController";
 import type { LargeFileChoice } from "../dialogs/types";
+import type { PreviewKind } from "../preview/previewTypes";
 import type { LargeFilePromptState } from "../save/promptWorkflow";
 import { formatBytes } from "../shared/format";
 import {
@@ -68,6 +69,7 @@ export type FileOpenControllerOptions = {
   openFile: (connectionId: string, path: string) => Promise<OpenFileResult>;
   statPath: (connectionId: string, path: string) => Promise<RemoteMetadata>;
   openLargeFile: (entry: RemoteEntry) => Promise<boolean>;
+  openPreview: (entry: RemoteEntry, previewKind: PreviewKind) => Promise<boolean>;
   resetLargeFile: () => void;
   resolveDirtyBefore: (reason: string) => Promise<boolean>;
   setStatus: (message: string) => void;
@@ -234,6 +236,7 @@ export function createFileOpenController(options: FileOpenControllerOptions) {
       }
       case "openEditor":
       case "openViewer":
+      case "openPreview":
         return executeAction(command, connectionId);
     }
   }
@@ -250,6 +253,8 @@ export function createFileOpenController(options: FileOpenControllerOptions) {
         return openEditor(action.path);
       case "openViewer":
         return options.openLargeFile(action.entry);
+      case "openPreview":
+        return options.openPreview(action.entry, action.previewKind);
     }
   }
 

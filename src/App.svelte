@@ -18,6 +18,7 @@
   import DownloadsPanel from "./lib/downloads/DownloadsPanel.svelte";
   import FileTree from "./lib/tree/FileTree.svelte";
   import LargeFileViewer from "./lib/large-file/LargeFileViewer.svelte";
+  import PreviewHost from "./lib/preview/PreviewHost.svelte";
   import StatusBar from "./lib/status/StatusBar.svelte";
   import TerminalPanel from "./lib/terminal/TerminalPanel.svelte";
   import CreateEntryDialog from "./lib/dialogs/CreateEntryDialog.svelte";
@@ -48,6 +49,7 @@
     openDownloadFolder,
     openFile,
     readFileWindow,
+    readRemoteSnapshot,
     renameEntry,
     resizeTerminal,
     runConnectHost,
@@ -113,6 +115,15 @@
   import {
     createFileViewCoordinator,
   } from "./lib/active-file/fileViewCoordinator";
+  import {
+    activePreviewRecord,
+    createPreviewWorkspaceController,
+    createPreviewWorkspaceState,
+  } from "./lib/preview/previewWorkspaceController";
+  import type {
+    PreviewRecord,
+    PreviewWorkspaceState,
+  } from "./lib/preview/previewTypes";
   import type { SaveRetryState } from "./lib/save/saveWorkflow";
   import {
     createFilePersistenceController,
@@ -218,6 +229,7 @@
   let fileOpenState: FileOpenState = createFileOpenState();
   let filePersistenceState: FilePersistenceState = createFilePersistenceState();
   let dirtyFileState: DirtyFileState = createDirtyFileState();
+  let previewWorkspace: PreviewWorkspaceState = createPreviewWorkspaceState();
   let terminalWorkspace: TerminalWorkspaceState = createTerminalWorkspaceState();
   let fileTreeRefreshVersion = 0;
   let agentWorkspace: AgentWorkspaceState = createAgentWorkspaceState();
@@ -355,6 +367,7 @@
   let activeEditorPath = "";
   let activeEditorText = "";
   let activeEditorDocumentVersion = 0;
+  let activePreview: PreviewRecord | null = null;
   let workspaceElement: HTMLElement | null = null;
   let editorPaneElement: HTMLElement | null = null;
   let downloadsMenuElement: HTMLDivElement | null = null;
@@ -389,6 +402,7 @@
 
   let largeFileController: ReturnType<typeof createLargeFileWorkspaceController>;
   let fileViewCoordinator: ReturnType<typeof createFileViewCoordinator>;
+  let previewController: ReturnType<typeof createPreviewWorkspaceController>;
   const fileController = createFileWorkspaceController({
     getWorkspace: () => fileWorkspace,
     setWorkspace: (nextWorkspace) => {
@@ -397,6 +411,38 @@
     onActiveSessionChanged: (_previousSession, nextSession) => {
       fileViewCoordinator?.syncActiveSession(nextSession);
     },
+    onSessionsRemoved: (sessions) => {
+      previewController?.removeSessions(sessions.map(({ sessionId }) => sessionId));
+    },
+  });
+  previewController = createPreviewWorkspaceController({
+    getWorkspace: () => previewWorkspace,
+    setWorkspace: (nextWorkspace) => {
+      previewWorkspace = nextWorkspace;
+    },
+    getConnection: () => ({
+      connectionId: connectionWorkspace.directory.connectionId,
+      busy: appOperationController.isBusy()
+        || filePersistenceBusy(filePersistenceState)
+        || fileMutationOperationBusy(fileMutationOperationState),
+    }),
+    getSession: (sessionId) => fileWorkspace.registry.sessionsById[sessionId] ?? null,
+    getActiveSessionId: () => fileWorkspace.registry.activeSessionId,
+    fileController,
+    statPath,
+    readRemoteSnapshot,
+    createObjectUrl: (bytes, mimeType) => {
+      const buffer = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      ) as ArrayBuffer;
+      return URL.createObjectURL(new Blob([buffer], { type: mimeType }));
+    },
+    revokeObjectUrl: (objectUrl) => URL.revokeObjectURL(objectUrl),
+    setStatus: (message) => {
+      status = message;
+    },
+    errorMessage,
   });
   largeFileController = createLargeFileWorkspaceController({
     getWorkspace: () => largeFileWorkspace,
@@ -448,6 +494,9 @@
     openFile,
     statPath,
     openLargeFile: (entry) => fileViewCoordinator.openLargeFile(entry),
+    openPreview: (entry, previewKind) => previewKind === "image"
+      ? previewController.openImage(entry)
+      : Promise.resolve(false),
     resetLargeFile: () => largeFileController.reset(null),
     resolveDirtyBefore: (reason) => dirtyFileController.resolveBefore(reason),
     setStatus: (message) => {
@@ -460,6 +509,7 @@
     fileController,
     getLargeFileWorkspace: () => largeFileWorkspace,
     largeFileController,
+    previewController,
     readEditorText: () => editorComponent?.getText() ?? null,
     afterSessionActivated: tick,
     openEditor: fileOpenController.openEditor,
@@ -748,6 +798,7 @@
       deleteController.dispose,
       downloadController.dispose,
       terminalController.stopAllRecovery,
+      previewController.reset,
       layoutController.dispose,
     ],
     setStatus: (message) => {
@@ -800,6 +851,7 @@
   $: activeEditorPath = activeMode === "editor" ? activePath : "";
   $: activeEditorText = activeMode === "editor" ? editorText : "";
   $: activeEditorDocumentVersion = activeMode === "editor" ? editorDocumentVersion : 0;
+  $: activePreview = activePreviewRecord(previewWorkspace, activeSessionId);
   $: canStopConnection = connectionWorkspaceCanStop(connectionWorkspace);
   $: canGoUp = Boolean(connectionId) && currentPath !== "/" && currentPath !== "";
   $: deleteWorkspaceView = createDeleteWorkspaceViewState(deleteWorkspace);
@@ -1033,7 +1085,7 @@
         onRetrySave={filePersistenceController.retryLastSaveFailure}
       />
       <div class="editor-content">
-        <div class="editor-layer" class:hidden-pane={activeMode === "largeView"}>
+        <div class="editor-layer" class:hidden-pane={activeMode === "largeView" || activeMode === "preview"}>
           <Editor
             bind:this={editorComponent}
             value={activeEditorText}
@@ -1064,6 +1116,11 @@
               onSetStreamFollow={largeFileController.setStreamFollow}
               onBackToPage={largeFileController.backToPage}
             />
+          </div>
+        {/if}
+        {#if activeMode === "preview"}
+          <div class="preview-layer">
+            <PreviewHost record={activePreview} onRetry={previewController.reload} />
           </div>
         {/if}
       </div>

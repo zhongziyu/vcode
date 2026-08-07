@@ -31,11 +31,16 @@ type LargeFileController = Pick<
   | "syncActiveSession"
 >;
 
+type PreviewController = {
+  renamePath: (oldPath: string, newPath: string) => boolean;
+};
+
 export type FileViewCoordinatorOptions = {
   getWorkspace: () => FileWorkspaceState;
   fileController: FileWorkspaceController;
   getLargeFileWorkspace: () => LargeFileWorkspaceState;
   largeFileController: LargeFileController;
+  previewController: PreviewController;
   readEditorText: () => string | null;
   afterSessionActivated: () => Promise<void>;
   openEditor: (path: string) => Promise<boolean>;
@@ -185,6 +190,7 @@ export function createFileViewCoordinator(options: FileViewCoordinatorOptions) {
       renamed.path,
       renamed.metadata,
     );
+    options.previewController.renamePath(oldPath, renamed.path);
     return true;
   }
 
