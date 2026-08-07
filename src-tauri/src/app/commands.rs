@@ -4,6 +4,7 @@ use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use crate::agent::discovery::RemoteCodexDetection;
 use crate::agent::process::{write_agent_input, AgentProcess};
 use crate::agent::types::{AgentOutput, AgentOutputDrain, AgentSnapshot, AgentStarted};
+use crate::app::connection_manager::ActiveConnectionError;
 use crate::app::errors::CommandError;
 use crate::app::state::AppState;
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
@@ -48,7 +49,8 @@ pub async fn start_connect_host(
 
     state
         .create_connect_attempt(attempt_id.clone(), host_alias)
-        .await;
+        .await
+        .map_err(active_connection_error)?;
     Ok(ConnectAttemptResult { attempt_id })
 }
 
@@ -74,37 +76,23 @@ pub async fn run_connect_host(
 
         let payload = match connect_sftp(&task_host_alias).await {
             Ok(sftp) => {
-                let connection_id = uuid::Uuid::new_v4().to_string();
                 let state = app_handle.state::<AppState>();
-                if !state.remove_connect_attempt(&task_attempt_id).await {
+                if !state.complete_connect_attempt(&task_attempt_id, sftp).await {
                     return;
                 }
 
-                match state
-                    .insert_connection(connection_id.clone(), task_host_alias.clone(), sftp)
-                    .await
-                {
-                    Ok(()) => ConnectAttemptFinished {
-                        attempt_id: task_attempt_id.clone(),
-                        host_alias: task_host_alias.clone(),
-                        status: ConnectAttemptStatus::Connected,
-                        connection_id: Some(connection_id),
-                        root_path: Some(".".to_string()),
-                        error: None,
-                    },
-                    Err(error) => ConnectAttemptFinished {
-                        attempt_id: task_attempt_id.clone(),
-                        host_alias: task_host_alias.clone(),
-                        status: ConnectAttemptStatus::Failed,
-                        connection_id: None,
-                        root_path: None,
-                        error: Some(error.to_string()),
-                    },
+                ConnectAttemptFinished {
+                    attempt_id: task_attempt_id.clone(),
+                    host_alias: task_host_alias.clone(),
+                    status: ConnectAttemptStatus::Connected,
+                    connection_id: Some(task_attempt_id.clone()),
+                    root_path: Some(".".to_string()),
+                    error: None,
                 }
             }
             Err(error) => {
                 let state = app_handle.state::<AppState>();
-                if !state.remove_connect_attempt(&task_attempt_id).await {
+                if !state.fail_connect_attempt(&task_attempt_id).await {
                     return;
                 }
 
@@ -145,15 +133,25 @@ pub async fn connect_host(
     host_alias: String,
     state: State<'_, AppState>,
 ) -> Result<ConnectResult, CommandError> {
-    let sftp = connect_sftp(&host_alias).await?;
     let connection_id = uuid::Uuid::new_v4().to_string();
-
     state
-        .insert_connection(connection_id.clone(), host_alias.clone(), sftp)
+        .begin_connection(connection_id.clone(), host_alias.clone())
         .await
-        .map_err(|error| CommandError::RemoteFs {
-            message: error.to_string(),
-        })?;
+        .map_err(active_connection_error)?;
+
+    let sftp = match connect_sftp(&host_alias).await {
+        Ok(sftp) => sftp,
+        Err(error) => {
+            state.cancel_connection(&connection_id).await;
+            return Err(error);
+        }
+    };
+
+    if !state.finish_connection(&connection_id, sftp).await {
+        return Err(CommandError::RemoteFs {
+            message: "Connection attempt is no longer active".to_string(),
+        });
+    }
 
     Ok(ConnectResult {
         connection_id,
@@ -829,6 +827,12 @@ pub async fn stop_terminal(
 fn missing_delete_task(task_id: String) -> CommandError {
     CommandError::RemoteFs {
         message: format!("No delete task for id: {task_id}"),
+    }
+}
+
+fn active_connection_error(error: ActiveConnectionError) -> CommandError {
+    CommandError::RemoteFs {
+        message: error.to_string(),
     }
 }
 

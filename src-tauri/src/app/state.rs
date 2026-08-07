@@ -55,13 +55,23 @@ pub struct DownloadTaskState {
 }
 
 impl AppState {
-    pub async fn insert_connection(
+    pub async fn begin_connection(
         &self,
         id: String,
         host_alias: String,
-        sftp: Sftp,
     ) -> Result<(), ActiveConnectionError> {
-        self.connections.insert_open(id, host_alias, sftp).await
+        self.connections
+            .begin_connect(id, host_alias)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn finish_connection(&self, id: &str, sftp: Sftp) -> bool {
+        self.connections.finish_connect(id, sftp).await.is_some()
+    }
+
+    pub async fn cancel_connection(&self, id: &str) -> bool {
+        self.connections.cancel_connect(id).await
     }
 
     pub async fn sftp(&self, id: &str) -> Option<Arc<Sftp>> {
@@ -92,7 +102,13 @@ impl AppState {
         self.connections.finish_close(id).await
     }
 
-    pub async fn create_connect_attempt(&self, id: String, host_alias: String) {
+    pub async fn create_connect_attempt(
+        &self,
+        id: String,
+        host_alias: String,
+    ) -> Result<(), ActiveConnectionError> {
+        self.begin_connection(id.clone(), host_alias.clone())
+            .await?;
         self.connect_attempts.write().await.insert(
             id.clone(),
             ConnectAttemptState {
@@ -101,6 +117,7 @@ impl AppState {
                 handle: None,
             },
         );
+        Ok(())
     }
 
     pub async fn connect_attempt_host(&self, id: &str) -> Option<String> {
@@ -122,19 +139,33 @@ impl AppState {
         false
     }
 
-    pub async fn remove_connect_attempt(&self, id: &str) -> bool {
-        self.connect_attempts.write().await.remove(id).is_some()
+    pub async fn complete_connect_attempt(&self, id: &str, sftp: Sftp) -> bool {
+        if self.connect_attempts.write().await.remove(id).is_none() {
+            return false;
+        }
+
+        self.finish_connection(id, sftp).await
+    }
+
+    pub async fn fail_connect_attempt(&self, id: &str) -> bool {
+        if self.connect_attempts.write().await.remove(id).is_none() {
+            return false;
+        }
+
+        self.cancel_connection(id).await
     }
 
     pub async fn cancel_connect_attempt(&self, id: &str) -> bool {
-        if let Some(attempt) = self.connect_attempts.write().await.remove(id) {
+        let attempt = self.connect_attempts.write().await.remove(id);
+        let had_attempt = attempt.is_some();
+        if let Some(attempt) = attempt {
             if let Some(handle) = attempt.handle {
                 handle.abort();
             }
-            true
-        } else {
-            false
         }
+
+        let connection_canceled = self.cancel_connection(id).await;
+        had_attempt || connection_canceled
     }
 
     pub async fn register_delete_task(
@@ -702,6 +733,7 @@ mod tests {
     use futures_util::future::pending;
 
     use crate::agent::types::{AgentOutputStream, AgentPhase};
+    use crate::app::connection_manager::ConnectionPhase;
     use crate::remote_fs::delete_task::{
         DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot,
     };
@@ -726,6 +758,51 @@ mod tests {
             let _drop_flag = drop_flag;
             pending::<()>().await;
         })
+    }
+
+    async fn wait_for_drop(dropped: &AtomicBool) {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !dropped.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("aborted worker should be dropped");
+    }
+
+    #[tokio::test]
+    async fn connect_attempts_reserve_and_release_the_connection_slot() {
+        let state = AppState::default();
+        state
+            .create_connect_attempt("attempt-1".to_string(), "dev".to_string())
+            .await
+            .unwrap();
+
+        let error = state
+            .create_connect_attempt("attempt-2".to_string(), "prod".to_string())
+            .await
+            .unwrap_err();
+        assert_eq!(error.id, "attempt-1");
+        assert_eq!(error.phase, ConnectionPhase::Connecting);
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        assert!(
+            state
+                .start_connect_attempt("attempt-1", pending_worker(Arc::clone(&dropped)))
+                .await
+        );
+        assert!(state.cancel_connect_attempt("attempt-1").await);
+        wait_for_drop(&dropped).await;
+
+        state
+            .create_connect_attempt("attempt-2".to_string(), "prod".to_string())
+            .await
+            .unwrap();
+        assert!(state.fail_connect_attempt("attempt-2").await);
+        assert!(state
+            .create_connect_attempt("attempt-3".to_string(), "gpu".to_string())
+            .await
+            .is_ok());
     }
 
     #[tokio::test]
@@ -780,10 +857,8 @@ mod tests {
                 .start_download_task("download-1", pending_worker(Arc::clone(&download_dropped)),)
                 .await
         );
-        tokio::task::yield_now().await;
-
-        assert!(delete_dropped.load(Ordering::SeqCst));
-        assert!(download_dropped.load(Ordering::SeqCst));
+        wait_for_drop(&delete_dropped).await;
+        wait_for_drop(&download_dropped).await;
     }
 
     #[tokio::test]
@@ -807,9 +882,7 @@ mod tests {
                 .replace_delete_task_handle("delete-1", pending_worker(Arc::clone(&dropped)),)
                 .await
         );
-        tokio::task::yield_now().await;
-
-        assert!(dropped.load(Ordering::SeqCst));
+        wait_for_drop(&dropped).await;
     }
 
     #[tokio::test]

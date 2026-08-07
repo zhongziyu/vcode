@@ -234,7 +234,7 @@ The Rust command surface is registered in `src-tauri/src/lib.rs`.
 
 | Module | Responsibility |
 | --- | --- |
-| `app/connection_manager.rs` | Single active connection and `Open -> Closing` registration boundary |
+| `app/connection_manager.rs` | Single reserved connection slot and `Connecting -> Open -> Closing` resource boundary |
 | `app/state.rs` | Registries for connect attempts, tasks, terminals, and agents |
 | `app/commands.rs` | Coarse Tauri commands and resource ownership checks |
 | `app/local_open.rs` | Restricted opening of local download directories |
@@ -244,17 +244,34 @@ The Rust command surface is registered in `src-tauri/src/lib.rs`.
 | `agent/` | Remote Codex discovery, process lifecycle, JSON-RPC byte transport |
 | `platform.rs` | Linux WebKitGTK setup, including local development proxy isolation |
 
-Backend resources carry a `connection_id`. Long-lived delete/download tasks,
-terminals, and Codex processes are registered while holding an open-connection
-guard. Disconnect first marks the connection Closing, which blocks new SFTP
-access and waits for any registration guard to finish, then requests task
-cancellation, stops processes, and removes the SFTP handle.
+Backend resources carry a `connection_id`. A connect attempt reserves the only
+connection slot before SSH/SFTP work starts. Its attempt id remains the
+connection id after SFTP is published, so a canceled or failed attempt cannot
+complete into a later reservation. Long-lived delete/download tasks, terminals,
+and Codex processes are registered while holding an open-connection guard.
+Disconnect first marks the connection Closing, which blocks new SFTP access and
+waits for any registration guard to finish, then requests task cancellation,
+stops processes, and removes the SFTP handle.
 
 ## Connection Lifecycle
 
-Only one connection is allowed by both the frontend and the backend. A second
-SFTP connection cannot be published until the previous connection has finished
-Closing.
+Only one connection is allowed by both the frontend and the backend. The backend
+rejects a second attempt while the slot is Connecting, Open, or Closing, before
+starting another SSH handshake.
+
+The backend resource lifecycle is:
+
+```text
+absent -> Connecting -> Open -> Closing -> absent
+             |
+             +---- cancel/failure --------> absent
+```
+
+Only Open connections can serve SFTP commands or register tasks and remote
+processes. Finishing and canceling require the original connection id and
+expected phase, so a late completion cannot alter a newer reservation.
+
+The frontend interaction workflow is:
 
 ```text
 idle -> starting -> connecting -> connected

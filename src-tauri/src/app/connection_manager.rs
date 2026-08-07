@@ -6,6 +6,7 @@ use tokio::sync::{RwLock, RwLockReadGuard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionPhase {
+    Connecting,
     Open,
     Closing,
 }
@@ -37,6 +38,11 @@ pub struct ActiveConnectionError {
 impl Display for ActiveConnectionError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         match self.phase {
+            ConnectionPhase::Connecting => write!(
+                formatter,
+                "Wait for {} to finish connecting",
+                self.host_alias
+            ),
             ConnectionPhase::Open => write!(
                 formatter,
                 "Disconnect {} before opening another connection",
@@ -55,7 +61,7 @@ struct ConnectionState<T> {
     id: String,
     host_alias: String,
     phase: ConnectionPhase,
-    resource: Arc<T>,
+    resource: Option<Arc<T>>,
 }
 
 pub struct ConnectionManager<T> {
@@ -71,12 +77,11 @@ impl<T> Default for ConnectionManager<T> {
 }
 
 impl<T> ConnectionManager<T> {
-    pub async fn insert_open(
+    pub async fn begin_connect(
         &self,
         id: String,
         host_alias: String,
-        resource: T,
-    ) -> Result<(), ActiveConnectionError> {
+    ) -> Result<ConnectionSnapshot, ActiveConnectionError> {
         let mut connections = self.connections.write().await;
         if let Some(active) = connections.values().next() {
             return Err(ActiveConnectionError {
@@ -86,16 +91,35 @@ impl<T> ConnectionManager<T> {
             });
         }
 
-        connections.insert(
-            id.clone(),
-            ConnectionState {
-                id,
-                host_alias,
-                phase: ConnectionPhase::Open,
-                resource: Arc::new(resource),
-            },
-        );
-        Ok(())
+        let connection = ConnectionState {
+            id: id.clone(),
+            host_alias,
+            phase: ConnectionPhase::Connecting,
+            resource: None,
+        };
+        let snapshot = connection.snapshot();
+        connections.insert(id.clone(), connection);
+        Ok(snapshot)
+    }
+
+    pub async fn finish_connect(&self, id: &str, resource: T) -> Option<ConnectionSnapshot> {
+        let mut connections = self.connections.write().await;
+        let connection = connections.get_mut(id)?;
+        if connection.phase != ConnectionPhase::Connecting || connection.resource.is_some() {
+            return None;
+        }
+
+        connection.resource = Some(Arc::new(resource));
+        connection.phase = ConnectionPhase::Open;
+        Some(connection.snapshot())
+    }
+
+    pub async fn cancel_connect(&self, id: &str) -> bool {
+        let mut connections = self.connections.write().await;
+        let should_remove = connections
+            .get(id)
+            .is_some_and(|connection| connection.phase == ConnectionPhase::Connecting);
+        should_remove && connections.remove(id).is_some()
     }
 
     pub async fn open(&self, id: &str) -> Option<OpenConnection<T>> {
@@ -107,7 +131,12 @@ impl<T> ConnectionManager<T> {
 
         Some(OpenConnection {
             host_alias: connection.host_alias.clone(),
-            resource: Arc::clone(&connection.resource),
+            resource: Arc::clone(
+                connection
+                    .resource
+                    .as_ref()
+                    .expect("open connection must own its resource"),
+            ),
         })
     }
 
@@ -168,7 +197,12 @@ impl<T> OpenConnectionGuard<'_, T> {
     }
 
     pub fn resource(&self) -> Arc<T> {
-        Arc::clone(&self.connection().resource)
+        Arc::clone(
+            self.connection()
+                .resource
+                .as_ref()
+                .expect("open connection guard must own its resource"),
+        )
     }
 
     fn connection(&self) -> &ConnectionState<T> {
@@ -185,12 +219,19 @@ mod tests {
     use super::{ConnectionManager, ConnectionPhase};
 
     #[tokio::test]
-    async fn transitions_from_open_to_closing_before_removal() {
+    async fn transitions_from_connecting_to_open_and_closing() {
         let manager = ConnectionManager::default();
-        manager
-            .insert_open("conn-1".to_string(), "dev".to_string(), ())
+        let connecting = manager
+            .begin_connect("conn-1".to_string(), "dev".to_string())
             .await
             .unwrap();
+
+        assert_eq!(connecting.phase, ConnectionPhase::Connecting);
+        assert!(manager.open("conn-1").await.is_none());
+        assert_eq!(
+            manager.finish_connect("conn-1", ()).await.unwrap().phase,
+            ConnectionPhase::Open,
+        );
 
         assert!(manager.open("conn-1").await.is_some());
         assert_eq!(
@@ -205,7 +246,7 @@ mod tests {
         );
         assert_eq!(
             manager
-                .insert_open("conn-2".to_string(), "prod".to_string(), ())
+                .begin_connect("conn-2".to_string(), "prod".to_string())
                 .await
                 .unwrap_err()
                 .phase,
@@ -216,30 +257,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enforces_a_single_active_connection() {
-        let manager = ConnectionManager::default();
+    async fn enforces_a_single_connection_slot_during_connect() {
+        let manager = ConnectionManager::<()>::default();
         manager
-            .insert_open("conn-1".to_string(), "dev".to_string(), ())
+            .begin_connect("conn-1".to_string(), "dev".to_string())
             .await
             .unwrap();
 
         let error = manager
-            .insert_open("conn-2".to_string(), "prod".to_string(), ())
+            .begin_connect("conn-2".to_string(), "prod".to_string())
             .await
             .unwrap_err();
 
         assert_eq!(error.id, "conn-1");
         assert_eq!(error.host_alias, "dev");
-        assert_eq!(error.phase, ConnectionPhase::Open);
+        assert_eq!(error.phase, ConnectionPhase::Connecting);
+    }
+
+    #[tokio::test]
+    async fn canceled_connect_cannot_finish_after_a_new_reservation() {
+        let manager = ConnectionManager::default();
+        manager
+            .begin_connect("conn-old".to_string(), "dev".to_string())
+            .await
+            .unwrap();
+
+        assert!(manager.cancel_connect("conn-old").await);
+        manager
+            .begin_connect("conn-new".to_string(), "prod".to_string())
+            .await
+            .unwrap();
+
+        assert!(manager.finish_connect("conn-old", "stale").await.is_none());
+        assert!(manager.open("conn-new").await.is_none());
+        manager.finish_connect("conn-new", "current").await.unwrap();
+        assert_eq!(*manager.open("conn-new").await.unwrap().resource, "current");
     }
 
     #[tokio::test]
     async fn keeps_open_registration_guards_valid_until_released() {
         let manager = Arc::new(ConnectionManager::default());
         manager
-            .insert_open("conn-1".to_string(), "dev".to_string(), "sftp")
+            .begin_connect("conn-1".to_string(), "dev".to_string())
             .await
             .unwrap();
+        manager.finish_connect("conn-1", "sftp").await.unwrap();
 
         let guard = manager.open_guard("conn-1").await.unwrap();
         let closing_manager = Arc::clone(&manager);
