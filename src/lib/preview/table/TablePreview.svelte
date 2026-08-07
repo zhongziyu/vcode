@@ -1,5 +1,6 @@
 <script lang="ts">
   import { RefreshCw } from "lucide-svelte";
+  import { afterUpdate, onDestroy } from "svelte";
   import type { TablePreviewRecord } from "../previewTypes";
 
   export let record: TablePreviewRecord;
@@ -13,6 +14,8 @@
   let scrollTop = 0;
   let viewportHeight = 0;
   let loadingMore = false;
+  let viewportObserver: ResizeObserver | null = null;
+  let observedViewport: HTMLDivElement | null = null;
 
   $: visibleStart = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN_ROWS);
   $: visibleEnd = Math.min(
@@ -22,11 +25,44 @@
   $: visibleRows = record.rows.slice(visibleStart, visibleEnd);
   $: columnStyle = `grid-template-columns: repeat(${Math.max(record.columns.length, 1)}, minmax(140px, 240px));`;
 
+  function syncViewportMetrics() {
+    if (!viewport) {
+      return;
+    }
+
+    const nextScrollTop = viewport.scrollTop;
+    const nextHeight = viewport.clientHeight;
+    if (scrollTop !== nextScrollTop) {
+      scrollTop = nextScrollTop;
+    }
+    if (viewportHeight !== nextHeight) {
+      viewportHeight = nextHeight;
+    }
+  }
+
+  afterUpdate(() => {
+    if (viewport !== observedViewport) {
+      viewportObserver?.disconnect();
+      observedViewport = viewport;
+      viewportObserver = null;
+
+      if (viewport) {
+        viewportObserver = new ResizeObserver(syncViewportMetrics);
+        viewportObserver.observe(viewport);
+      }
+    }
+
+    syncViewportMetrics();
+  });
+
+  onDestroy(() => {
+    viewportObserver?.disconnect();
+  });
+
   async function handleScroll(event: Event) {
     const element = event.currentTarget as HTMLDivElement;
     viewport = element;
-    scrollTop = element.scrollTop;
-    viewportHeight = element.clientHeight;
+    syncViewportMetrics();
     if (
       loadingMore
       || record.phase !== "ready"
@@ -294,10 +330,18 @@
     background: #37373d;
   }
 
-  .table-preview-loading-more,
-  .table-preview-end {
+  .table-preview-loading-more {
     position: sticky;
     bottom: 0;
+    width: fit-content;
+    margin: 0 auto;
+    padding: 5px 10px;
+    color: #858585;
+    background: #252526;
+    font-size: 11px;
+  }
+
+  .table-preview-end {
     width: fit-content;
     margin: 0 auto;
     padding: 5px 10px;
