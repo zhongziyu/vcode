@@ -55,6 +55,7 @@ pub fn run() {
             app::commands::dismiss_delete_task,
             app::commands::open_file,
             app::commands::read_file_window,
+            app::commands::read_remote_byte_range,
             app::commands::read_remote_snapshot,
             app::commands::stat_path,
             app::commands::save_file,

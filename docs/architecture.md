@@ -433,6 +433,22 @@ than Base64 or JSON arrays. A file that grows while being read therefore does
 not leave a preview request waiting on a moving EOF and does not silently show
 an unverified partial image.
 
+CSV and TSV use the same Preview session and resource owner but a different
+payload path. `read_remote_byte_range` validates the expected size and mtime
+before and after each bounded read, then returns at most 512 KiB of raw bytes.
+The frontend requests 256 KiB at a time, carries a `TextDecoder` across byte
+ranges, and feeds the text into a stateful quoted-delimited parser. The parser
+supports commas or tabs, CRLF, quoted delimiters, multiline quoted fields, and
+escaped quotes without requiring the complete source file in memory.
+
+The first complete record becomes the header. The table stores parsed rows,
+not source bytes, and renders only the visible fixed-height rows plus a small
+overscan window. Scrolling near the end requests the next range. The current
+MVP limits a Preview to 256 MiB of remote source, 128 columns, and 20,000
+retained rows; reaching a row or column limit stops loading and labels the
+preview as truncated. These limits protect the UI while leaving the original
+remote file untouched.
+
 ## Delete and Download Tasks
 
 Recursive delete uses SFTP and never invokes `rm -rf`. The UI first requests a
@@ -535,8 +551,9 @@ Changes must preserve these rules:
 
 ## Current Boundaries
 
-There is no LSP, notebook runtime, Python runner, debugger, extension host,
-workspace search, file watcher, automatic recovery persistence, or Git UI.
+There is no Excel workbook viewer, NPY/checkpoint decoder, LSP, notebook
+runtime, Python runner, debugger, extension host, workspace search, file
+watcher, automatic recovery persistence, or Git UI.
 Monaco contributes local editing and syntax services only. A future remote
 capability must remain optional and must not enlarge the baseline connect/open
 path.

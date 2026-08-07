@@ -48,6 +48,7 @@
     listSshHosts,
     openDownloadFolder,
     openFile,
+    readRemoteByteRange,
     readFileWindow,
     readRemoteSnapshot,
     renameEntry,
@@ -431,6 +432,7 @@
     fileController,
     statPath,
     readRemoteSnapshot,
+    readRemoteByteRange,
     createObjectUrl: (bytes, mimeType) => {
       const buffer = bytes.buffer.slice(
         bytes.byteOffset,
@@ -496,7 +498,7 @@
     openLargeFile: (entry) => fileViewCoordinator.openLargeFile(entry),
     openPreview: (entry, previewKind) => previewKind === "image"
       ? previewController.openImage(entry)
-      : Promise.resolve(false),
+      : previewController.openTable(entry),
     resetLargeFile: () => largeFileController.reset(null),
     resolveDirtyBefore: (reason) => dirtyFileController.resolveBefore(reason),
     setStatus: (message) => {
@@ -1120,7 +1122,11 @@
         {/if}
         {#if activeMode === "preview"}
           <div class="preview-layer">
-            <PreviewHost record={activePreview} onRetry={previewController.reload} />
+            <PreviewHost
+              record={activePreview}
+              onRetry={previewController.reload}
+              onLoadMore={previewController.loadMore}
+            />
           </div>
         {/if}
       </div>

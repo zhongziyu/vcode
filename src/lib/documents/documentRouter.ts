@@ -2,6 +2,7 @@ import type { RemoteEntry } from "../api/api";
 import type { PreviewKind } from "../preview/previewTypes";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
+const TABLE_EXTENSIONS = new Set(["csv", "tsv"]);
 
 export function previewKindForEntry(entry: RemoteEntry): PreviewKind | null {
   if (entry.metadata.kind !== "file") {
@@ -9,7 +10,14 @@ export function previewKindForEntry(entry: RemoteEntry): PreviewKind | null {
   }
 
   const extension = remoteFileExtension(entry.name || entry.path);
-  return IMAGE_EXTENSIONS.has(extension) ? "image" : null;
+  if (IMAGE_EXTENSIONS.has(extension)) {
+    return "image";
+  }
+  return TABLE_EXTENSIONS.has(extension) ? "table" : null;
+}
+
+export function tableDelimiterForEntry(entry: RemoteEntry): "," | "\t" {
+  return remoteFileExtension(entry.name || entry.path) === "tsv" ? "\t" : ",";
 }
 
 export function remoteFileExtension(path: string) {

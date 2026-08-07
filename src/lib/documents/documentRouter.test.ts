@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { RemoteEntry, RemoteMetadata } from "../api/api";
-import { previewKindForEntry, remoteFileExtension } from "./documentRouter";
+import {
+  previewKindForEntry,
+  remoteFileExtension,
+  tableDelimiterForEntry,
+} from "./documentRouter";
 
 function entry(path: string, kind: RemoteMetadata["kind"] = "file"): RemoteEntry {
   return {
@@ -22,6 +26,13 @@ describe("documentRouter", () => {
     for (const path of ["/work/a.png", "/work/a.JPG", "/work/a.jpeg", "/work/a.gif", "/work/a.webp"]) {
       expect(previewKindForEntry(entry(path))).toBe("image");
     }
+  });
+
+  it("routes CSV and TSV files to a table preview", () => {
+    expect(previewKindForEntry(entry("/work/data.csv"))).toBe("table");
+    expect(previewKindForEntry(entry("/work/data.tsv"))).toBe("table");
+    expect(tableDelimiterForEntry(entry("/work/data.csv"))).toBe(",");
+    expect(tableDelimiterForEntry(entry("/work/data.tsv"))).toBe("\t");
   });
 
   it("keeps unsupported files and non-files out of Preview", () => {

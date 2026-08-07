@@ -53,6 +53,8 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
   const statPath = vi.fn(async () => metadata());
   const readRemoteSnapshot = vi.fn(async () =>
     new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const readRemoteByteRange = vi.fn(async () =>
+    new TextEncoder().encode("name,score\na,1\nb,2\n"));
   const createObjectUrl = vi.fn(() => "blob:image-1");
   const revokeObjectUrl = vi.fn();
   const options: PreviewWorkspaceControllerOptions = {
@@ -66,6 +68,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     fileController,
     statPath,
     readRemoteSnapshot,
+    readRemoteByteRange,
     createObjectUrl,
     revokeObjectUrl,
     setStatus: (message) => statuses.push(message),
@@ -79,6 +82,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     statuses,
     statPath,
     readRemoteSnapshot,
+    readRemoteByteRange,
     createObjectUrl,
     revokeObjectUrl,
     get fileWorkspace(): FileWorkspaceState {
@@ -128,6 +132,57 @@ describe("previewWorkspaceController", () => {
       objectUrl: "",
     });
     expect(app.createObjectUrl).not.toHaveBeenCalled();
+  });
+
+  it("loads CSV rows incrementally without retaining the raw source", async () => {
+    const app = harness({
+      statPath: vi.fn(async () => metadata(19)),
+      readRemoteByteRange: vi.fn(async () =>
+        new TextEncoder().encode("name,score\na,1\nb,2\n")),
+    });
+    const csvEntry = entry("/work/data.csv");
+
+    expect(await app.controller.openTable(csvEntry)).toBe(true);
+
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      kind: "table",
+      columns: ["name", "score"],
+      rows: [["a", "1"], ["b", "2"]],
+      hasMore: false,
+      loadedBytes: 19,
+    });
+    expect(app.previewWorkspace).not.toHaveProperty("bytes");
+  });
+
+  it("continues a quoted or partial row from the next byte range", async () => {
+    const chunks = [
+      new TextEncoder().encode("name,score\na"),
+      new TextEncoder().encode(",1\nb,2\n"),
+    ];
+    const readRemoteByteRange = vi.fn(async () => chunks.shift() ?? new Uint8Array());
+    const app = harness({
+      statPath: vi.fn(async () => metadata(19)),
+      readRemoteByteRange,
+    });
+
+    expect(await app.controller.openTable(entry("/work/data.csv"))).toBe(true);
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      columns: ["name", "score"],
+      rows: [],
+      hasMore: true,
+    });
+
+    expect(await app.controller.loadMore(sessionId)).toBe(true);
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      rows: [["a", "1"], ["b", "2"]],
+      hasMore: false,
+    });
+    expect(readRemoteByteRange).toHaveBeenNthCalledWith(2, "conn-1", expect.objectContaining({
+      offset: 12,
+      expectedSize: 19,
+    }));
   });
 
   it("drops late snapshot results after the preview session is removed", async () => {

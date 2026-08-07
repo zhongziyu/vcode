@@ -6,7 +6,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use crate::app::errors::CommandError;
 use crate::remote_fs::types::{
     FileWindowAnchor, FileWindowEncoding, FileWindowRequest, FileWindowResult, LineEnding,
-    OpenFileResult, RemoteFileKind, RemoteMetadata, RemoteSnapshotRequest, TextEncoding,
+    OpenFileResult, RemoteByteRangeRequest, RemoteFileKind, RemoteMetadata, RemoteSnapshotRequest,
+    TextEncoding,
 };
 
 use super::errors::remote_fs_error;
@@ -15,6 +16,8 @@ use super::metadata_to_remote;
 const BINARY_SAMPLE_BYTES: usize = 8 * 1024;
 const MAX_FILE_WINDOW_BYTES: u64 = 512 * 1024;
 const MAX_REMOTE_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_REMOTE_RANGE_BYTES: u64 = 512 * 1024;
+const MAX_REMOTE_TABLE_BYTES: u64 = 256 * 1024 * 1024;
 
 pub async fn open_file(
     sftp: &Arc<SftpSession>,
@@ -100,6 +103,49 @@ pub async fn read_remote_snapshot(
     {
         return Err(remote_fs_error(format!(
             "{path} changed while its preview was being read"
+        )));
+    }
+
+    Ok(bytes)
+}
+
+pub async fn read_remote_byte_range(
+    sftp: &Arc<SftpSession>,
+    request: RemoteByteRangeRequest,
+) -> Result<Vec<u8>, CommandError> {
+    let path = request.path.raw;
+    let metadata = metadata_to_remote(sftp.metadata(&path).await?);
+
+    if !matches!(metadata.kind, RemoteFileKind::File) {
+        return Err(remote_fs_error(format!("{path} is not a regular file")));
+    }
+    let max_file_bytes = request.max_file_bytes.min(MAX_REMOTE_TABLE_BYTES);
+    if metadata.size > max_file_bytes {
+        return Err(remote_fs_error(format!(
+            "Table preview is limited to {} bytes",
+            max_file_bytes
+        )));
+    }
+    if !snapshot_matches_expected(&metadata, request.expected_size, request.expected_mtime_ms) {
+        return Err(remote_fs_error(format!(
+            "{path} changed before the table page could be read"
+        )));
+    }
+    if request.offset > metadata.size {
+        return Err(remote_fs_error(format!(
+            "Invalid table page offset for {path}"
+        )));
+    }
+
+    let max_bytes = request.max_bytes.min(MAX_REMOTE_RANGE_BYTES);
+    let bytes_to_read = metadata.size.saturating_sub(request.offset).min(max_bytes);
+    let bytes = read_remote_file_window(sftp, &path, request.offset, bytes_to_read).await?;
+    let current_metadata = metadata_to_remote(sftp.metadata(&path).await?);
+    if bytes.len() as u64 != bytes_to_read
+        || !snapshot_matches_expected(&current_metadata, metadata.size, metadata.mtime_ms)
+    {
+        return Err(remote_fs_error(format!(
+            "{path} changed while the table page was being read"
         )));
     }
 

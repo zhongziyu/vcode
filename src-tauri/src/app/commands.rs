@@ -13,8 +13,9 @@ use crate::app::state::AppState;
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
 use crate::remote_fs::download_task::{DownloadTaskCancelToken, DownloadTaskSnapshot};
 use crate::remote_fs::types::{
-    DownloadEntryResult, FileWindowRequest, FileWindowResult, OpenFileResult, RemoteEntry,
-    RemoteMetadata, RemoteSnapshotRequest, SaveRequest, SaveResult,
+    DownloadEntryResult, FileWindowRequest, FileWindowResult, OpenFileResult,
+    RemoteByteRangeRequest, RemoteEntry, RemoteMetadata, RemoteSnapshotRequest, SaveRequest,
+    SaveResult,
 };
 use crate::ssh::config::{read_ssh_hosts, SshHost};
 use crate::ssh::session::connect_sftp;
@@ -733,6 +734,26 @@ pub async fn read_remote_snapshot(
     let sftp = connection.resource();
 
     let result = crate::remote_fs::russh_backend::read_remote_snapshot(&sftp, request)
+        .await
+        .map(Response::new);
+    drop(sftp);
+    drop(connection);
+    result
+}
+
+#[tauri::command]
+pub async fn read_remote_byte_range(
+    connection_id: String,
+    request: RemoteByteRangeRequest,
+    state: State<'_, AppState>,
+) -> Result<Response, CommandError> {
+    let connection = state
+        .sftp_guard(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
+
+    let result = crate::remote_fs::russh_backend::read_remote_byte_range(&sftp, request)
         .await
         .map(Response::new);
     drop(sftp);

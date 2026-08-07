@@ -15,7 +15,9 @@ pub use self::delete_ops::{delete_entry, run_delete_task_execution, run_delete_t
 pub use self::download_ops::{download_entry, run_download_task};
 pub use self::entry_ops::{create_dir, create_file, rename_entry};
 pub use self::list_ops::list_dir;
-pub use self::read_ops::{open_file, read_file_window, read_remote_snapshot, stat_path};
+pub use self::read_ops::{
+    open_file, read_file_window, read_remote_byte_range, read_remote_snapshot, stat_path,
+};
 pub use self::save_ops::save_file;
 
 pub(crate) fn metadata_to_remote(metadata: FileAttributes) -> RemoteMetadata {

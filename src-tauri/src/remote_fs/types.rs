@@ -112,6 +112,17 @@ pub struct RemoteSnapshotRequest {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RemoteByteRangeRequest {
+    pub path: RemotePath,
+    pub offset: u64,
+    pub max_bytes: u64,
+    pub expected_size: u64,
+    pub expected_mtime_ms: Option<i64>,
+    pub max_file_bytes: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub enum FileWindowEncoding {
     Utf8,

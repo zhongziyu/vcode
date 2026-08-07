@@ -1,16 +1,32 @@
-import type { RemoteEntry, RemoteMetadata, RemoteSnapshotRequest } from "../api/api";
+import type {
+  RemoteByteRangeRequest,
+  RemoteEntry,
+  RemoteMetadata,
+  RemoteSnapshotRequest,
+} from "../api/api";
 import { commandErrorMessage } from "../api/commandError";
 import { updateFileSessionMetadata, type FileSession } from "../active-file/fileSession";
 import type { FileSessionId } from "../active-file/fileSessionRegistry";
 import type { FileWorkspaceController } from "../active-file/fileWorkspaceController";
 import { detectImageMimeType } from "./image/imageMime";
+import {
+  consumeDelimitedText,
+  createDelimitedParserState,
+} from "./table/delimitedParser";
+import { tableDelimiterForEntry } from "../documents/documentRouter";
 import type {
   ImageMimeType,
   PreviewRecord,
+  TableDelimiter,
+  TablePreviewRecord,
   PreviewWorkspaceState,
 } from "./previewTypes";
 
 export const MAX_IMAGE_PREVIEW_BYTES = 64 * 1024 * 1024;
+export const MAX_TABLE_PREVIEW_BYTES = 256 * 1024 * 1024;
+export const TABLE_PREVIEW_CHUNK_BYTES = 256 * 1024;
+export const MAX_TABLE_ROWS = 20_000;
+export const MAX_TABLE_COLUMNS = 128;
 
 type PreviewFileController = Pick<
   FileWorkspaceController,
@@ -28,6 +44,10 @@ export type PreviewWorkspaceControllerOptions = {
   readRemoteSnapshot: (
     connectionId: string,
     request: RemoteSnapshotRequest,
+  ) => Promise<Uint8Array>;
+  readRemoteByteRange: (
+    connectionId: string,
+    request: RemoteByteRangeRequest,
   ) => Promise<Uint8Array>;
   createObjectUrl: (bytes: Uint8Array, mimeType: ImageMimeType) => string;
   revokeObjectUrl: (objectUrl: string) => void;
@@ -52,6 +72,8 @@ export function activePreviewRecord(
 export function createPreviewWorkspaceController(
   options: PreviewWorkspaceControllerOptions,
 ) {
+  const tableDecoders = new Map<FileSessionId, TextDecoder>();
+
   function getWorkspace() {
     return options.getWorkspace();
   }
@@ -69,7 +91,7 @@ export function createPreviewWorkspaceController(
 
     const opened = options.fileController.openPreviewEntry(entry);
     const existing = getWorkspace().recordsBySessionId[opened.sessionId];
-    if (existing?.path === entry.path && existing.phase !== "failed") {
+    if (existing?.kind === "image" && existing.path === entry.path && existing.phase !== "failed") {
       options.setStatus(existing.phase === "ready"
         ? `Previewing ${entry.name}`
         : `Loading ${entry.name}`);
@@ -77,6 +99,31 @@ export function createPreviewWorkspaceController(
     }
 
     return loadImage(opened.sessionId, connection.connectionId, entry.path, entry.metadata);
+  }
+
+  async function openTable(entry: RemoteEntry) {
+    const connection = options.getConnection();
+    if (!connection.connectionId || connection.busy) {
+      options.setStatus(connection.connectionId ? "Busy" : "Not connected");
+      return false;
+    }
+
+    const opened = options.fileController.openPreviewEntry(entry);
+    const existing = getWorkspace().recordsBySessionId[opened.sessionId];
+    if (existing?.kind === "table" && existing.path === entry.path && existing.phase !== "failed") {
+      options.setStatus(existing.phase === "ready"
+        ? `Previewing ${entry.name}`
+        : `Loading ${entry.name}`);
+      return true;
+    }
+
+    return loadTable(
+      opened.sessionId,
+      connection.connectionId,
+      entry.path,
+      entry.metadata,
+      tableDelimiterForEntry(entry),
+    );
   }
 
   async function reload(sessionId = options.getActiveSessionId()) {
@@ -94,6 +141,16 @@ export function createPreviewWorkspaceController(
         options.setStatus("Busy");
       }
       return false;
+    }
+    const record = getWorkspace().recordsBySessionId[sessionId];
+    if (record?.kind === "table") {
+      return loadTable(
+        sessionId,
+        connection.connectionId,
+        session.path,
+        session.metadata,
+        record.delimiter,
+      );
     }
     return loadImage(sessionId, connection.connectionId, session.path, session.metadata);
   }
@@ -203,6 +260,164 @@ export function createPreviewWorkspaceController(
     }
   }
 
+  async function loadTable(
+    sessionId: FileSessionId,
+    connectionId: string,
+    path: string,
+    initialMetadata: RemoteMetadata,
+    delimiter: TableDelimiter,
+  ) {
+    const generation = getWorkspace().generation + 1;
+    tableDecoders.set(sessionId, new TextDecoder());
+    replaceRecord(sessionId, {
+      kind: "table",
+      sessionId,
+      path,
+      metadata: initialMetadata,
+      phase: "loading",
+      requestGeneration: generation,
+      delimiter,
+      columns: [],
+      rows: [],
+      parserState: createDelimitedParserState(),
+      nextOffset: 0,
+      loadedBytes: 0,
+      hasMore: true,
+      truncated: false,
+      error: "",
+    }, generation);
+    setActiveStatus(sessionId, `Loading ${path}`);
+
+    try {
+      const metadata = await options.statPath(connectionId, path);
+      if (!isRequestCurrent(sessionId, connectionId, path, generation)) {
+        return false;
+      }
+      if (metadata.size > MAX_TABLE_PREVIEW_BYTES) {
+        throw new Error("Table preview is limited to 256 MiB");
+      }
+      options.fileController.updateSession(sessionId, (session) =>
+        updateFileSessionMetadata(session, metadata));
+      updateRecord(sessionId, generation, (record) => ({ ...record, metadata }));
+      return readTableChunk(sessionId, connectionId, path, metadata, generation);
+    } catch (error) {
+      return failTableLoad(sessionId, connectionId, path, generation, error);
+    }
+  }
+
+  async function loadMore(sessionId = options.getActiveSessionId()) {
+    const connection = options.getConnection();
+    const session = options.getSession(sessionId);
+    const record = getWorkspace().recordsBySessionId[sessionId];
+    if (
+      !session
+      || session.mode !== "preview"
+      || !session.path
+      || !session.metadata
+      || !connection.connectionId
+      || connection.busy
+      || record?.kind !== "table"
+      || record.phase !== "ready"
+      || !record.hasMore
+    ) {
+      if (connection.connectionId && connection.busy) {
+        options.setStatus("Busy");
+      }
+      return false;
+    }
+
+    const generation = getWorkspace().generation + 1;
+    updateRecord(sessionId, record.requestGeneration, (current) => ({
+      ...current,
+      phase: "loading",
+      requestGeneration: generation,
+    }));
+    setWorkspace({
+      ...getWorkspace(),
+      generation,
+    });
+    return readTableChunk(sessionId, connection.connectionId, session.path, record.metadata, generation);
+  }
+
+  async function readTableChunk(
+    sessionId: FileSessionId,
+    connectionId: string,
+    path: string,
+    metadata: RemoteMetadata,
+    generation: number,
+  ) {
+    const record = getWorkspace().recordsBySessionId[sessionId];
+    if (record?.kind !== "table" || record.requestGeneration !== generation) {
+      return false;
+    }
+
+    try {
+      const bytes = await options.readRemoteByteRange(connectionId, {
+        path: { raw: path },
+        offset: record.nextOffset,
+        maxBytes: TABLE_PREVIEW_CHUNK_BYTES,
+        expectedSize: metadata.size,
+        expectedMtimeMs: metadata.mtimeMs,
+        maxFileBytes: MAX_TABLE_PREVIEW_BYTES,
+      });
+      if (!isRequestCurrent(sessionId, connectionId, path, generation)) {
+        return false;
+      }
+
+      const hasMore = record.nextOffset + bytes.length < metadata.size;
+      if (bytes.length === 0 && hasMore) {
+        throw new Error("The table preview returned an empty page before EOF");
+      }
+      const decoder = tableDecoders.get(sessionId) ?? new TextDecoder();
+      tableDecoders.set(sessionId, decoder);
+      const text = decoder.decode(bytes, { stream: hasMore });
+      const parsed = consumeDelimitedText(
+        record.parserState,
+        text,
+        record.delimiter,
+        !hasMore,
+      );
+      const updated = updateRecord(sessionId, generation, (current) =>
+        current.kind === "table"
+          ? applyParsedTableRows(current, parsed.rows, parsed.state, bytes.length, hasMore)
+          : current);
+      if (!updated) {
+        return false;
+      }
+      const next = getWorkspace().recordsBySessionId[sessionId];
+      if (next?.kind === "table" && !next.hasMore) {
+        tableDecoders.delete(sessionId);
+      }
+      setActiveStatus(sessionId, next?.kind === "table"
+        ? `Previewing ${path} | ${next.rows.length} rows`
+        : `Previewing ${path}`);
+      return true;
+    } catch (error) {
+      return failTableLoad(sessionId, connectionId, path, generation, error);
+    }
+  }
+
+  function failTableLoad(
+    sessionId: FileSessionId,
+    connectionId: string,
+    path: string,
+    generation: number,
+    error: unknown,
+  ) {
+    if (!isRequestCurrent(sessionId, connectionId, path, generation)) {
+      return false;
+    }
+    tableDecoders.delete(sessionId);
+    const message = (options.errorMessage ?? commandErrorMessage)(error);
+    updateRecord(sessionId, generation, (record) => ({
+      ...record,
+      phase: "failed",
+      error: message,
+    }));
+    setActiveStatus(sessionId, message);
+    return false;
+  }
+
   function removeSessions(sessionIds: FileSessionId[]) {
     if (sessionIds.length === 0) {
       return;
@@ -211,6 +426,7 @@ export function createPreviewWorkspaceController(
     const current = getWorkspace();
     const recordsBySessionId = { ...current.recordsBySessionId };
     for (const sessionId of ids) {
+      tableDecoders.delete(sessionId);
       revokeRecord(recordsBySessionId[sessionId]);
       delete recordsBySessionId[sessionId];
     }
@@ -221,6 +437,7 @@ export function createPreviewWorkspaceController(
   }
 
   function reset() {
+    tableDecoders.clear();
     for (const record of Object.values(getWorkspace().recordsBySessionId)) {
       revokeRecord(record);
     }
@@ -282,7 +499,7 @@ export function createPreviewWorkspaceController(
   }
 
   function revokeRecord(record: PreviewRecord | undefined) {
-    if (record?.objectUrl) {
+    if (record?.kind === "image" && record.objectUrl) {
       options.revokeObjectUrl(record.objectUrl);
     }
   }
@@ -295,7 +512,9 @@ export function createPreviewWorkspaceController(
 
   return {
     openImage,
+    openTable,
     reload,
+    loadMore,
     renamePath,
     removeSessions,
     reset,
@@ -308,4 +527,48 @@ function renamedPath(path: string, oldPath: string, newPath: string) {
   }
   const prefix = oldPath === "/" ? "/" : `${oldPath}/`;
   return path.startsWith(prefix) ? `${newPath}${path.slice(oldPath.length)}` : path;
+}
+
+function applyParsedTableRows(
+  record: TablePreviewRecord,
+  parsedRows: string[][],
+  parserState: TablePreviewRecord["parserState"],
+  bytesRead: number,
+  hasMore: boolean,
+): TablePreviewRecord {
+  let columns = record.columns;
+  let rowsToAdd = parsedRows;
+
+  if (columns.length === 0 && parsedRows.length > 0) {
+    const header = parsedRows[0].slice(0, MAX_TABLE_COLUMNS);
+    columns = header.map((value, index) => value.trim() || `Column ${index + 1}`);
+    rowsToAdd = parsedRows.slice(1);
+  }
+
+  const maxRowColumns = Math.min(
+    MAX_TABLE_COLUMNS,
+    Math.max(columns.length, ...rowsToAdd.map((row) => row.length), 0),
+  );
+  while (columns.length < maxRowColumns) {
+    columns = [...columns, `Column ${columns.length + 1}`];
+  }
+
+  const rows = [...record.rows, ...rowsToAdd.slice(0, MAX_TABLE_ROWS)]
+    .slice(0, MAX_TABLE_ROWS)
+    .map((row) => row.slice(0, MAX_TABLE_COLUMNS));
+  const truncated = record.truncated
+    || record.rows.length + rowsToAdd.length > MAX_TABLE_ROWS
+    || parsedRows.some((row) => row.length > MAX_TABLE_COLUMNS);
+
+  return {
+    ...record,
+    phase: "ready",
+    parserState,
+    columns,
+    rows,
+    nextOffset: record.nextOffset + bytesRead,
+    loadedBytes: record.loadedBytes + bytesRead,
+    hasMore: !truncated && hasMore,
+    truncated,
+  };
 }

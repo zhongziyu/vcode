@@ -270,6 +270,15 @@ export type RemoteSnapshotRequest = {
   maxBytes: number;
 };
 
+export type RemoteByteRangeRequest = {
+  path: { raw: string };
+  offset: number;
+  maxBytes: number;
+  expectedSize: number;
+  expectedMtimeMs: number | null;
+  maxFileBytes: number;
+};
+
 export type SaveRequest = {
   path: { raw: string };
   text: string;
@@ -446,6 +455,14 @@ export async function readRemoteSnapshot(
   request: RemoteSnapshotRequest,
 ): Promise<Uint8Array> {
   const bytes = await invoke<ArrayBuffer>("read_remote_snapshot", { connectionId, request });
+  return new Uint8Array(bytes);
+}
+
+export async function readRemoteByteRange(
+  connectionId: string,
+  request: RemoteByteRangeRequest,
+): Promise<Uint8Array> {
+  const bytes = await invoke<ArrayBuffer>("read_remote_byte_range", { connectionId, request });
   return new Uint8Array(bytes);
 }
 

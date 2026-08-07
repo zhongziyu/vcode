@@ -1,6 +1,7 @@
 import type { RemoteMetadata } from "../api/api";
+import type { DelimitedParserState } from "./table/delimitedParser";
 
-export type PreviewKind = "image";
+export type PreviewKind = "image" | "table";
 
 export type ImageMimeType =
   | "image/png"
@@ -20,7 +21,27 @@ export type ImagePreviewRecord = {
   error: string;
 };
 
-export type PreviewRecord = ImagePreviewRecord;
+export type TableDelimiter = "," | "\t";
+
+export type TablePreviewRecord = {
+  kind: "table";
+  sessionId: string;
+  path: string;
+  metadata: RemoteMetadata;
+  phase: "loading" | "ready" | "failed";
+  requestGeneration: number;
+  delimiter: TableDelimiter;
+  columns: string[];
+  rows: string[][];
+  parserState: DelimitedParserState;
+  nextOffset: number;
+  loadedBytes: number;
+  hasMore: boolean;
+  truncated: boolean;
+  error: string;
+};
+
+export type PreviewRecord = ImagePreviewRecord | TablePreviewRecord;
 
 export type PreviewWorkspaceState = {
   generation: number;
