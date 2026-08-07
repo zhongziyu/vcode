@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use futures_util::future::join_all;
 use openssh_sftp_client::Sftp;
@@ -8,7 +8,9 @@ use tokio::{sync::RwLock, time::timeout};
 use crate::agent::manager::AgentState;
 use crate::agent::process::{AgentProcess, AgentWriter};
 use crate::agent::types::{AgentOutput, AgentOutputDrain, AgentOutputStream, AgentSnapshot};
-use crate::app::connection_manager::{ActiveConnectionError, ConnectionManager};
+use crate::app::connection_manager::{
+    ActiveConnectionError, ConnectionManager, OpenConnectionGuard,
+};
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
 use crate::remote_fs::download_task::{DownloadTaskCancelToken, DownloadTaskSnapshot};
 use crate::terminal::manager::TerminalState;
@@ -74,18 +76,15 @@ impl AppState {
         self.connections.cancel_connect(id).await
     }
 
-    pub async fn sftp(&self, id: &str) -> Option<Arc<Sftp>> {
-        self.connections
-            .open(id)
-            .await
-            .map(|connection| connection.resource)
+    pub async fn sftp_guard(&self, id: &str) -> Option<OpenConnectionGuard<'_, Sftp>> {
+        self.connections.open_guard(id).await
     }
 
     pub async fn connection_host_alias(&self, id: &str) -> Option<String> {
         self.connections
-            .open(id)
+            .open_guard(id)
             .await
-            .map(|connection| connection.host_alias)
+            .map(|connection| connection.host_alias().to_string())
     }
 
     pub async fn remove_connection(&self, id: &str) -> bool {
@@ -172,11 +171,10 @@ impl AppState {
         &self,
         snapshot: DeleteTaskSnapshot,
         cancel_token: DeleteTaskCancelToken,
-    ) -> Option<Arc<Sftp>> {
+    ) -> Option<OpenConnectionGuard<'_, Sftp>> {
         let connection = self.connections.open_guard(&snapshot.connection_id).await?;
-        let sftp = connection.resource();
         self.insert_delete_task(snapshot, cancel_token).await;
-        Some(sftp)
+        Some(connection)
     }
 
     async fn insert_delete_task(
@@ -301,12 +299,11 @@ impl AppState {
         &self,
         snapshot: DownloadTaskSnapshot,
         cancel_token: DownloadTaskCancelToken,
-    ) -> Option<(Arc<Sftp>, String)> {
+    ) -> Option<(OpenConnectionGuard<'_, Sftp>, String)> {
         let connection = self.connections.open_guard(&snapshot.connection_id).await?;
-        let sftp = connection.resource();
         let host_alias = connection.host_alias().to_string();
         self.insert_download_task(snapshot, cancel_token).await;
-        Some((sftp, host_alias))
+        Some((connection, host_alias))
     }
 
     async fn insert_download_task(

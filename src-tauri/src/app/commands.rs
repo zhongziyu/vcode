@@ -348,12 +348,16 @@ pub async fn list_dir(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<RemoteEntry>, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
+    let connection = state
+        .sftp_guard(&connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
 
-    crate::remote_fs::openssh_backend::list_dir(&sftp, &path).await
+    let result = crate::remote_fs::openssh_backend::list_dir(&sftp, &path).await;
+    drop(sftp);
+    drop(connection);
+    result
 }
 
 #[tauri::command]
@@ -363,12 +367,16 @@ pub async fn create_file(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<RemoteEntry, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
+    let connection = state
+        .sftp_guard(&connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
 
-    crate::remote_fs::openssh_backend::create_file(&sftp, &parent, &name).await
+    let result = crate::remote_fs::openssh_backend::create_file(&sftp, &parent, &name).await;
+    drop(sftp);
+    drop(connection);
+    result
 }
 
 #[tauri::command]
@@ -378,12 +386,16 @@ pub async fn create_dir(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<RemoteEntry, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
+    let connection = state
+        .sftp_guard(&connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
 
-    crate::remote_fs::openssh_backend::create_dir(&sftp, &parent, &name).await
+    let result = crate::remote_fs::openssh_backend::create_dir(&sftp, &parent, &name).await;
+    drop(sftp);
+    drop(connection);
+    result
 }
 
 #[tauri::command]
@@ -393,12 +405,16 @@ pub async fn rename_entry(
     new_name: String,
     state: State<'_, AppState>,
 ) -> Result<RemoteEntry, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
+    let connection = state
+        .sftp_guard(&connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
 
-    crate::remote_fs::openssh_backend::rename_entry(&sftp, &path, &new_name).await
+    let result = crate::remote_fs::openssh_backend::rename_entry(&sftp, &path, &new_name).await;
+    drop(sftp);
+    drop(connection);
+    result
 }
 
 #[tauri::command]
@@ -407,12 +423,16 @@ pub async fn delete_entry(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<RemoteEntry, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
+    let connection = state
+        .sftp_guard(&connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
 
-    crate::remote_fs::openssh_backend::delete_entry(&sftp, &path).await
+    let result = crate::remote_fs::openssh_backend::delete_entry(&sftp, &path).await;
+    drop(sftp);
+    drop(connection);
+    result
 }
 
 #[tauri::command]
@@ -421,16 +441,17 @@ pub async fn download_entry(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<DownloadEntryResult, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
+    let connection = state
+        .sftp_guard(&connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
-    let host_alias = state
-        .connection_host_alias(&connection_id)
-        .await
-        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
+    let host_alias = connection.host_alias().to_string();
 
-    crate::remote_fs::openssh_backend::download_entry(&sftp, &path, &host_alias).await
+    let result = crate::remote_fs::openssh_backend::download_entry(&sftp, &path, &host_alias).await;
+    drop(sftp);
+    drop(connection);
+    result
 }
 
 #[tauri::command]
@@ -444,10 +465,11 @@ pub async fn start_download_entry(
     let cancel_token = DownloadTaskCancelToken::new();
     let snapshot = DownloadTaskSnapshot::new(task_id.clone(), connection_id.clone(), path.clone());
 
-    let (sftp, host_alias) = state
+    let (connection, host_alias) = state
         .register_download_task(snapshot.clone(), cancel_token.clone())
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
 
     let snapshot_tx = spawn_download_task_snapshot_updater(app);
     let task_sftp = sftp;
@@ -474,6 +496,8 @@ pub async fn start_download_entry(
             message: format!("download task {task_id} could not be started"),
         });
     }
+
+    drop(connection);
 
     Ok(DownloadTaskStarted { task_id, snapshot })
 }
@@ -522,10 +546,11 @@ pub async fn start_delete_entry(
     let cancel_token = DeleteTaskCancelToken::new();
     let snapshot = DeleteTaskSnapshot::new(task_id.clone(), connection_id.clone(), path.clone());
 
-    let sftp = state
+    let connection = state
         .register_delete_task(snapshot.clone(), cancel_token.clone())
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
 
     let snapshot_tx = spawn_delete_task_snapshot_updater(app.clone());
 
@@ -553,6 +578,8 @@ pub async fn start_delete_entry(
         });
     }
 
+    drop(connection);
+
     Ok(DeleteTaskStarted { task_id, snapshot })
 }
 
@@ -573,10 +600,11 @@ pub async fn confirm_delete_task(
         });
     }
 
-    let sftp = state
-        .sftp(&current.connection_id)
+    let connection = state
+        .sftp_guard(&current.connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(current.connection_id.clone()))?;
+    let sftp = connection.resource();
     let (snapshot, cancel_token) = state
         .begin_delete_task_execution(&task_id)
         .await
@@ -603,13 +631,16 @@ pub async fn confirm_delete_task(
         .replace_delete_task_handle(&task_id_for_handle, handle)
         .await
     {
+        drop(connection);
         return Err(missing_delete_task(task_id_for_handle));
     }
 
-    state
+    let result = state
         .delete_task_snapshot(&task_id)
         .await
-        .ok_or_else(|| missing_delete_task(task_id))
+        .ok_or_else(|| missing_delete_task(task_id));
+    drop(connection);
+    result
 }
 
 #[tauri::command]
@@ -651,12 +682,16 @@ pub async fn open_file(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<OpenFileResult, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
+    let connection = state
+        .sftp_guard(&connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
 
-    crate::remote_fs::openssh_backend::open_file(&sftp, &path).await
+    let result = crate::remote_fs::openssh_backend::open_file(&sftp, &path).await;
+    drop(sftp);
+    drop(connection);
+    result
 }
 
 #[tauri::command]
@@ -665,12 +700,16 @@ pub async fn read_file_window(
     request: FileWindowRequest,
     state: State<'_, AppState>,
 ) -> Result<FileWindowResult, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
+    let connection = state
+        .sftp_guard(&connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
 
-    crate::remote_fs::openssh_backend::read_file_window(&sftp, request).await
+    let result = crate::remote_fs::openssh_backend::read_file_window(&sftp, request).await;
+    drop(sftp);
+    drop(connection);
+    result
 }
 
 #[tauri::command]
@@ -679,12 +718,16 @@ pub async fn stat_path(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<RemoteMetadata, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
+    let connection = state
+        .sftp_guard(&connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
 
-    crate::remote_fs::openssh_backend::stat_path(&sftp, &path).await
+    let result = crate::remote_fs::openssh_backend::stat_path(&sftp, &path).await;
+    drop(sftp);
+    drop(connection);
+    result
 }
 
 #[tauri::command]
@@ -693,12 +736,16 @@ pub async fn save_file(
     request: SaveRequest,
     state: State<'_, AppState>,
 ) -> Result<SaveResult, CommandError> {
-    let sftp = state
-        .sftp(&connection_id)
+    let connection = state
+        .sftp_guard(&connection_id)
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
 
-    crate::remote_fs::openssh_backend::save_file(&sftp, request).await
+    let result = crate::remote_fs::openssh_backend::save_file(&sftp, request).await;
+    drop(sftp);
+    drop(connection);
+    result
 }
 
 #[tauri::command]

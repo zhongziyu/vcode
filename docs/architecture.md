@@ -249,9 +249,12 @@ connection slot before SSH/SFTP work starts. Its attempt id remains the
 connection id after SFTP is published, so a canceled or failed attempt cannot
 complete into a later reservation. Long-lived delete/download tasks, terminals,
 and Codex processes are registered while holding an open-connection guard.
-Disconnect first marks the connection Closing, which blocks new SFTP access and
-waits for any registration guard to finish, then requests task cancellation,
-stops processes, and removes the SFTP handle.
+Ordinary SFTP commands keep that guard until their remote call completes;
+disconnect first marks the connection Closing, which blocks new SFTP access and
+waits for active command or registration guards to finish. It then requests
+long-task cancellation, stops processes, and removes the SFTP handle. Delete
+and Download retain a guard only through worker registration; their workers are
+cancelable after the guard is released.
 
 ## Connection Lifecycle
 

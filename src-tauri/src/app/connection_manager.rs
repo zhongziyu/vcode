@@ -18,11 +18,6 @@ pub struct ConnectionSnapshot {
     pub phase: ConnectionPhase,
 }
 
-pub struct OpenConnection<T> {
-    pub host_alias: String,
-    pub resource: Arc<T>,
-}
-
 pub struct OpenConnectionGuard<'a, T> {
     connections: RwLockReadGuard<'a, HashMap<String, ConnectionState<T>>>,
     id: String,
@@ -122,24 +117,6 @@ impl<T> ConnectionManager<T> {
         should_remove && connections.remove(id).is_some()
     }
 
-    pub async fn open(&self, id: &str) -> Option<OpenConnection<T>> {
-        let connections = self.connections.read().await;
-        let connection = connections.get(id)?;
-        if connection.phase != ConnectionPhase::Open {
-            return None;
-        }
-
-        Some(OpenConnection {
-            host_alias: connection.host_alias.clone(),
-            resource: Arc::clone(
-                connection
-                    .resource
-                    .as_ref()
-                    .expect("open connection must own its resource"),
-            ),
-        })
-    }
-
     pub async fn open_guard(&self, id: &str) -> Option<OpenConnectionGuard<'_, T>> {
         let connections = self.connections.read().await;
         if connections.get(id)?.phase != ConnectionPhase::Open {
@@ -227,18 +204,17 @@ mod tests {
             .unwrap();
 
         assert_eq!(connecting.phase, ConnectionPhase::Connecting);
-        assert!(manager.open("conn-1").await.is_none());
+        assert!(manager.open_guard("conn-1").await.is_none());
         assert_eq!(
             manager.finish_connect("conn-1", ()).await.unwrap().phase,
             ConnectionPhase::Open,
         );
 
-        assert!(manager.open("conn-1").await.is_some());
+        assert!(manager.open_guard("conn-1").await.is_some());
         assert_eq!(
             manager.begin_close("conn-1").await.unwrap().phase,
             ConnectionPhase::Closing,
         );
-        assert!(manager.open("conn-1").await.is_none());
         assert!(manager.open_guard("conn-1").await.is_none());
         assert_eq!(
             manager.snapshot("conn-1").await.unwrap().phase,
@@ -289,9 +265,12 @@ mod tests {
             .unwrap();
 
         assert!(manager.finish_connect("conn-old", "stale").await.is_none());
-        assert!(manager.open("conn-new").await.is_none());
+        assert!(manager.open_guard("conn-new").await.is_none());
         manager.finish_connect("conn-new", "current").await.unwrap();
-        assert_eq!(*manager.open("conn-new").await.unwrap().resource, "current");
+        assert_eq!(
+            *manager.open_guard("conn-new").await.unwrap().resource(),
+            "current"
+        );
     }
 
     #[tokio::test]
