@@ -4,11 +4,16 @@ use std::sync::Arc;
 use russh::client;
 use russh::keys::known_hosts::learn_known_hosts_path;
 use russh::keys::{check_known_hosts_path, load_secret_key, PrivateKeyWithHashAlg};
-use russh_sftp::client::SftpSession;
+use russh_sftp::client::{Config as SftpConfig, SftpSession};
 
 use crate::ssh::config::resolve_ssh_host;
 
 use crate::app::errors::CommandError;
+
+// A single SFTP request can legitimately take longer on a high-latency link
+// when reading large preview files or enumerating a large remote directory.
+// Keep a finite deadline so a broken connection still recovers.
+const SFTP_REQUEST_TIMEOUT_SECS: u64 = 120;
 
 struct ClientHandler {
     hostname: String,
@@ -104,7 +109,9 @@ pub async fn connect_sftp(host_alias: &str) -> Result<SftpSession, CommandError>
         .request_subsystem(true, "sftp")
         .await
         .map_err(|error| CommandError::Ssh(error.to_string()))?;
-    SftpSession::new(channel.into_stream())
+    let mut sftp_config = SftpConfig::default();
+    sftp_config.request_timeout_secs = SFTP_REQUEST_TIMEOUT_SECS;
+    SftpSession::new_with_config(channel.into_stream(), sftp_config)
         .await
         .map_err(CommandError::from)
 }
