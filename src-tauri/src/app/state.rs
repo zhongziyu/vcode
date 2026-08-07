@@ -87,6 +87,10 @@ impl AppState {
             .map(|connection| connection.host_alias().to_string())
     }
 
+    pub async fn connection_is_open(&self, id: &str) -> bool {
+        self.connections.open_guard(id).await.is_some()
+    }
+
     pub async fn remove_connection(&self, id: &str) -> bool {
         if self.connections.begin_close(id).await.is_none() {
             return false;
@@ -438,10 +442,14 @@ impl AppState {
     pub async fn attach_terminal_process(
         &self,
         id: &str,
+        connection_id: &str,
         process: TerminalProcess,
     ) -> Option<TerminalSnapshot> {
         let mut terminals = self.terminals.write().await;
         let terminal = terminals.get_mut(id)?;
+        if terminal.connection_id != connection_id {
+            return None;
+        }
         terminal.attach_process(process);
         Some(terminal.snapshot())
     }
@@ -560,10 +568,14 @@ impl AppState {
     pub async fn attach_agent_process(
         &self,
         id: &str,
+        connection_id: &str,
         process: AgentProcess,
     ) -> Option<AgentSnapshot> {
         let mut agents = self.agents.write().await;
         let agent = agents.get_mut(id)?;
+        if agent.connection_id != connection_id {
+            return None;
+        }
         agent.attach_process(process);
         Some(agent.snapshot())
     }

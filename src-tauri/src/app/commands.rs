@@ -178,7 +178,12 @@ pub async fn detect_remote_codex(
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
 
-    Ok(crate::agent::discovery::detect_remote_codex(host_alias).await)
+    let detection = crate::agent::discovery::detect_remote_codex(host_alias).await;
+    if !state.connection_is_open(&connection_id).await {
+        return Err(CommandError::MissingConnection(connection_id));
+    }
+
+    Ok(detection)
 }
 
 #[tauri::command]
@@ -209,7 +214,7 @@ pub async fn start_agent_session(
     };
 
     let snapshot = state
-        .attach_agent_process(&agent_id, process)
+        .attach_agent_process(&agent_id, &connection_id, process)
         .await
         .ok_or_else(|| missing_agent(agent_id.clone()))?;
 
@@ -781,7 +786,7 @@ pub async fn start_terminal(
     };
 
     let snapshot = state
-        .attach_terminal_process(&terminal_id, process)
+        .attach_terminal_process(&terminal_id, &connection_id, process)
         .await
         .ok_or_else(|| missing_terminal(terminal_id.clone()))?;
 

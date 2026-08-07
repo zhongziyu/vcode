@@ -256,6 +256,16 @@ long-task cancellation, stops processes, and removes the SFTP handle. Delete
 and Download retain a guard only through worker registration; their workers are
 cancelable after the guard is released.
 
+Terminal and Codex startup uses the same two-phase ownership boundary. The
+resource is first registered as `Starting` while the connection is open, then
+the local SSH/PTY or app-server process is created, and finally it is attached
+with both its resource id and `connection_id`. Disconnect removes all
+connection-owned startup records before stopping processes. If a slow startup
+returns after that removal, attach fails and the unowned process is dropped,
+which kills the child instead of allowing it to survive on the old host.
+Codex detection is read-only and may outlive a switch, so its result is
+accepted only after the original connection id is confirmed open again.
+
 ## Connection Lifecycle
 
 Only one connection is allowed by both the frontend and the backend. The backend
