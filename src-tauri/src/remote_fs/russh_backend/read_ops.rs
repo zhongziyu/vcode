@@ -25,7 +25,9 @@ pub async fn open_file(
         return Err(remote_fs_error(format!("{path} is not a regular file")));
     }
 
-    let bytes = sftp.read(path).await?;
+    // Read the size observed by stat instead of waiting for the file's live EOF.
+    // Append-only files such as logs may otherwise keep this request open forever.
+    let bytes = read_remote_file_window(sftp, path, 0, metadata.size).await?;
 
     if looks_binary(&bytes) {
         return Err(CommandError::BinaryFile {
