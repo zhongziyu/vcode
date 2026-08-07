@@ -13,6 +13,7 @@ import {
   isFileTreeChildrenLoadCurrent,
   isFileTreePathExpanded,
   isFileTreePathLoading,
+  loadedExpandedFileTreeDirectories,
   parentTreeKey,
   rebuildFileTreeRows,
   resetFileTreeModelState,
@@ -154,6 +155,23 @@ describe("fileTreeModel", () => {
     expect(hasLoadedFileTreeChildren(state, two.path)).toBe(false);
     expect(hasLoadedFileTreeChildren(state, three.path)).toBe(true);
     expect(state.loadedTreePathOrder).toEqual([one.path, three.path]);
+  });
+
+  it("lists only expanded directories whose child entries are still cached", () => {
+    const expanded = entry("/work/expanded", "directory");
+    const collapsed = entry("/work/collapsed", "directory");
+    const unloaded = entry("/work/unloaded", "directory");
+    const input = {
+      entries: [expanded, collapsed, unloaded],
+      canNavigateUp: false,
+    };
+    let state = resetFileTreeModelState(input);
+    state = setFileTreePathExpanded(state, expanded.path, true, input);
+    state = setFileTreePathExpanded(state, unloaded.path, true, input);
+    state = setFileTreeChildren(state, expanded.path, [], input);
+    state = setFileTreeChildren(state, collapsed.path, [], input);
+
+    expect(loadedExpandedFileTreeDirectories(state)).toEqual([expanded.path]);
   });
 
   it("starts child loads with per-path request generations", () => {

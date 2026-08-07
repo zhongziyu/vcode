@@ -218,6 +218,22 @@ describe("terminalWorkspaceController", () => {
     );
   });
 
+  it("falls back to the default cwd when a UI event is passed accidentally", async () => {
+    const harness = createHarness();
+    const sessionId = harness.controller.createTerminal({} as unknown as string);
+
+    await harness.controller.handleReady(sessionId, 80, 24);
+
+    expect(harness.workspace.sessionsById[sessionId].cwd).toBe("/work/project");
+    expect(harness.startTerminal).toHaveBeenCalledWith(
+      "conn-1",
+      "/work/project",
+      80,
+      24,
+      harness.channels[0],
+    );
+  });
+
   it("routes channel output to the matching workspace session", async () => {
     const harness = createHarness();
     const firstSessionId = harness.controller.createTerminal();

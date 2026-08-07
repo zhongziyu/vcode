@@ -268,6 +268,12 @@ export function hasLoadedFileTreeChildren(state: FileTreeModelState, path: strin
   return Object.prototype.hasOwnProperty.call(state.childEntriesByPath, path);
 }
 
+export function loadedExpandedFileTreeDirectories(state: FileTreeModelState) {
+  return state.loadedTreePathOrder.filter(
+    (path) => state.expandedTreePaths.has(path) && hasLoadedFileTreeChildren(state, path),
+  );
+}
+
 export function findVisibleFileTreeRow(state: FileTreeModelState, key: string) {
   const index = fileTreeRowIndex(state, key);
   return index >= 0 ? state.treeRows[index] ?? null : null;

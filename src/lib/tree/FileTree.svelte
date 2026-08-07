@@ -21,6 +21,7 @@
     hasLoadedFileTreeChildren,
     isFileTreePathExpanded,
     isFileTreePathLoading,
+    loadedExpandedFileTreeDirectories,
     parentTreeKey,
     rebuildFileTreeRows,
     resetFileTreeModelState,
@@ -52,6 +53,7 @@
   export let entries: RemoteEntry[] = [];
   export let currentPath = ".";
   export let directoryChange: DirectoryChange | null = null;
+  export let refreshVersion = 0;
   export let busy = false;
   export let canNavigateUp = false;
   export let onNavigateUp: () => void | Promise<void> = () => {};
@@ -82,6 +84,7 @@
   let previousTreeSessionKey = "";
   let previousCanNavigateUp = false;
   let previousDirectoryChangeVersion = 0;
+  let previousRefreshVersion = 0;
   let treeElement: HTMLDivElement | null = null;
   let treeScrollFrame: number | null = null;
 
@@ -139,6 +142,11 @@
   $: if (!busy && directoryChange && directoryChange.version !== previousDirectoryChangeVersion) {
     previousDirectoryChangeVersion = directoryChange.version;
     void refreshChangedDirectory(directoryChange.path);
+  }
+
+  $: if (connected && refreshVersion !== previousRefreshVersion) {
+    previousRefreshVersion = refreshVersion;
+    void refreshLoadedExpandedDirectories();
   }
 
   function treeModelInput() {
@@ -511,6 +519,12 @@
     }
 
     await refreshTreeDirectory(path);
+  }
+
+  async function refreshLoadedExpandedDirectories() {
+    for (const path of loadedExpandedFileTreeDirectories(treeState)) {
+      await refreshTreeDirectory(path);
+    }
   }
 
   async function refreshTreeDirectory(path: string, options: RefreshTreeDirectoryOptions = {}) {

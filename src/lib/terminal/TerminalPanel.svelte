@@ -70,7 +70,7 @@
           class="terminal-action-button"
           type="button"
           title="New Terminal"
-          onclick={onNew}
+          onclick={() => void onNew()}
         >
           <Plus size={14} />
           <span>New Terminal</span>

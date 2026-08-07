@@ -219,6 +219,7 @@
   let filePersistenceState: FilePersistenceState = createFilePersistenceState();
   let dirtyFileState: DirtyFileState = createDirtyFileState();
   let terminalWorkspace: TerminalWorkspaceState = createTerminalWorkspaceState();
+  let fileTreeRefreshVersion = 0;
   let agentWorkspace: AgentWorkspaceState = createAgentWorkspaceState();
   let agentPanelState: AgentPanelState = createAgentPanelState();
   let connectionResetCoordinator: ReturnType<
@@ -872,6 +873,12 @@
     await connectionController.loadDirectory(parentRemotePath(currentPath));
   }
 
+  async function refreshFileTree() {
+    if (await connectionController.refreshDirectory()) {
+      fileTreeRefreshVersion += 1;
+    }
+  }
+
   function updateStatus(message: string) {
     status = message;
   }
@@ -924,7 +931,7 @@
       <Power size={14} />
       <span>Disconnect</span>
     </button>
-    <button class="icon-button" type="button" title="Refresh" disabled={!connectionId || connectionBusy} onclick={connectionController.refreshDirectory}>
+    <button class="icon-button" type="button" title="Refresh" disabled={!connectionId || connectionBusy} onclick={refreshFileTree}>
       <RefreshCw size={16} />
     </button>
     <div
@@ -980,6 +987,7 @@
       {entries}
       {currentPath}
       {directoryChange}
+      refreshVersion={fileTreeRefreshVersion}
       busy={treeBusy}
       canNavigateUp={canGoUp}
       onNavigateUp={loadParentDirectory}
@@ -993,7 +1001,7 @@
       onCreate={entryMutationController.openCreatePrompt}
       onOpenTerminal={terminalController.createTerminal}
       onOpenCodex={agentPanelController.openAt}
-      onRefresh={connectionController.refreshDirectory}
+      onRefresh={refreshFileTree}
       onStatus={updateStatus}
     />
 

@@ -201,7 +201,7 @@ export function createTerminalWorkspaceController<TOutputChannel>(
     options.setStatus(nextWorkspace.visible ? "Terminal shown" : "Terminal hidden");
   }
 
-  function createTerminal(cwd = options.getDefaultCwd()) {
+  function createTerminal(cwd: unknown = options.getDefaultCwd()) {
     const result = createTerminalWorkspaceSession(
       getWorkspace(),
       options.getConnection(),
@@ -217,8 +217,12 @@ export function createTerminalWorkspaceController<TOutputChannel>(
     return getWorkspace().sessionsById[sessionId]?.cwd || ".";
   }
 
-  function normalizeTerminalCwd(cwd: string) {
-    return cwd || ".";
+  function normalizeTerminalCwd(cwd: unknown) {
+    if (typeof cwd === "string" && cwd.length > 0) {
+      return cwd;
+    }
+
+    return options.getDefaultCwd() || ".";
   }
 
   function hidePanel() {
