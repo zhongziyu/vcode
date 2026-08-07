@@ -21,6 +21,9 @@
   let cancelButton: HTMLButtonElement | null = null;
   let closeButton: HTMLButtonElement | null = null;
 
+  // The task owns the global mutation lock while it waits for confirmation.
+  $: taskActionBusy = busy && !taskRunning && !taskReady;
+
   onMount(() => {
     void tick().then(() => deleteButton?.focus());
   });
@@ -63,7 +66,7 @@
           bind:this={deleteButton}
           class="dialog-button"
           type="button"
-          disabled={busy || !canStopTask}
+          disabled={taskActionBusy || !canStopTask}
           onclick={onCancelTask}
         >
           {taskSnapshot.cancelRequested ? "Stop requested..." : "Request stop"}
@@ -73,7 +76,7 @@
           bind:this={cancelButton}
           class="dialog-button"
           type="button"
-          disabled={busy}
+          disabled={taskActionBusy}
           onclick={onCancelTask}
         >
           Cancel
@@ -82,7 +85,7 @@
           bind:this={deleteButton}
           class="dialog-button danger"
           type="button"
-          disabled={busy || !canConfirmTask}
+          disabled={taskActionBusy || !canConfirmTask}
           onclick={onConfirmTask}
         >
           Delete folder
