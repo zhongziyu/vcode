@@ -16,8 +16,8 @@ use super::metadata_to_remote;
 const BINARY_SAMPLE_BYTES: usize = 8 * 1024;
 const MAX_FILE_WINDOW_BYTES: u64 = 512 * 1024;
 const MAX_REMOTE_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_REMOTE_RANGE_BYTES: u64 = 512 * 1024;
-const MAX_REMOTE_TABLE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_REMOTE_RANGE_BYTES: u64 = 1024 * 1024;
+const MAX_REMOTE_RANGE_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 pub async fn open_file(
     sftp: &Arc<SftpSession>,
@@ -119,21 +119,21 @@ pub async fn read_remote_byte_range(
     if !matches!(metadata.kind, RemoteFileKind::File) {
         return Err(remote_fs_error(format!("{path} is not a regular file")));
     }
-    let max_file_bytes = request.max_file_bytes.min(MAX_REMOTE_TABLE_BYTES);
+    let max_file_bytes = request.max_file_bytes.min(MAX_REMOTE_RANGE_FILE_BYTES);
     if metadata.size > max_file_bytes {
         return Err(remote_fs_error(format!(
-            "Table preview is limited to {} bytes",
+            "Remote range preview is limited to {} bytes",
             max_file_bytes
         )));
     }
     if !snapshot_matches_expected(&metadata, request.expected_size, request.expected_mtime_ms) {
         return Err(remote_fs_error(format!(
-            "{path} changed before the table page could be read"
+            "{path} changed before the remote range could be read"
         )));
     }
     if request.offset > metadata.size {
         return Err(remote_fs_error(format!(
-            "Invalid table page offset for {path}"
+            "Invalid remote range offset for {path}"
         )));
     }
 
@@ -145,7 +145,7 @@ pub async fn read_remote_byte_range(
         || !snapshot_matches_expected(&current_metadata, metadata.size, metadata.mtime_ms)
     {
         return Err(remote_fs_error(format!(
-            "{path} changed while the table page was being read"
+            "{path} changed while the remote range was being read"
         )));
     }
 
