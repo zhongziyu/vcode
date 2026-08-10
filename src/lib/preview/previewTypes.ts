@@ -57,6 +57,9 @@ export type ArrayPreviewRecord = {
   requestGeneration: number;
   dtype: string;
   shape: number[];
+  rowAxis: number;
+  columnAxis: number | null;
+  fixedIndices: number[];
   fortranOrder: boolean;
   dataOffset: number;
   columns: string[];

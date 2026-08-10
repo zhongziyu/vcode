@@ -39,6 +39,12 @@ export const NPY_PREVIEW_ROWS = 512;
 export const NPY_PREVIEW_COLUMNS = 256;
 export const MAX_NPY_RETAINED_ROWS = 20_000;
 
+type ArraySelectionRequest = {
+  rowAxis: number;
+  columnAxis: number | null;
+  fixedIndices: number[];
+};
+
 type PreviewFileController = Pick<
   FileWorkspaceController,
   "openPreviewEntry" | "updateSession"
@@ -443,6 +449,11 @@ export function createPreviewWorkspaceController(
     connectionId: string,
     path: string,
     initialMetadata: RemoteMetadata,
+    selection: ArraySelectionRequest = {
+      rowAxis: 0,
+      columnAxis: null,
+      fixedIndices: [],
+    },
   ) {
     const generation = getWorkspace().generation + 1;
     replaceRecord(sessionId, {
@@ -454,6 +465,9 @@ export function createPreviewWorkspaceController(
       requestGeneration: generation,
       dtype: "",
       shape: [],
+      rowAxis: selection.rowAxis,
+      columnAxis: selection.columnAxis,
+      fixedIndices: selection.fixedIndices,
       fortranOrder: false,
       dataOffset: 0,
       columns: [],
@@ -483,6 +497,60 @@ export function createPreviewWorkspaceController(
     } catch (error) {
       return failArrayLoad(sessionId, connectionId, path, generation, error);
     }
+  }
+
+  async function selectArrayAxes(
+    rowAxis: number,
+    columnAxis: number | null,
+    fixedIndices: number[],
+    sessionId = options.getActiveSessionId(),
+  ) {
+    const connection = options.getConnection();
+    const session = options.getSession(sessionId);
+    const record = getWorkspace().recordsBySessionId[sessionId];
+    if (
+      !session
+      || session.mode !== "preview"
+      || !session.path
+      || !session.metadata
+      || !connection.connectionId
+      || connection.busy
+      || record?.kind !== "array"
+      || rowAxis < 0
+      || rowAxis >= record.shape.length
+      || (columnAxis !== null && (
+        columnAxis < 0
+        || columnAxis >= record.shape.length
+        || columnAxis === rowAxis
+      ))
+    ) {
+      if (connection.connectionId && connection.busy) {
+        options.setStatus("Busy");
+      }
+      return false;
+    }
+    if (record.shape.length >= 2 && columnAxis === null) {
+      return false;
+    }
+    if (fixedIndices.length !== 0 && fixedIndices.length !== record.shape.length) {
+      return false;
+    }
+    const normalizedFixedIndices = fixedIndices.length === 0
+      ? record.shape.map(() => 0)
+      : fixedIndices.map((index) => Math.max(0, Math.min(index, Number.MAX_SAFE_INTEGER)));
+    for (let axis = 0; axis < record.shape.length; axis += 1) {
+      if (axis !== rowAxis && axis !== columnAxis
+        && normalizedFixedIndices[axis] >= record.shape[axis]) {
+        return false;
+      }
+    }
+    return loadArray(
+      sessionId,
+      connection.connectionId,
+      session.path,
+      session.metadata,
+      { rowAxis, columnAxis, fixedIndices: normalizedFixedIndices },
+    );
   }
 
   async function loadMore(sessionId = options.getActiveSessionId()) {
@@ -704,11 +772,18 @@ export function createPreviewWorkspaceController(
     append: boolean,
   ) {
     try {
+      const record = getWorkspace().recordsBySessionId[sessionId];
+      if (record?.kind !== "array") {
+        return false;
+      }
       const result = await options.readNpyPreview(connectionId, {
         path: { raw: path },
         expectedSize: metadata.size,
         expectedMtimeMs: metadata.mtimeMs,
         maxFileBytes: MAX_NPY_PREVIEW_BYTES,
+        rowAxis: record.rowAxis,
+        columnAxis: record.columnAxis,
+        fixedIndices: record.fixedIndices,
         startRow,
         maxRows: Math.min(
           NPY_PREVIEW_ROWS,
@@ -875,6 +950,7 @@ export function createPreviewWorkspaceController(
     openTable,
     openWorkbook,
     openArray,
+    selectArrayAxes,
     reload,
     loadMore,
     selectSheet,
@@ -906,6 +982,9 @@ function applyArrayPage(
     phase: "ready",
     dtype: result.dtype,
     shape: result.shape,
+    rowAxis: result.rowAxis,
+    columnAxis: result.columnAxis,
+    fixedIndices: result.fixedIndices,
     fortranOrder: result.fortranOrder,
     dataOffset: result.dataOffset,
     columns: result.columns,

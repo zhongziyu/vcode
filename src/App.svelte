@@ -1136,6 +1136,7 @@
               onRetry={previewController.reload}
               onLoadMore={previewController.loadMore}
               onSelectSheet={previewController.selectSheet}
+              onSelectAxes={previewController.selectArrayAxes}
             />
           </div>
         {/if}

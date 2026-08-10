@@ -51,12 +51,13 @@ platform.
   selector. Workbook parsing is readonly, does not execute formulas or macros,
   and is bounded to a 64 MiB source, 512 worksheet rows per request, and
   safety-checked worksheet dimensions. `.xlsb` and `.ods` are not enabled.
-- Opens scalar, one-dimensional, and two-dimensional `.npy` arrays in a
-  readonly virtual Array Preview. The backend parses the NumPy header with
-  `npyz` and reads at most 1 MiB of array data per page; it never downloads the
-  complete array solely to render a page. Object/pickle and structured dtypes
-  are rejected, retained rows are capped at 20,000, and multidimensional
-  Fortran-order arrays are not enabled.
+- Opens `.npy` arrays in a readonly virtual Array Preview. For high-dimensional
+  arrays, two dimensions can be selected for Data and Plot views while the
+  remaining dimensions are fixed by indices. The backend parses the NumPy
+  header with `npyz` and reads at most 1 MiB of array data per page; it never
+  downloads the complete array solely to render a page. Object/pickle and
+  structured dtypes are rejected, retained rows are capped at 20,000, and
+  both C-order and Fortran-order numeric arrays are supported.
 
 ### Large files and logs
 

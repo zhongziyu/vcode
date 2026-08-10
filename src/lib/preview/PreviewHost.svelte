@@ -8,6 +8,11 @@
   export let onRetry: () => void | Promise<void> = () => {};
   export let onLoadMore: () => void | Promise<void> = () => {};
   export let onSelectSheet: (sheetIndex: number) => void | Promise<void> = () => {};
+  export let onSelectAxes: (
+    rowAxis: number,
+    columnAxis: number | null,
+    fixedIndices: number[],
+  ) => void | Promise<void> = () => {};
 </script>
 
 {#if record?.kind === "image"}
@@ -15,7 +20,7 @@
 {:else if record?.kind === "table"}
   <TablePreview {record} {onRetry} {onLoadMore} {onSelectSheet} />
 {:else if record?.kind === "array"}
-  <ArrayPreview {record} {onRetry} {onLoadMore} />
+  <ArrayPreview {record} {onRetry} {onLoadMore} {onSelectAxes} />
 {:else}
   <div class="preview-empty">Preview unavailable</div>
 {/if}

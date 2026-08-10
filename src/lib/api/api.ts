@@ -309,6 +309,9 @@ export type RemoteNpyPreviewRequest = {
   expectedSize: number;
   expectedMtimeMs: number | null;
   maxFileBytes: number;
+  rowAxis: number;
+  columnAxis: number | null;
+  fixedIndices: number[];
   startRow: number;
   maxRows: number;
   maxColumns: number;
@@ -319,6 +322,9 @@ export type RemoteNpyPreviewResult = {
   shape: number[];
   fortranOrder: boolean;
   dataOffset: number;
+  rowAxis: number;
+  columnAxis: number | null;
+  fixedIndices: number[];
   columns: string[];
   rows: string[][];
   startRow: number;

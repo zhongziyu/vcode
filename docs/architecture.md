@@ -467,18 +467,22 @@ does not execute formulas, macros, external links, or workbook actions.
 `.npy` files use a separate Array Preview record and component. Rust reads and
 parses at most a 1 MiB header prefix with `npyz`, validates the declared shape,
 fixed-width dtype, data offset, and file snapshot, then reads at most a 1 MiB
-row page. The frontend receives only formatted cell strings and metadata; it
-does not retain the source bytes. Pages contain at most 512 rows and 256
-displayed columns, retained rows are capped at 20,000, and fixed-height rows
-are virtualized.
+row page. For rank two and above, the request selects a row axis, a column
+axis, and fixed indices for all remaining axes. Strides are computed from the
+NPY C/Fortran storage order; contiguous selections use one range, while sparse
+selections use bounded row ranges. The frontend receives only formatted cell
+strings and metadata; it does not retain the source bytes. Pages contain at
+most 512 rows and 256 displayed columns, retained rows are capped at 20,000,
+and fixed-height rows are virtualized.
 
-Array Preview supports scalar, one-dimensional, and two-dimensional arrays of
-bool, 8/16/32/64-bit integers, float16/32/64, and complex64/128. It rejects
-object arrays because they require pickle, rejects structured dtypes, and does
-not execute Python. Multidimensional Fortran-order arrays and rank greater than
-two are not currently enabled. Every page read validates the expected size and
-available mtime before and after SFTP I/O, so changed files cannot be combined
-into one preview.
+Array Preview supports scalar and numeric arrays of any rank up to the bounded
+backend rank limit, including bool, 8/16/32/64-bit integers, float16/32/64,
+and complex64/128. Data and Plot are two views over the same loaded page model;
+Plot currently draws up to 16 real-valued columns and does not request a second
+copy of the array. It rejects object arrays because they require pickle,
+rejects structured dtypes, and does not execute Python. Every page read
+validates the expected size and available mtime before and after SFTP I/O, so
+changed files cannot be combined into one preview.
 
 ## Delete and Download Tasks
 
