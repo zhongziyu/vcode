@@ -44,6 +44,10 @@ describe("documentRouter", () => {
     expect(isWorkbookEntry(entry("/work/report.xls"))).toBe(true);
   });
 
+  it("routes NumPy arrays to the array preview", () => {
+    expect(previewKindForEntry(entry("/work/data.npy"))).toBe("array");
+  });
+
   it("keeps unsupported files and non-files out of Preview", () => {
     expect(previewKindForEntry(entry("/work/a.svg"))).toBeNull();
     expect(previewKindForEntry(entry("/work/a.py"))).toBeNull();

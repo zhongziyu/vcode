@@ -51,6 +51,7 @@
     readRemoteByteRange,
     readFileWindow,
     readRemoteSnapshot,
+    readNpyPreview,
     readWorkbookPreview,
     renameEntry,
     resizeTerminal,
@@ -435,6 +436,7 @@
     statPath,
     readRemoteSnapshot,
     readRemoteByteRange,
+    readNpyPreview,
     readWorkbookPreview,
     createObjectUrl: (bytes, mimeType) => {
       const buffer = bytes.buffer.slice(
@@ -501,9 +503,11 @@
     openLargeFile: (entry) => fileViewCoordinator.openLargeFile(entry),
     openPreview: (entry, previewKind) => previewKind === "image"
       ? previewController.openImage(entry)
-      : isWorkbookEntry(entry)
-        ? previewController.openWorkbook(entry)
-        : previewController.openTable(entry),
+      : previewKind === "array"
+        ? previewController.openArray(entry)
+        : isWorkbookEntry(entry)
+          ? previewController.openWorkbook(entry)
+          : previewController.openTable(entry),
     resetLargeFile: () => largeFileController.reset(null),
     resolveDirtyBefore: (reason) => dirtyFileController.resolveBefore(reason),
     setStatus: (message) => {

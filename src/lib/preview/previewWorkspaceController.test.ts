@@ -68,6 +68,20 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     hasNext: false,
     truncated: false,
   }));
+  const readNpyPreview = vi.fn(async () => ({
+    dtype: "float32",
+    shape: [2, 2],
+    fortranOrder: false,
+    dataOffset: 128,
+    columns: ["0", "1"],
+    rows: [["1", "2"], ["3", "4"]],
+    startRow: 0,
+    nextRow: 2,
+    totalRows: 2,
+    totalColumns: 2,
+    hasNext: false,
+    truncated: false,
+  }));
   const createObjectUrl = vi.fn(() => "blob:image-1");
   const revokeObjectUrl = vi.fn();
   const options: PreviewWorkspaceControllerOptions = {
@@ -83,6 +97,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     readRemoteSnapshot,
     readRemoteByteRange,
     readWorkbookPreview,
+    readNpyPreview,
     createObjectUrl,
     revokeObjectUrl,
     setStatus: (message) => statuses.push(message),
@@ -98,6 +113,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     readRemoteSnapshot,
     readRemoteByteRange,
     readWorkbookPreview,
+    readNpyPreview,
     createObjectUrl,
     revokeObjectUrl,
     get fileWorkspace(): FileWorkspaceState {
@@ -248,6 +264,63 @@ describe("previewWorkspaceController", () => {
       sheetIndex: 1,
       startRow: 0,
     }));
+  });
+
+  it("loads a paged NumPy array without retaining raw bytes", async () => {
+    const readNpyPreview = vi.fn()
+      .mockResolvedValueOnce({
+        dtype: "float32",
+        shape: [4, 2],
+        fortranOrder: false,
+        dataOffset: 128,
+        columns: ["0", "1"],
+        rows: [["1", "2"], ["3", "4"]],
+        startRow: 0,
+        nextRow: 2,
+        totalRows: 4,
+        totalColumns: 2,
+        hasNext: true,
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        dtype: "float32",
+        shape: [4, 2],
+        fortranOrder: false,
+        dataOffset: 128,
+        columns: ["0", "1"],
+        rows: [["5", "6"], ["7", "8"]],
+        startRow: 2,
+        nextRow: 4,
+        totalRows: 4,
+        totalColumns: 2,
+        hasNext: false,
+        truncated: false,
+      });
+    const app = harness({ readNpyPreview });
+
+    expect(await app.controller.openArray(entry("/work/data.npy"))).toBe(true);
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      kind: "array",
+      dtype: "float32",
+      shape: [4, 2],
+      rows: [["1", "2"], ["3", "4"]],
+      nextRow: 2,
+      hasMore: true,
+    });
+
+    expect(await app.controller.loadMore(sessionId)).toBe(true);
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      rows: [["1", "2"], ["3", "4"], ["5", "6"], ["7", "8"]],
+      nextRow: 4,
+      hasMore: false,
+    });
+    expect(readNpyPreview).toHaveBeenNthCalledWith(2, "conn-1", expect.objectContaining({
+      startRow: 2,
+      maxRows: 512,
+      maxColumns: 256,
+    }));
+    expect(app.previewWorkspace).not.toHaveProperty("bytes");
   });
 
   it("drops late snapshot results after the preview session is removed", async () => {

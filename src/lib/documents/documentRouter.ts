@@ -4,6 +4,7 @@ import type { PreviewKind } from "../preview/previewTypes";
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
 const TABLE_EXTENSIONS = new Set(["csv", "tsv"]);
 const WORKBOOK_EXTENSIONS = new Set(["xls", "xlsx"]);
+const ARRAY_EXTENSIONS = new Set(["npy"]);
 
 export function previewKindForEntry(entry: RemoteEntry): PreviewKind | null {
   if (entry.metadata.kind !== "file") {
@@ -13,6 +14,9 @@ export function previewKindForEntry(entry: RemoteEntry): PreviewKind | null {
   const extension = remoteFileExtension(entry.name || entry.path);
   if (IMAGE_EXTENSIONS.has(extension)) {
     return "image";
+  }
+  if (ARRAY_EXTENSIONS.has(extension)) {
+    return "array";
   }
   return TABLE_EXTENSIONS.has(extension) || WORKBOOK_EXTENSIONS.has(extension)
     ? "table"

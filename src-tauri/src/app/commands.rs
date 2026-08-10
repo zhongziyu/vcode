@@ -14,8 +14,9 @@ use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, Dele
 use crate::remote_fs::download_task::{DownloadTaskCancelToken, DownloadTaskSnapshot};
 use crate::remote_fs::types::{
     DownloadEntryResult, FileWindowRequest, FileWindowResult, OpenFileResult,
-    RemoteByteRangeRequest, RemoteEntry, RemoteMetadata, RemoteSnapshotRequest,
-    RemoteWorkbookPreviewRequest, RemoteWorkbookPreviewResult, SaveRequest, SaveResult,
+    RemoteByteRangeRequest, RemoteEntry, RemoteMetadata, RemoteNpyPreviewRequest,
+    RemoteNpyPreviewResult, RemoteSnapshotRequest, RemoteWorkbookPreviewRequest,
+    RemoteWorkbookPreviewResult, SaveRequest, SaveResult,
 };
 use crate::ssh::config::{read_ssh_hosts, SshHost};
 use crate::ssh::session::connect_sftp;
@@ -803,6 +804,29 @@ pub async fn read_workbook_preview(
     .map_err(|error| CommandError::RemoteFs {
         message: format!("Workbook preview worker failed: {error}"),
     })?
+}
+
+#[tauri::command]
+pub async fn read_npy_preview(
+    connection_id: String,
+    request: RemoteNpyPreviewRequest,
+    state: State<'_, AppState>,
+) -> Result<RemoteNpyPreviewResult, CommandError> {
+    if !request.path.raw.to_ascii_lowercase().ends_with(".npy") {
+        return Err(CommandError::RemoteFs {
+            message: "Only .npy array previews are enabled".to_string(),
+        });
+    }
+
+    let connection = state
+        .sftp_guard(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
+    let result = crate::remote_fs::npy_ops::read_npy_preview(&sftp, request).await;
+    drop(sftp);
+    drop(connection);
+    result
 }
 
 #[tauri::command]

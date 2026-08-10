@@ -304,6 +304,31 @@ export type RemoteWorkbookPreviewResult = {
   truncated: boolean;
 };
 
+export type RemoteNpyPreviewRequest = {
+  path: { raw: string };
+  expectedSize: number;
+  expectedMtimeMs: number | null;
+  maxFileBytes: number;
+  startRow: number;
+  maxRows: number;
+  maxColumns: number;
+};
+
+export type RemoteNpyPreviewResult = {
+  dtype: string;
+  shape: number[];
+  fortranOrder: boolean;
+  dataOffset: number;
+  columns: string[];
+  rows: string[][];
+  startRow: number;
+  nextRow: number;
+  totalRows: number;
+  totalColumns: number;
+  hasNext: boolean;
+  truncated: boolean;
+};
+
 export type SaveRequest = {
   path: { raw: string };
   text: string;
@@ -496,6 +521,13 @@ export async function readWorkbookPreview(
   request: RemoteWorkbookPreviewRequest,
 ): Promise<RemoteWorkbookPreviewResult> {
   return invoke<RemoteWorkbookPreviewResult>("read_workbook_preview", { connectionId, request });
+}
+
+export async function readNpyPreview(
+  connectionId: string,
+  request: RemoteNpyPreviewRequest,
+): Promise<RemoteNpyPreviewResult> {
+  return invoke<RemoteNpyPreviewResult>("read_npy_preview", { connectionId, request });
 }
 
 export async function statPath(connectionId: string, path: string): Promise<RemoteMetadata> {

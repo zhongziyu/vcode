@@ -2,6 +2,8 @@ import type {
   RemoteByteRangeRequest,
   RemoteEntry,
   RemoteMetadata,
+  RemoteNpyPreviewRequest,
+  RemoteNpyPreviewResult,
   RemoteSnapshotRequest,
   RemoteWorkbookPreviewRequest,
   RemoteWorkbookPreviewResult,
@@ -17,6 +19,7 @@ import {
 } from "./table/delimitedParser";
 import { tableDelimiterForEntry } from "../documents/documentRouter";
 import type {
+  ArrayPreviewRecord,
   ImageMimeType,
   PreviewRecord,
   TableDelimiter,
@@ -31,6 +34,10 @@ export const MAX_TABLE_PREVIEW_BYTES = 256 * 1024 * 1024;
 export const TABLE_PREVIEW_CHUNK_BYTES = 256 * 1024;
 export const MAX_TABLE_ROWS = 20_000;
 export const MAX_TABLE_COLUMNS = 128;
+export const MAX_NPY_PREVIEW_BYTES = 4 * 1024 * 1024 * 1024;
+export const NPY_PREVIEW_ROWS = 512;
+export const NPY_PREVIEW_COLUMNS = 256;
+export const MAX_NPY_RETAINED_ROWS = 20_000;
 
 type PreviewFileController = Pick<
   FileWorkspaceController,
@@ -57,6 +64,10 @@ export type PreviewWorkspaceControllerOptions = {
     connectionId: string,
     request: RemoteWorkbookPreviewRequest,
   ) => Promise<RemoteWorkbookPreviewResult>;
+  readNpyPreview: (
+    connectionId: string,
+    request: RemoteNpyPreviewRequest,
+  ) => Promise<RemoteNpyPreviewResult>;
   createObjectUrl: (bytes: Uint8Array, mimeType: ImageMimeType) => string;
   revokeObjectUrl: (objectUrl: string) => void;
   setStatus: (message: string) => void;
@@ -153,6 +164,25 @@ export function createPreviewWorkspaceController(
     return loadWorkbook(opened.sessionId, connection.connectionId, entry.path, entry.metadata, 0);
   }
 
+  async function openArray(entry: RemoteEntry) {
+    const connection = options.getConnection();
+    if (!connection.connectionId || connection.busy) {
+      options.setStatus(connection.connectionId ? "Busy" : "Not connected");
+      return false;
+    }
+
+    const opened = options.fileController.openPreviewEntry(entry);
+    const existing = getWorkspace().recordsBySessionId[opened.sessionId];
+    if (existing?.kind === "array" && existing.path === entry.path && existing.phase !== "failed") {
+      options.setStatus(existing.phase === "ready"
+        ? `Previewing ${entry.name}`
+        : `Loading ${entry.name}`);
+      return true;
+    }
+
+    return loadArray(opened.sessionId, connection.connectionId, entry.path, entry.metadata);
+  }
+
   async function reload(sessionId = options.getActiveSessionId()) {
     const session = options.getSession(sessionId);
     const connection = options.getConnection();
@@ -187,6 +217,9 @@ export function createPreviewWorkspaceController(
         session.metadata,
         record.delimiter,
       );
+    }
+    if (record?.kind === "array") {
+      return loadArray(sessionId, connection.connectionId, session.path, session.metadata);
     }
     return loadImage(sessionId, connection.connectionId, session.path, session.metadata);
   }
@@ -405,6 +438,53 @@ export function createPreviewWorkspaceController(
     }
   }
 
+  async function loadArray(
+    sessionId: FileSessionId,
+    connectionId: string,
+    path: string,
+    initialMetadata: RemoteMetadata,
+  ) {
+    const generation = getWorkspace().generation + 1;
+    replaceRecord(sessionId, {
+      kind: "array",
+      sessionId,
+      path,
+      metadata: initialMetadata,
+      phase: "loading",
+      requestGeneration: generation,
+      dtype: "",
+      shape: [],
+      fortranOrder: false,
+      dataOffset: 0,
+      columns: [],
+      rows: [],
+      startRow: 0,
+      nextRow: 0,
+      totalRows: 0,
+      totalColumns: 0,
+      hasMore: true,
+      truncated: false,
+      error: "",
+    }, generation);
+    setActiveStatus(sessionId, `Loading ${path}`);
+
+    try {
+      const metadata = await options.statPath(connectionId, path);
+      if (!isRequestCurrent(sessionId, connectionId, path, generation)) {
+        return false;
+      }
+      if (metadata.size > MAX_NPY_PREVIEW_BYTES) {
+        throw new Error("NPY preview is limited to 4 GiB");
+      }
+      options.fileController.updateSession(sessionId, (session) =>
+        updateFileSessionMetadata(session, metadata));
+      updateRecord(sessionId, generation, (record) => ({ ...record, metadata }));
+      return readArrayPage(sessionId, connectionId, path, metadata, generation, 0, false);
+    } catch (error) {
+      return failArrayLoad(sessionId, connectionId, path, generation, error);
+    }
+  }
+
   async function loadMore(sessionId = options.getActiveSessionId()) {
     const connection = options.getConnection();
     const session = options.getSession(sessionId);
@@ -416,7 +496,8 @@ export function createPreviewWorkspaceController(
       || !session.metadata
       || !connection.connectionId
       || connection.busy
-      || record?.kind !== "table"
+      || !record
+      || (record.kind !== "table" && record.kind !== "array")
       || record.phase !== "ready"
       || !record.hasMore
     ) {
@@ -427,6 +508,29 @@ export function createPreviewWorkspaceController(
     }
 
     const generation = getWorkspace().generation + 1;
+    if (record.kind === "array") {
+      updateRecord(sessionId, record.requestGeneration, (current) => ({
+        ...current,
+        phase: "loading",
+        requestGeneration: generation,
+      }));
+      setWorkspace({
+        ...getWorkspace(),
+        generation,
+      });
+      return readArrayPage(
+        sessionId,
+        connection.connectionId,
+        session.path,
+        record.metadata,
+        generation,
+        record.nextRow,
+        true,
+      );
+    }
+    if (record.kind !== "table") {
+      return false;
+    }
     if (record.source === "workbook") {
       updateRecord(sessionId, record.requestGeneration, (current) => ({
         ...current,
@@ -590,6 +694,49 @@ export function createPreviewWorkspaceController(
     }
   }
 
+  async function readArrayPage(
+    sessionId: FileSessionId,
+    connectionId: string,
+    path: string,
+    metadata: RemoteMetadata,
+    generation: number,
+    startRow: number,
+    append: boolean,
+  ) {
+    try {
+      const result = await options.readNpyPreview(connectionId, {
+        path: { raw: path },
+        expectedSize: metadata.size,
+        expectedMtimeMs: metadata.mtimeMs,
+        maxFileBytes: MAX_NPY_PREVIEW_BYTES,
+        startRow,
+        maxRows: Math.min(
+          NPY_PREVIEW_ROWS,
+          Math.max(1, MAX_NPY_RETAINED_ROWS - startRow),
+        ),
+        maxColumns: NPY_PREVIEW_COLUMNS,
+      });
+      if (!isRequestCurrent(sessionId, connectionId, path, generation)) {
+        return false;
+      }
+      validateArrayPage(result, startRow);
+      const updated = updateRecord(sessionId, generation, (current) =>
+        current.kind === "array"
+          ? applyArrayPage(current, result, append)
+          : current);
+      if (!updated) {
+        return false;
+      }
+      const next = getWorkspace().recordsBySessionId[sessionId];
+      setActiveStatus(sessionId, next?.kind === "array"
+        ? `Previewing ${path} | ${next.nextRow}/${next.totalRows} rows`
+        : `Previewing ${path}`);
+      return true;
+    } catch (error) {
+      return failArrayLoad(sessionId, connectionId, path, generation, error);
+    }
+  }
+
   function failTableLoad(
     sessionId: FileSessionId,
     connectionId: string,
@@ -601,6 +748,26 @@ export function createPreviewWorkspaceController(
       return false;
     }
     tableDecoders.delete(sessionId);
+    const message = (options.errorMessage ?? commandErrorMessage)(error);
+    updateRecord(sessionId, generation, (record) => ({
+      ...record,
+      phase: "failed",
+      error: message,
+    }));
+    setActiveStatus(sessionId, message);
+    return false;
+  }
+
+  function failArrayLoad(
+    sessionId: FileSessionId,
+    connectionId: string,
+    path: string,
+    generation: number,
+    error: unknown,
+  ) {
+    if (!isRequestCurrent(sessionId, connectionId, path, generation)) {
+      return false;
+    }
     const message = (options.errorMessage ?? commandErrorMessage)(error);
     updateRecord(sessionId, generation, (record) => ({
       ...record,
@@ -707,6 +874,7 @@ export function createPreviewWorkspaceController(
     openImage,
     openTable,
     openWorkbook,
+    openArray,
     reload,
     loadMore,
     selectSheet,
@@ -722,6 +890,46 @@ function renamedPath(path: string, oldPath: string, newPath: string) {
   }
   const prefix = oldPath === "/" ? "/" : `${oldPath}/`;
   return path.startsWith(prefix) ? `${newPath}${path.slice(oldPath.length)}` : path;
+}
+
+function applyArrayPage(
+  record: ArrayPreviewRecord,
+  result: RemoteNpyPreviewResult,
+  append: boolean,
+): ArrayPreviewRecord {
+  const rows = append && result.startRow === record.nextRow
+    ? [...record.rows, ...result.rows]
+    : result.rows;
+  const reachedRowLimit = result.hasNext && result.nextRow >= MAX_NPY_RETAINED_ROWS;
+  return {
+    ...record,
+    phase: "ready",
+    dtype: result.dtype,
+    shape: result.shape,
+    fortranOrder: result.fortranOrder,
+    dataOffset: result.dataOffset,
+    columns: result.columns,
+    rows,
+    startRow: append ? record.startRow : result.startRow,
+    nextRow: result.nextRow,
+    totalRows: result.totalRows,
+    totalColumns: result.totalColumns,
+    hasMore: result.hasNext && !reachedRowLimit,
+    truncated: result.truncated || reachedRowLimit,
+    error: "",
+  };
+}
+
+function validateArrayPage(result: RemoteNpyPreviewResult, requestedStartRow: number) {
+  if (
+    result.startRow !== requestedStartRow
+    || result.nextRow < result.startRow
+    || result.nextRow > result.totalRows
+    || result.rows.length !== result.nextRow - result.startRow
+    || result.columns.length > result.totalColumns
+  ) {
+    throw new Error("Array preview returned an invalid row page");
+  }
 }
 
 function applyParsedTableRows(

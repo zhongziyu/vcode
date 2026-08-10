@@ -152,6 +152,35 @@ pub struct RemoteWorkbookPreviewResult {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RemoteNpyPreviewRequest {
+    pub path: RemotePath,
+    pub expected_size: u64,
+    pub expected_mtime_ms: Option<i64>,
+    pub max_file_bytes: u64,
+    pub start_row: u64,
+    pub max_rows: usize,
+    pub max_columns: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteNpyPreviewResult {
+    pub dtype: String,
+    pub shape: Vec<u64>,
+    pub fortran_order: bool,
+    pub data_offset: u64,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub start_row: u64,
+    pub next_row: u64,
+    pub total_rows: u64,
+    pub total_columns: u64,
+    pub has_next: bool,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub enum FileWindowEncoding {
     Utf8,

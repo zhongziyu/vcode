@@ -1,5 +1,6 @@
 <script lang="ts">
   import ImagePreview from "./image/ImagePreview.svelte";
+  import ArrayPreview from "./array/ArrayPreview.svelte";
   import TablePreview from "./table/TablePreview.svelte";
   import type { PreviewRecord } from "./previewTypes";
 
@@ -13,6 +14,8 @@
   <ImagePreview {record} {onRetry} />
 {:else if record?.kind === "table"}
   <TablePreview {record} {onRetry} {onLoadMore} {onSelectSheet} />
+{:else if record?.kind === "array"}
+  <ArrayPreview {record} {onRetry} {onLoadMore} />
 {:else}
   <div class="preview-empty">Preview unavailable</div>
 {/if}

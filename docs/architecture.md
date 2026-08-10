@@ -394,14 +394,14 @@ Page mode uses:
 - tail-first opening for the last page
 - direct page jumps
 - up to three cached neighboring pages in each direction
-- a 512 KiB backend cap per window request
+- a 1 MiB backend cap per generic range request
 
 Stream mode polls metadata every second. It reads at most 256 KiB per poll and
 keeps at most 2 MiB in the frontend buffer. Growth appends data; truncation or
 rotation resets to the current tail. Pause/Resume controls polling, while Follow
 controls scroll behavior.
 
-## Document Routing and Image Preview
+## Document Routing and Preview
 
 `documents/documentRouter.ts` makes the first routing decision from the remote
 entry name and metadata. The router currently recognizes PNG, JPEG, GIF, and
@@ -435,7 +435,7 @@ an unverified partial image.
 
 CSV and TSV use the same Preview session and resource owner but a different
 payload path. `read_remote_byte_range` validates the expected size and mtime
-before and after each bounded read, then returns at most 512 KiB of raw bytes.
+before and after each bounded read, then returns at most 1 MiB of raw bytes.
 The frontend requests 256 KiB at a time, carries a `TextDecoder` across byte
 ranges, and feeds the text into a stateful quoted-delimited parser. The parser
 supports commas or tabs, CRLF, quoted delimiters, multiline quoted fields, and
@@ -463,6 +463,22 @@ column labels, and the requested cell strings. Switching sheets starts a new
 generation and discards the old page; scrolling near the bottom requests the
 next row page. Cached formula results may be displayed as values, but vcode
 does not execute formulas, macros, external links, or workbook actions.
+
+`.npy` files use a separate Array Preview record and component. Rust reads and
+parses at most a 1 MiB header prefix with `npyz`, validates the declared shape,
+fixed-width dtype, data offset, and file snapshot, then reads at most a 1 MiB
+row page. The frontend receives only formatted cell strings and metadata; it
+does not retain the source bytes. Pages contain at most 512 rows and 256
+displayed columns, retained rows are capped at 20,000, and fixed-height rows
+are virtualized.
+
+Array Preview supports scalar, one-dimensional, and two-dimensional arrays of
+bool, 8/16/32/64-bit integers, float16/32/64, and complex64/128. It rejects
+object arrays because they require pickle, rejects structured dtypes, and does
+not execute Python. Multidimensional Fortran-order arrays and rank greater than
+two are not currently enabled. Every page read validates the expected size and
+available mtime before and after SFTP I/O, so changed files cannot be combined
+into one preview.
 
 ## Delete and Download Tasks
 
@@ -566,7 +582,7 @@ Changes must preserve these rules:
 
 ## Current Boundaries
 
-There is no `.xlsb` or `.ods` workbook viewer, NPY/checkpoint decoder,
+There is no `.xlsb` or `.ods` workbook viewer, PyTorch checkpoint decoder,
 LSP, notebook runtime, Python runner, debugger, extension host, workspace
 search, file watcher, automatic recovery persistence, or Git UI.
 Monaco contributes local editing and syntax services only. A future remote
