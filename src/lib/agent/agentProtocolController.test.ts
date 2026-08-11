@@ -223,6 +223,32 @@ describe("agentProtocolController", () => {
     });
   });
 
+  it("queues stop until the app-server returns the turn id", async () => {
+    const app = harness();
+    app.workspace = withProtocol(app.workspace, {
+      status: "turnRunning",
+      threadId: "thread-1",
+      activeTurnRequestId: 3,
+      nextRequestId: 4,
+    });
+
+    expect(await app.controller.interruptTurn("agent-1")).toBe(true);
+    expect(app.writes).toHaveLength(0);
+    expect(app.workspace.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "turnStopping",
+      interruptRequestId: 0,
+    });
+
+    app.workspace = withProtocol(app.workspace, { activeTurnId: "turn-1" });
+    app.controller.handleOutputApplied("agent-1", 0);
+    await flushPromises();
+    expect(parsedWrites(app)).toEqual([{
+      id: 4,
+      method: "turn/interrupt",
+      params: { threadId: "thread-1", turnId: "turn-1" },
+    }]);
+  });
+
   it("resumes a selected remote history thread before sending its prompt", async () => {
     const app = harness();
     const session = app.workspace.sessionsById["agent-1"];

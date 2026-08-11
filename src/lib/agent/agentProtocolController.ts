@@ -270,7 +270,6 @@ export function createAgentProtocolController(
       !session
       || !session.backendAgentId
       || !session.protocol.threadId
-      || !session.protocol.activeTurnId
       || (
         session.protocol.status !== "turnRunning"
         && session.protocol.status !== "turnStopping"
@@ -282,6 +281,30 @@ export function createAgentProtocolController(
 
     if (session.protocol.status === "turnStopping") {
       return true;
+    }
+
+    if (!session.protocol.activeTurnId) {
+      setWorkspace(beginAgentTurnInterrupt(getWorkspace(), sessionId, 0));
+      options.setStatus("Waiting for Codex turn to start");
+      return true;
+    }
+
+    setWorkspace(beginAgentTurnInterrupt(getWorkspace(), sessionId, 0));
+    options.setStatus("Stopping Codex");
+    return sendInterruptForActiveTurn(sessionId);
+  }
+
+  async function sendInterruptForActiveTurn(sessionId: string) {
+    const session = getWorkspace().sessionsById[sessionId];
+    if (
+      !session
+      || !session.backendAgentId
+      || !session.protocol.threadId
+      || !session.protocol.activeTurnId
+      || session.protocol.status !== "turnStopping"
+      || session.protocol.interruptRequestId > 0
+    ) {
+      return false;
     }
 
     const requestId = reserveRequestId(sessionId);
@@ -459,6 +482,13 @@ export function createAgentProtocolController(
     const nextSession = getWorkspace().sessionsById[sessionId];
     if (nextSession?.protocol.pendingResumeTurn?.status === "readyToSend") {
       void sendReadyResumePrompt(sessionId);
+    }
+    if (
+      nextSession?.protocol.status === "turnStopping"
+      && nextSession.protocol.activeTurnId
+      && nextSession.protocol.interruptRequestId === 0
+    ) {
+      void sendInterruptForActiveTurn(sessionId);
     }
     if (nextSession?.protocol.status === "threadReady") {
       refreshModelsIfIdle(sessionId);
