@@ -212,7 +212,7 @@ fn file_window_start_offset(
     }
 }
 
-async fn read_remote_file_window(
+pub(crate) async fn read_remote_file_window(
     sftp: &Arc<SftpSession>,
     path: &str,
     start_offset: u64,

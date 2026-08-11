@@ -520,6 +520,9 @@ path, size, and mtime. The cache includes the validated central directory,
 parsed value tree, and lazily resolved storage payload offsets. It is disabled
 when mtime is unavailable and cleared for a connection before disconnect
 finishes. A cache miss rebuilds the same safe snapshot before reading values.
+On a cache hit, the command validates metadata before and after the complete
+operation instead of repeating two metadata round trips around every small
+header and payload read.
 
 The full strided layout is checked against the declared storage before a range
 is read. Only uncompressed ZIP storage members support random range preview.

@@ -6,7 +6,7 @@ use flate2::read::DeflateDecoder;
 use russh_sftp::client::SftpSession;
 
 use crate::app::errors::CommandError;
-use crate::remote_fs::russh_backend::{read_remote_byte_range, stat_path};
+use crate::remote_fs::russh_backend::{read_remote_byte_range, read_remote_file_window, stat_path};
 use crate::remote_fs::torch_pickle::parse_pickle_tree;
 use crate::remote_fs::types::{
     RemoteByteRangeRequest, RemoteMetadata, RemotePath, RemoteTorchPreviewRequest,
@@ -248,29 +248,35 @@ pub async fn read_torch_tensor_preview(
         storage_size,
     )?;
     let page = tensor_page_plan(&selection, &request, item_size)?;
-    let cached_data_offset = snapshot
-        .storage_data_offsets
-        .read()
-        .await
-        .get(storage_key)
-        .copied();
-    let storage_data_offset = if let Some(offset) = cached_data_offset {
-        offset
-    } else {
-        let offset =
-            zip_member_data_offset(sftp, &request.path, member, &metadata, MAX_TORCH_FILE_BYTES)
-                .await?;
-        snapshot
-            .storage_data_offsets
-            .write()
-            .await
-            .insert(storage_key.to_string(), offset);
-        offset
-    };
     let bytes = if page.byte_count == 0 {
         Vec::new()
     } else {
-        read_range(
+        let cached_data_offset = snapshot
+            .storage_data_offsets
+            .read()
+            .await
+            .get(storage_key)
+            .copied();
+        let storage_data_offset = if let Some(offset) = cached_data_offset {
+            offset
+        } else {
+            let local_header = read_snapshot_window(
+                sftp,
+                &request.path,
+                member.local_header_offset,
+                30,
+                &metadata,
+            )
+            .await?;
+            let offset = zip_member_data_offset_from_header(member, &metadata, &local_header)?;
+            snapshot
+                .storage_data_offsets
+                .write()
+                .await
+                .insert(storage_key.to_string(), offset);
+            offset
+        };
+        read_snapshot_window(
             sftp,
             &request.path,
             storage_data_offset
@@ -282,10 +288,11 @@ pub async fn read_torch_tensor_preview(
                 .ok_or_else(|| torch_error("tensor page byte offset overflowed"))?,
             page.byte_count,
             &metadata,
-            MAX_TORCH_FILE_BYTES,
         )
         .await?
     };
+    let current_metadata = stat_path(sftp, &path).await?;
+    validate_snapshot(&path, &current_metadata, &preview_request)?;
     let rows = decode_tensor_page(&bytes, dtype, &selection, &page, item_size)?;
     Ok(RemoteTorchTensorPreviewResult {
         node_id: request.node_id,
@@ -1086,6 +1093,14 @@ async fn zip_member_data_offset(
         max_file_bytes,
     )
     .await?;
+    zip_member_data_offset_from_header(member, metadata, &local_header)
+}
+
+fn zip_member_data_offset_from_header(
+    member: &ZipMember,
+    metadata: &RemoteMetadata,
+    local_header: &[u8],
+) -> Result<u64, CommandError> {
     if local_header.len() != 30 || &local_header[..4] != ZIP_LOCAL_HEADER {
         return Err(torch_error("ZIP member local header is invalid"));
     }
@@ -1113,6 +1128,28 @@ async fn zip_member_data_offset(
         return Err(torch_error("ZIP member payload is outside the checkpoint"));
     }
     Ok(data_offset)
+}
+
+async fn read_snapshot_window(
+    sftp: &Arc<SftpSession>,
+    path: &RemotePath,
+    offset: u64,
+    size: u64,
+    metadata: &RemoteMetadata,
+) -> Result<Vec<u8>, CommandError> {
+    if offset
+        .checked_add(size)
+        .is_none_or(|end| end > metadata.size)
+    {
+        return Err(torch_error(
+            "tensor storage range is outside the checkpoint",
+        ));
+    }
+    let bytes = read_remote_file_window(sftp, &path.raw, offset, size).await?;
+    if bytes.len() as u64 != size {
+        return Err(torch_error("tensor storage range ended early"));
+    }
+    Ok(bytes)
 }
 
 async fn read_range(
