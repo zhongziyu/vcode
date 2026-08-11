@@ -13,7 +13,7 @@ use crate::remote_fs::types::{
     RemoteTorchPreviewResult, RemoteTorchTensorPreviewRequest, RemoteTorchTensorPreviewResult,
 };
 
-const MAX_TORCH_FILE_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
+pub(crate) const MAX_TORCH_FILE_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 const MAX_PREFIX_BYTES: u64 = 64 * 1024;
 const MAX_ZIP_TAIL_BYTES: u64 = 1024 * 1024;
 const MAX_CENTRAL_DIRECTORY_BYTES: u64 = 16 * 1024 * 1024;
@@ -33,10 +33,52 @@ const ZIP_END_OF_CENTRAL_DIRECTORY: &[u8; 4] = b"PK\x05\x06";
 const ZIP64_END_OF_CENTRAL_DIRECTORY: &[u8; 4] = b"PK\x06\x06";
 const ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR: &[u8; 4] = b"PK\x06\x07";
 
+pub struct TorchPreviewLoad {
+    pub result: RemoteTorchPreviewResult,
+    pub snapshot: Option<TorchPreviewSnapshot>,
+}
+
+pub struct TorchPreviewSnapshot {
+    path: String,
+    expected_size: u64,
+    expected_mtime_ms: i64,
+    directory: ZipDirectory,
+    value_nodes: Vec<crate::remote_fs::types::RemoteTorchValueNode>,
+    storage_data_offsets: tokio::sync::RwLock<HashMap<String, u64>>,
+}
+
+impl TorchPreviewSnapshot {
+    pub fn matches(&self, path: &str, expected_size: u64, expected_mtime_ms: Option<i64>) -> bool {
+        self.path == path
+            && self.expected_size == expected_size
+            && expected_mtime_ms == Some(self.expected_mtime_ms)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(path: &str, expected_size: u64, expected_mtime_ms: i64) -> Self {
+        Self {
+            path: path.to_string(),
+            expected_size,
+            expected_mtime_ms,
+            directory: ZipDirectory {
+                storage_count: 0,
+                storage_bytes: 0,
+                has_data_pickle: true,
+                archive_root: None,
+                pickle_member: None,
+                storage_members: HashMap::new(),
+                truncated: false,
+            },
+            value_nodes: Vec::new(),
+            storage_data_offsets: tokio::sync::RwLock::new(HashMap::new()),
+        }
+    }
+}
+
 pub async fn read_torch_preview(
     sftp: &Arc<SftpSession>,
     request: RemoteTorchPreviewRequest,
-) -> Result<RemoteTorchPreviewResult, CommandError> {
+) -> Result<TorchPreviewLoad, CommandError> {
     let path = request.path.raw.clone();
     let metadata = stat_path(sftp, &path).await?;
     validate_snapshot(&path, &metadata, &request)?;
@@ -72,12 +114,48 @@ pub async fn read_torch_preview(
         } else {
             (Vec::new(), false, None)
         };
-        return Ok(summarize_zip(metadata.size, directory, value_result));
+        let snapshot = request.expected_mtime_ms.and_then(|expected_mtime_ms| {
+            (directory.has_data_pickle && value_result.2.is_none()).then(|| TorchPreviewSnapshot {
+                path: path.clone(),
+                expected_size: request.expected_size,
+                expected_mtime_ms,
+                directory: directory.clone(),
+                value_nodes: value_result.0.clone(),
+                storage_data_offsets: tokio::sync::RwLock::new(HashMap::new()),
+            })
+        });
+        return Ok(TorchPreviewLoad {
+            result: summarize_zip(metadata.size, directory, value_result),
+            snapshot,
+        });
     }
 
     if is_pickle_prefix(&prefix) {
-        return Ok(RemoteTorchPreviewResult {
-            format: "legacyPickle".to_string(),
+        return Ok(TorchPreviewLoad {
+            result: RemoteTorchPreviewResult {
+                format: "legacyPickle".to_string(),
+                file_size: metadata.size,
+                archive_root: None,
+                storage_count: 0,
+                storage_bytes: 0,
+                has_data_pickle: false,
+                value_nodes: Vec::new(),
+                value_truncated: false,
+                value_error: Some(
+                    "Legacy pickle dictionary parsing is not enabled in this version".to_string(),
+                ),
+                truncated: false,
+                message:
+                    "Legacy PyTorch serialization uses pickle and is not deserialized by vcode"
+                        .to_string(),
+            },
+            snapshot: None,
+        });
+    }
+
+    Ok(TorchPreviewLoad {
+        result: RemoteTorchPreviewResult {
+            format: "unknown".to_string(),
             file_size: metadata.size,
             archive_root: None,
             storage_count: 0,
@@ -85,34 +163,20 @@ pub async fn read_torch_preview(
             has_data_pickle: false,
             value_nodes: Vec::new(),
             value_truncated: false,
-            value_error: Some(
-                "Legacy pickle dictionary parsing is not enabled in this version".to_string(),
-            ),
+            value_error: Some("No supported PyTorch dictionary was found".to_string()),
             truncated: false,
-            message: "Legacy PyTorch serialization uses pickle and is not deserialized by vcode"
-                .to_string(),
-        });
-    }
-
-    Ok(RemoteTorchPreviewResult {
-        format: "unknown".to_string(),
-        file_size: metadata.size,
-        archive_root: None,
-        storage_count: 0,
-        storage_bytes: 0,
-        has_data_pickle: false,
-        value_nodes: Vec::new(),
-        value_truncated: false,
-        value_error: Some("No supported PyTorch dictionary was found".to_string()),
-        truncated: false,
-        message: "The file is not a recognized PyTorch ZIP archive or legacy pickle serialization"
-            .to_string(),
+            message:
+                "The file is not a recognized PyTorch ZIP archive or legacy pickle serialization"
+                    .to_string(),
+        },
+        snapshot: None,
     })
 }
 
 pub async fn read_torch_tensor_preview(
     sftp: &Arc<SftpSession>,
     request: RemoteTorchTensorPreviewRequest,
+    snapshot: &TorchPreviewSnapshot,
 ) -> Result<RemoteTorchTensorPreviewResult, CommandError> {
     let path = request.path.raw.clone();
     let metadata = stat_path(sftp, &path).await?;
@@ -123,24 +187,17 @@ pub async fn read_torch_tensor_preview(
         max_file_bytes: MAX_TORCH_FILE_BYTES,
     };
     validate_snapshot(&path, &metadata, &preview_request)?;
-    let directory =
-        read_zip_directory(sftp, &preview_request, &metadata, MAX_TORCH_FILE_BYTES).await?;
-    let pickle_member = directory
-        .pickle_member
-        .as_ref()
-        .ok_or_else(|| torch_error("data.pkl was not found"))?;
-    let pickle = read_zip_member(
-        sftp,
-        &request.path,
-        pickle_member,
-        &metadata,
-        MAX_TORCH_FILE_BYTES,
-    )
-    .await?;
-    let tree = parse_pickle_tree(&pickle)
-        .map_err(|error| torch_error(format!("could not parse data.pkl: {error}")))?;
-    let node = tree
-        .nodes
+    if !snapshot.matches(
+        &request.path.raw,
+        request.expected_size,
+        request.expected_mtime_ms,
+    ) {
+        return Err(torch_error(
+            "cached checkpoint snapshot does not match the request",
+        ));
+    }
+    let node = snapshot
+        .value_nodes
         .iter()
         .find(|node| node.id == request.node_id && node.kind == "tensor")
         .ok_or_else(|| torch_error("the selected tensor node is not available"))?;
@@ -158,7 +215,8 @@ pub async fn read_torch_tensor_preview(
     let storage_offset = node
         .storage_offset
         .ok_or_else(|| torch_error("the selected tensor storage offset is missing"))?;
-    let member = directory
+    let member = snapshot
+        .directory
         .storage_members
         .get(storage_key)
         .ok_or_else(|| torch_error("the selected tensor storage member was not found"))?;
@@ -190,9 +248,25 @@ pub async fn read_torch_tensor_preview(
         storage_size,
     )?;
     let page = tensor_page_plan(&selection, &request, item_size)?;
-    let storage_data_offset =
-        zip_member_data_offset(sftp, &request.path, member, &metadata, MAX_TORCH_FILE_BYTES)
-            .await?;
+    let cached_data_offset = snapshot
+        .storage_data_offsets
+        .read()
+        .await
+        .get(storage_key)
+        .copied();
+    let storage_data_offset = if let Some(offset) = cached_data_offset {
+        offset
+    } else {
+        let offset =
+            zip_member_data_offset(sftp, &request.path, member, &metadata, MAX_TORCH_FILE_BYTES)
+                .await?;
+        snapshot
+            .storage_data_offsets
+            .write()
+            .await
+            .insert(storage_key.to_string(), offset);
+        offset
+    };
     let bytes = if page.byte_count == 0 {
         Vec::new()
     } else {
@@ -240,7 +314,7 @@ struct ZipDirectoryLocation {
     entries: u64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ZipDirectory {
     storage_count: u64,
     storage_bytes: u64,

@@ -841,10 +841,21 @@ pub async fn read_torch_preview(
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
-    let result = crate::remote_fs::torch_ops::read_torch_preview(&sftp, request).await;
+    let load = crate::remote_fs::torch_ops::read_torch_preview(&sftp, request.clone()).await?;
+    if let Some(snapshot) = load.snapshot {
+        state
+            .cache_torch_preview_snapshot(
+                &connection_id,
+                &request.path.raw,
+                request.expected_size,
+                request.expected_mtime_ms,
+                snapshot,
+            )
+            .await;
+    }
     drop(sftp);
     drop(connection);
-    result
+    Ok(load.result)
 }
 
 #[tauri::command]
@@ -858,7 +869,47 @@ pub async fn read_torch_tensor_preview(
         .await
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
-    let result = crate::remote_fs::torch_ops::read_torch_tensor_preview(&sftp, request).await;
+    let cached = state
+        .torch_preview_snapshot(
+            &connection_id,
+            &request.path.raw,
+            request.expected_size,
+            request.expected_mtime_ms,
+        )
+        .await;
+    let mut prepared = None;
+    let snapshot = if let Some(snapshot) = cached.as_deref() {
+        snapshot
+    } else {
+        let preview_request = RemoteTorchPreviewRequest {
+            path: request.path.clone(),
+            expected_size: request.expected_size,
+            expected_mtime_ms: request.expected_mtime_ms,
+            max_file_bytes: crate::remote_fs::torch_ops::MAX_TORCH_FILE_BYTES,
+        };
+        let load = crate::remote_fs::torch_ops::read_torch_preview(&sftp, preview_request).await?;
+        prepared = load.snapshot;
+        prepared.as_ref().ok_or_else(|| CommandError::RemoteFs {
+            message: "PyTorch preview failed: checkpoint tensor metadata is unavailable"
+                .to_string(),
+        })?
+    };
+    let result =
+        crate::remote_fs::torch_ops::read_torch_tensor_preview(&sftp, request.clone(), snapshot)
+            .await;
+    if result.is_ok() {
+        if let Some(snapshot) = prepared {
+            state
+                .cache_torch_preview_snapshot(
+                    &connection_id,
+                    &request.path.raw,
+                    request.expected_size,
+                    request.expected_mtime_ms,
+                    snapshot,
+                )
+                .await;
+        }
+    }
     drop(sftp);
     drop(connection);
     result

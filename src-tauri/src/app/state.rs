@@ -1,4 +1,8 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_util::future::join_all;
 use russh_sftp::client::SftpSession;
@@ -13,11 +17,21 @@ use crate::app::connection_manager::{
 };
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
 use crate::remote_fs::download_task::{DownloadTaskCancelToken, DownloadTaskSnapshot};
+use crate::remote_fs::torch_ops::TorchPreviewSnapshot;
 use crate::terminal::manager::TerminalState;
 use crate::terminal::process::{TerminalProcess, TerminalWriter};
 use crate::terminal::types::{TerminalOutput, TerminalOutputDrain, TerminalSize, TerminalSnapshot};
 
 const DISCONNECT_TASK_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_TORCH_PREVIEW_SNAPSHOTS: usize = 4;
+
+struct CachedTorchPreview {
+    connection_id: String,
+    path: String,
+    expected_size: u64,
+    expected_mtime_ms: i64,
+    snapshot: Arc<TorchPreviewSnapshot>,
+}
 
 #[derive(Default)]
 pub struct AppState {
@@ -27,6 +41,7 @@ pub struct AppState {
     pub download_tasks: RwLock<HashMap<String, DownloadTaskState>>,
     pub terminals: RwLock<HashMap<String, TerminalState>>,
     pub agents: RwLock<HashMap<String, AgentState>>,
+    torch_previews: RwLock<VecDeque<CachedTorchPreview>>,
 }
 
 #[allow(dead_code)]
@@ -91,6 +106,61 @@ impl AppState {
         self.connections.open_guard(id).await.is_some()
     }
 
+    pub async fn torch_preview_snapshot(
+        &self,
+        connection_id: &str,
+        path: &str,
+        expected_size: u64,
+        expected_mtime_ms: Option<i64>,
+    ) -> Option<Arc<TorchPreviewSnapshot>> {
+        let expected_mtime_ms = expected_mtime_ms?;
+        self.torch_previews
+            .read()
+            .await
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry.connection_id == connection_id
+                    && entry.path == path
+                    && entry.expected_size == expected_size
+                    && entry.expected_mtime_ms == expected_mtime_ms
+            })
+            .map(|entry| Arc::clone(&entry.snapshot))
+    }
+
+    pub async fn cache_torch_preview_snapshot(
+        &self,
+        connection_id: &str,
+        path: &str,
+        expected_size: u64,
+        expected_mtime_ms: Option<i64>,
+        snapshot: TorchPreviewSnapshot,
+    ) {
+        let Some(expected_mtime_ms) = expected_mtime_ms else {
+            return;
+        };
+        if !snapshot.matches(path, expected_size, Some(expected_mtime_ms)) {
+            return;
+        }
+        let mut previews = self.torch_previews.write().await;
+        previews.retain(|entry| {
+            entry.connection_id != connection_id
+                || entry.path != path
+                || entry.expected_size != expected_size
+                || entry.expected_mtime_ms != expected_mtime_ms
+        });
+        previews.push_back(CachedTorchPreview {
+            connection_id: connection_id.to_string(),
+            path: path.to_string(),
+            expected_size,
+            expected_mtime_ms,
+            snapshot: Arc::new(snapshot),
+        });
+        while previews.len() > MAX_TORCH_PREVIEW_SNAPSHOTS {
+            previews.pop_front();
+        }
+    }
+
     pub async fn remove_connection(&self, id: &str) -> bool {
         if self.connections.begin_close(id).await.is_none() {
             return false;
@@ -100,6 +170,7 @@ impl AppState {
         task_handles.extend(self.cancel_download_tasks_for_connection(id).await);
         self.stop_terminals_for_connection(id).await;
         self.stop_agents_for_connection(id).await;
+        self.remove_torch_previews_for_connection(id).await;
         drain_task_handles(task_handles, DISCONNECT_TASK_DRAIN_TIMEOUT).await;
         self.remove_tasks_for_connection(id).await;
         self.connections.finish_close(id).await
@@ -713,6 +784,13 @@ impl AppState {
         let mut agents = self.agents.write().await;
         agents.retain(|_, agent| agent.connection_id != connection_id);
     }
+
+    async fn remove_torch_previews_for_connection(&self, connection_id: &str) {
+        self.torch_previews
+            .write()
+            .await
+            .retain(|entry| entry.connection_id != connection_id);
+    }
 }
 
 async fn drain_task_handles(mut handles: Vec<JoinHandle<()>>, wait: Duration) -> bool {
@@ -749,6 +827,7 @@ mod tests {
     use crate::remote_fs::download_task::{
         DownloadTaskCancelToken, DownloadTaskPhase, DownloadTaskSnapshot,
     };
+    use crate::remote_fs::torch_ops::TorchPreviewSnapshot;
     use crate::terminal::types::{TerminalPhase, TerminalSize};
 
     use super::{drain_task_handles, AppState};
@@ -777,6 +856,44 @@ mod tests {
         })
         .await
         .expect("aborted worker should be dropped");
+    }
+
+    #[tokio::test]
+    async fn bounds_and_clears_checkpoint_snapshot_cache() {
+        let state = AppState::default();
+        for index in 0..5 {
+            let path = format!("/model-{index}.pt");
+            state
+                .cache_torch_preview_snapshot(
+                    "connection-1",
+                    &path,
+                    100 + index,
+                    Some(1_000 + index as i64),
+                    TorchPreviewSnapshot::for_test(&path, 100 + index, 1_000 + index as i64),
+                )
+                .await;
+        }
+
+        assert!(state
+            .torch_preview_snapshot("connection-1", "/model-0.pt", 100, Some(1_000))
+            .await
+            .is_none());
+        assert!(state
+            .torch_preview_snapshot("connection-1", "/model-4.pt", 104, Some(1_004))
+            .await
+            .is_some());
+        assert!(state
+            .torch_preview_snapshot("connection-1", "/model-4.pt", 104, None)
+            .await
+            .is_none());
+
+        state
+            .remove_torch_previews_for_connection("connection-1")
+            .await;
+        assert!(state
+            .torch_preview_snapshot("connection-1", "/model-4.pt", 104, Some(1_004))
+            .await
+            .is_none());
     }
 
     #[tokio::test]

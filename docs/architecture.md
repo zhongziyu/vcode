@@ -512,14 +512,21 @@ Plot rendering samples large retained pages to a bounded point count rather
 than drawing every cell.
 
 The tensor request contains only a node ID and display selection. Rust re-reads
-the fixed `data.pkl` snapshot and derives dtype, shape, stride, storage key,
-storage size, and storage offset again; frontend-supplied storage descriptors
-are never trusted. The full strided layout is checked against the declared
-storage before a range is read. Only uncompressed ZIP storage members support
-random range preview. Supported scalar decoding includes bool, fixed-width
-integers, float16/bfloat16/float32/float64, and complex64/complex128. The value
-tree remains capped at 50,000 nodes and depth 64. Legacy pickle checkpoints
-remain identified but unsupported. The central directory is capped at 16 MiB,
+the fixed snapshot metadata and derives dtype, shape, stride, storage key,
+storage size, and storage offset from the backend-owned parsed tree;
+frontend-supplied storage descriptors are never trusted. Up to four prepared
+checkpoint snapshots are retained per application process, keyed by connection,
+path, size, and mtime. The cache includes the validated central directory,
+parsed value tree, and lazily resolved storage payload offsets. It is disabled
+when mtime is unavailable and cleared for a connection before disconnect
+finishes. A cache miss rebuilds the same safe snapshot before reading values.
+
+The full strided layout is checked against the declared storage before a range
+is read. Only uncompressed ZIP storage members support random range preview.
+Supported scalar decoding includes bool, fixed-width integers,
+float16/bfloat16/float32/float64, and complex64/complex128. The value tree
+remains capped at 50,000 nodes and depth 64. Legacy pickle checkpoints remain
+identified but unsupported. The central directory is capped at 16 MiB,
 checkpoint source size at 1 TiB, and each SFTP range at 1 MiB.
 
 ## Delete and Download Tasks
