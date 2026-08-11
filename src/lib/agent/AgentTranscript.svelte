@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { ArrowUp, Pencil, X } from "lucide-svelte";
   import AgentChangeGroup from "./AgentChangeGroup.svelte";
   import AgentMessageContent from "./AgentMessageContent.svelte";
   import AgentReasoningBlock from "./AgentReasoningBlock.svelte";
@@ -15,6 +16,12 @@
   export let onOpenLiveConversation: (sessionId: string) => void | Promise<void> = () => {};
   export let onCloseHistoryThread: (sessionId: string) => void | Promise<void> = () => {};
   export let onOpenFileLink: (path: string) => void | Promise<void> = () => {};
+  export let onEditUserMessage: (
+    sessionId: string,
+    messageId: string,
+    turnId: string,
+    text: string,
+  ) => boolean | Promise<boolean> = () => false;
 
   type HistoryThread = AgentWorkspaceSession["protocol"]["remoteHistory"]["threads"][number];
   type HistoryMessage =
@@ -36,6 +43,10 @@
   let liveChatBlocks = buildAgentTranscriptBlocks<LiveMessage>([]);
   let historyDropdownOpen = false;
   let detailView = false;
+  let editingMessageId = "";
+  let editingText = "";
+  let editingSubmitting = false;
+  let editingTextarea: HTMLTextAreaElement | null = null;
 
   $: chatScrollKey = session
     ? `${session.sessionId}:${session.protocol.chatMessages.map((message) => `${message.messageId}:${message.text.length}:${message.tool?.body.length ?? 0}:${message.status}`).join("|")}:${session.protocol.reasoningBlocks.map((block) => `${block.itemId}:${block.text.length}:${block.status}`).join("|")}`
@@ -156,6 +167,79 @@
     }
 
     return "complete";
+  }
+
+  function canEditUserMessage(message: LiveMessage) {
+    return Boolean(
+      session
+      && message.role === "user"
+      && message.turnId
+      && session.status === "running"
+      && session.protocol.status === "threadReady"
+      && !session.protocol.pendingEdit
+      && !session.protocol.pendingResumeTurn
+      && !session.protocol.activeTurnRequestId,
+    );
+  }
+
+  async function startEditing(message: LiveMessage) {
+    if (!canEditUserMessage(message)) {
+      return;
+    }
+
+    editingMessageId = message.messageId;
+    editingText = message.text;
+    editingSubmitting = false;
+    await tick();
+    editingTextarea?.focus();
+    editingTextarea?.setSelectionRange(editingText.length, editingText.length);
+  }
+
+  function cancelEditing() {
+    if (editingSubmitting) {
+      return;
+    }
+
+    editingMessageId = "";
+    editingText = "";
+  }
+
+  async function submitEditing(message: LiveMessage) {
+    if (
+      editingSubmitting
+      || !session
+      || editingMessageId !== message.messageId
+      || !canEditUserMessage(message)
+      || !editingText.trim()
+    ) {
+      return;
+    }
+
+    editingSubmitting = true;
+    const submitted = await onEditUserMessage(
+      session.sessionId,
+      message.messageId,
+      message.turnId ?? "",
+      editingText.trim(),
+    );
+    editingSubmitting = false;
+    if (submitted) {
+      editingMessageId = "";
+      editingText = "";
+    }
+  }
+
+  function handleEditKeydown(event: KeyboardEvent, message: LiveMessage) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelEditing();
+      return;
+    }
+
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      void submitEditing(message);
+    }
   }
 
   function isSelectedHistoryThread(thread: HistoryThread) {
@@ -374,18 +458,66 @@
                 />
               {:else}
                 <article class="agent-chat-message" class:user={block.message.role === "user"} class:assistant={block.message.role === "assistant"} class:failed={block.message.status === "failed"}>
-                  <header>
-                    <span>{block.message.role === "user" ? "You" : block.message.role === "assistant" ? "Codex" : "System"}</span>
-                    {#if block.message.status === "streaming"}
-                      <small>running</small>
-                    {:else if block.message.status === "failed"}
-                      <small>failed</small>
+                  {#if editingMessageId === block.message.messageId}
+                    <div class="agent-user-edit">
+                      <textarea
+                        bind:this={editingTextarea}
+                        bind:value={editingText}
+                        rows="4"
+                        aria-label="Edit Codex prompt"
+                        disabled={editingSubmitting}
+                        onkeydown={(event) => handleEditKeydown(event, block.message)}
+                      ></textarea>
+                      <div class="agent-user-edit-actions">
+                        <button
+                          class="agent-user-edit-cancel"
+                          type="button"
+                          title="Cancel edit"
+                          disabled={editingSubmitting}
+                          onclick={cancelEditing}
+                        >
+                          <X size={14} />
+                          <span>Cancel</span>
+                        </button>
+                        <button
+                          class="agent-user-edit-submit"
+                          type="button"
+                          title="Run edited prompt"
+                          disabled={editingSubmitting || !editingText.trim()}
+                          onclick={() => void submitEditing(block.message)}
+                        >
+                          <ArrowUp size={14} />
+                          <span>{editingSubmitting ? "Running" : "Run"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  {:else}
+                    <header>
+                      <span>{block.message.role === "user" ? "You" : block.message.role === "assistant" ? "Codex" : "System"}</span>
+                      {#if block.message.status === "streaming"}
+                        <small>running</small>
+                      {:else if block.message.status === "failed"}
+                        <small>failed</small>
+                      {/if}
+                    </header>
+                    <AgentMessageContent
+                      text={block.message.text}
+                      onOpenFileLink={onOpenFileLink}
+                    />
+                    {#if canEditUserMessage(block.message)}
+                      <div class="agent-user-message-footer">
+                        <button
+                          class="agent-user-edit-button"
+                          type="button"
+                          title="Edit message"
+                          aria-label="Edit message"
+                          onclick={() => void startEditing(block.message)}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      </div>
                     {/if}
-                  </header>
-                  <AgentMessageContent
-                    text={block.message.text}
-                    onOpenFileLink={onOpenFileLink}
-                  />
+                  {/if}
                 </article>
               {/if}
             {/each}

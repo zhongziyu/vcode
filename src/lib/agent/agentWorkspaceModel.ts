@@ -132,6 +132,7 @@ export type AgentChatMessage = {
   role: AgentChatRole;
   text: string;
   status: AgentChatMessageStatus;
+  turnId?: string;
   tool?: AgentChatTool;
 };
 
@@ -154,6 +155,18 @@ export type AgentPendingResumeTurn = {
   threadId: string;
   text: string;
   resumeRequestId: number;
+};
+
+export type AgentPendingEditStatus = "forking" | "readyToSend";
+
+export type AgentPendingEdit = {
+  status: AgentPendingEditStatus;
+  sourceThreadId: string;
+  targetMessageId: string;
+  targetTurnId: string;
+  text: string;
+  forkRequestId: number;
+  forkedThreadId: string;
 };
 
 export type AgentRemoteHistoryStatus = "idle" | "loading" | "ready" | "failed";
@@ -207,6 +220,7 @@ export type AgentProtocolState = {
   initializeRequestId: number;
   threadStartRequestId: number;
   threadResumeRequestId: number;
+  pendingEdit: AgentPendingEdit | null;
   nextRequestId: number;
   nextMessageSerial: number;
   nextChatMessageSerial: number;
@@ -326,6 +340,7 @@ export function createAgentProtocolState(
     initializeRequestId: 0,
     threadStartRequestId: 0,
     threadResumeRequestId: 0,
+    pendingEdit: null,
     nextRequestId: 1,
     nextMessageSerial: 1,
     nextChatMessageSerial: 1,
@@ -596,6 +611,8 @@ export function resolveAgentProtocolFailure(
       ...session.protocol,
       status: "failed",
       message,
+      pendingEdit: null,
+      pendingResumeTurn: null,
     },
   }));
 }
@@ -794,6 +811,68 @@ export function beginAgentTurnInterrupt(
       interruptRequestId,
     },
   }));
+}
+
+export function beginAgentEdit(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  sourceThreadId: string,
+  targetMessageId: string,
+  targetTurnId: string,
+  text: string,
+  forkRequestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    conversationView: "liveThread",
+    hasLiveThreadEntry: true,
+    protocol: {
+      ...session.protocol,
+      status: "startingThread",
+      message: "Forking Codex conversation",
+      threadId: sourceThreadId,
+      activeTurnId: "",
+      activeTurnRequestId: 0,
+      threadResumeRequestId: 0,
+      pendingEdit: {
+        status: "forking",
+        sourceThreadId,
+        targetMessageId,
+        targetTurnId,
+        text,
+        forkRequestId,
+        forkedThreadId: "",
+      },
+    },
+  }));
+}
+
+export function beginAgentPendingEditTurn(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  turnRequestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => {
+    const pending = session.protocol.pendingEdit;
+    if (!pending || pending.status !== "readyToSend") {
+      return session;
+    }
+
+    return {
+      ...session,
+      protocol: {
+        ...session.protocol,
+        status: "turnRunning",
+        message: "Codex is responding",
+        threadId: pending.forkedThreadId,
+        activeTurnId: "",
+        activeTurnRequestId: turnRequestId,
+        interruptRequestId: 0,
+        reasoningBlocks: [],
+        pendingEdit: null,
+      },
+    };
+  });
 }
 
 export function openAgentLiveConversation(
@@ -1301,6 +1380,15 @@ function applyParsedProtocolMessage(
       };
     }
 
+    if (isThreadForkResponse(protocol, message)) {
+      return {
+        ...protocol,
+        status: "failed",
+        message: `Could not edit Codex message: ${errorMessage}`,
+        pendingEdit: null,
+      };
+    }
+
     if (
       message.kind === "response"
       && protocol.interruptRequestId > 0
@@ -1525,6 +1613,10 @@ function applyParsedProtocolMessage(
   }
 
   const threadId = codexThreadIdFromMessage(message);
+  if (threadId && isThreadForkResponse(withReasoning, message)) {
+    return readyAgentPendingEdit(withReasoning, threadId);
+  }
+
   if (threadId && isThreadReadyMessage(nextProtocol, message)) {
     const effectiveThreadSettings = codexThreadRuntimeSettingsFromMessage(message)
       ?? nextProtocol.effectiveThreadSettings;
@@ -1550,8 +1642,9 @@ function applyParsedProtocolMessage(
 
   const turnId = codexTurnIdFromMessage(message);
   if (turnId && nextProtocol.activeTurnRequestId > 0) {
+    const turnTagged = attachActiveTurnId(withReasoning, turnId);
     return {
-      ...withReasoning,
+      ...turnTagged,
       status: nextProtocol.status === "turnStopping" ? "turnStopping" : "turnRunning",
       message: nextProtocol.status === "turnStopping" ? "Stopping Codex" : "Codex is responding",
       activeTurnId: turnId,
@@ -1622,6 +1715,7 @@ function appendChatMessage(
   role: AgentChatRole,
   text: string,
   status: AgentChatMessageStatus,
+  turnId = "",
 ): AgentProtocolState {
   const serial = protocol.nextChatMessageSerial;
   const message: AgentChatMessage = {
@@ -1629,6 +1723,7 @@ function appendChatMessage(
     role,
     text,
     status,
+    ...(turnId ? { turnId } : {}),
   };
 
   return {
@@ -1812,6 +1907,78 @@ function promoteHistoryThreadToLiveProtocol(
   };
 }
 
+function readyAgentPendingEdit(
+  protocol: AgentProtocolState,
+  forkedThreadId: string,
+): AgentProtocolState {
+  const pending = protocol.pendingEdit;
+  if (!pending) {
+    return protocol;
+  }
+
+  const targetIndex = protocol.chatMessages.findIndex(
+    (message) => message.messageId === pending.targetMessageId,
+  );
+  const prefix = targetIndex >= 0
+    ? protocol.chatMessages.slice(0, targetIndex)
+    : protocol.chatMessages;
+  const userMessage: AgentChatMessage = {
+    messageId: `chat-${protocol.nextChatMessageSerial}`,
+    role: "user",
+    text: pending.text,
+    status: "complete",
+  };
+
+  return {
+    ...protocol,
+    status: "threadReady",
+    message: "Codex thread ready",
+    threadId: forkedThreadId,
+    activeTurnId: "",
+    activeTurnRequestId: 0,
+    interruptRequestId: 0,
+    threadResumeRequestId: 0,
+    reasoningBlocks: [],
+    nextChatMessageSerial: protocol.nextChatMessageSerial + 1,
+    chatMessages: trimChatMessages([...prefix, userMessage]),
+    assistantMessagesByItemId: {},
+    pendingEdit: {
+      ...pending,
+      status: "readyToSend",
+      forkedThreadId,
+    },
+    remoteHistory: {
+      ...protocol.remoteHistory,
+      selected: createAgentRemoteHistorySelectionState(),
+    },
+  };
+}
+
+function attachActiveTurnId(
+  protocol: AgentProtocolState,
+  turnId: string,
+): AgentProtocolState {
+  let targetIndex = -1;
+  for (let index = protocol.chatMessages.length - 1; index >= 0; index -= 1) {
+    const message = protocol.chatMessages[index];
+    if (message.role === "user" && !message.turnId) {
+      targetIndex = index;
+      break;
+    }
+  }
+
+  if (targetIndex < 0) {
+    return protocol;
+  }
+
+  return {
+    ...protocol,
+    chatMessages: protocol.chatMessages.map((message, index) => (
+      index === targetIndex ? { ...message, turnId } : message
+    )),
+  };
+}
+
 function historyChatMessagesFromRemoteMessages(
   messages: CodexThreadHistoryMessage[],
 ): AgentChatMessage[] {
@@ -1968,6 +2135,18 @@ function isThreadResumeResponse(
     message.kind === "response"
     && protocol.threadResumeRequestId > 0
     && String(message.id) === String(protocol.threadResumeRequestId)
+  );
+}
+
+function isThreadForkResponse(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+): boolean {
+  return (
+    message.kind === "response"
+    && protocol.pendingEdit?.status === "forking"
+    && protocol.pendingEdit.forkRequestId > 0
+    && String(message.id) === String(protocol.pendingEdit.forkRequestId)
   );
 }
 

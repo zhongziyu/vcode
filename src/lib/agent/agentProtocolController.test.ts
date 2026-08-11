@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSnapshot } from "../api/api";
 import {
+  appendAgentSessionOutput,
   createAgentWorkspaceSession,
   createAgentWorkspaceState,
   resolveAgentSessionStarted,
@@ -302,6 +303,123 @@ describe("agentProtocolController", () => {
       params: { threadId: "thread-history" },
     });
     expect(app.workspace.sessionsById["agent-1"].protocol.pendingResumeTurn).toBeNull();
+  });
+
+  it("forks before an edited user turn and starts the edited prompt on the fork", async () => {
+    const app = harness();
+    app.workspace = withProtocol(app.workspace, {
+      status: "threadReady",
+      threadId: "thread-original",
+      chatMessages: [
+        {
+          messageId: "chat-1",
+          role: "user",
+          text: "old prompt",
+          status: "complete",
+          turnId: "turn-old",
+        },
+        {
+          messageId: "chat-2",
+          role: "assistant",
+          text: "old answer",
+          status: "complete",
+        },
+      ],
+    });
+
+    expect(await app.controller.editUserMessage(
+      "agent-1",
+      "chat-1",
+      "turn-old",
+      "edited prompt",
+    )).toBe(true);
+    expect(parsedWrites(app)[0]).toMatchObject({
+      id: 1,
+      method: "thread/fork",
+      params: {
+        threadId: "thread-original",
+        beforeTurnId: "turn-old",
+        excludeTurns: true,
+      },
+    });
+
+    app.workspace = appendAgentSessionOutput(app.workspace, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: JSON.stringify({
+        id: 1,
+        result: { thread: { id: "thread-edited" } },
+      }) + "\n",
+    });
+    app.controller.handleOutputApplied("agent-1", 0);
+    await flushPromises();
+
+    expect(parsedWrites(app).map((message) => message.method)).toEqual([
+      "thread/fork",
+      "turn/start",
+    ]);
+    expect(parsedWrites(app)[1]).toMatchObject({
+      id: 2,
+      method: "turn/start",
+      params: {
+        threadId: "thread-edited",
+        input: [{ type: "text", text: "edited prompt" }],
+      },
+    });
+    expect(app.workspace.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "turnRunning",
+      threadId: "thread-edited",
+      pendingEdit: null,
+      chatMessages: [{
+        role: "user",
+        text: "edited prompt",
+      }],
+    });
+  });
+
+  it("rejects editing without a turn id or non-empty text", async () => {
+    const app = harness();
+    app.workspace = withProtocol(app.workspace, {
+      status: "threadReady",
+      threadId: "thread-1",
+    });
+
+    expect(await app.controller.editUserMessage("agent-1", "chat-1", "", "hello")).toBe(false);
+    expect(await app.controller.editUserMessage("agent-1", "chat-1", "turn-1", "  ")).toBe(false);
+    expect(app.writes).toEqual([]);
+  });
+
+  it("clears a failed edit fork without leaving a pending edit", async () => {
+    const app = harness();
+    app.workspace = withProtocol(app.workspace, {
+      status: "threadReady",
+      threadId: "thread-1",
+      chatMessages: [{
+        messageId: "chat-1",
+        role: "user",
+        text: "prompt",
+        status: "complete",
+        turnId: "turn-1",
+      }],
+    });
+
+    expect(await app.controller.editUserMessage("agent-1", "chat-1", "turn-1", "changed")).toBe(true);
+    app.workspace = appendAgentSessionOutput(app.workspace, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: JSON.stringify({
+        id: 1,
+        error: { code: -32602, message: "fork refused" },
+      }) + "\n",
+    });
+
+    expect(app.workspace.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "failed",
+      message: "Could not edit Codex message: fork refused",
+      pendingEdit: null,
+    });
   });
 
   it("loads history and models once when their state is idle", async () => {

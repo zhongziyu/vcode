@@ -1202,6 +1202,7 @@
         onOpenLiveConversation={agentProtocolController.openLiveConversation}
         onCloseHistoryThread={agentProtocolController.closeHistoryThread}
         onOpenFileLink={fileOpenController.openAgentFileLink}
+        onEditUserMessage={agentProtocolController.editUserMessage}
       />
     {/if}
   </section>

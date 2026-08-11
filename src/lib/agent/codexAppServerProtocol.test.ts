@@ -23,6 +23,7 @@ import {
   createCodexInitializeRequest,
   createCodexModelListRequest,
   createCodexThreadListRequest,
+  createCodexThreadForkRequest,
   createCodexThreadReadRequest,
   createCodexThreadResumeRequest,
   createCodexThreadStartRequest,
@@ -120,6 +121,36 @@ describe("codexAppServerProtocol", () => {
         serviceName: "vcode",
         config: {
           model_reasoning_effort: "ultra",
+        },
+      },
+    });
+  });
+
+  it("forks a thread before the edited turn with the active settings", () => {
+    expect(
+      createCodexThreadForkRequest(
+        8,
+        "thread-original",
+        codexThreadStartSettingsForProfile("approve", {
+          model: "gpt-5.5",
+          reasoningEffort: "medium",
+        }),
+        { beforeTurnId: "turn-edited" },
+      ),
+    ).toEqual({
+      id: 8,
+      method: "thread/fork",
+      params: {
+        threadId: "thread-original",
+        beforeTurnId: "turn-edited",
+        excludeTurns: true,
+        approvalPolicy: "on-request",
+        approvalsReviewer: "auto_review",
+        sandbox: "workspace-write",
+        model: "gpt-5.5",
+        personality: "pragmatic",
+        config: {
+          model_reasoning_effort: "medium",
         },
       },
     });

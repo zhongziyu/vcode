@@ -2,6 +2,8 @@ import {
   appendAgentProtocolOutbound,
   beginAgentHistoryThreadResume,
   beginAgentHistoryThreadTurn,
+  beginAgentEdit,
+  beginAgentPendingEditTurn,
   beginAgentModelList,
   beginAgentPendingResumeTurn,
   beginAgentProtocolBootstrap,
@@ -23,6 +25,7 @@ import {
   createCodexInitializeRequest,
   createCodexModelListRequest,
   createCodexThreadListRequest,
+  createCodexThreadForkRequest,
   createCodexThreadResumeRequest,
   createCodexThreadStartRequest,
   createCodexTurnInterruptRequest,
@@ -264,6 +267,99 @@ export function createAgentProtocolController(
     );
   }
 
+  async function editUserMessage(
+    sessionId: string,
+    messageId: string,
+    turnId: string,
+    text: string,
+  ) {
+    const session = getWorkspace().sessionsById[sessionId];
+    const editedText = text.trim();
+    if (!session || !session.backendAgentId) {
+      options.setStatus("Codex app-server is not ready");
+      return false;
+    }
+    if (!session.protocol.threadId || session.protocol.status !== "threadReady") {
+      options.setStatus(session.protocol.message || "Codex thread is not ready");
+      return false;
+    }
+    if (!messageId || !turnId || !editedText) {
+      options.setStatus("A non-empty Codex message and turn are required");
+      return false;
+    }
+    const targetMessage = session.protocol.chatMessages.find(
+      (message) => message.messageId === messageId,
+    );
+    if (
+      !targetMessage
+      || targetMessage.role !== "user"
+      || targetMessage.turnId !== turnId
+    ) {
+      options.setStatus("The Codex message is no longer available for editing");
+      return false;
+    }
+    if (session.protocol.pendingEdit || session.protocol.pendingResumeTurn) {
+      options.setStatus("Codex is already changing this conversation");
+      return false;
+    }
+
+    const forkRequestId = reserveRequestId(sessionId);
+    if (!forkRequestId) {
+      return false;
+    }
+    setWorkspace(beginAgentEdit(
+      getWorkspace(),
+      sessionId,
+      session.protocol.threadId,
+      messageId,
+      turnId,
+      editedText,
+      forkRequestId,
+    ));
+    options.setStatus("Forking Codex conversation");
+    return sendRpc(
+      sessionId,
+      session.backendAgentId,
+      createCodexThreadForkRequest(
+        forkRequestId,
+        session.protocol.threadId,
+        options.getThreadSettings(),
+        { beforeTurnId: turnId },
+      ),
+    );
+  }
+
+  async function sendReadyEditedPrompt(sessionId: string) {
+    const session = getWorkspace().sessionsById[sessionId];
+    const pending = session?.protocol.pendingEdit ?? null;
+    if (
+      !session
+      || !session.backendAgentId
+      || !pending
+      || pending.status !== "readyToSend"
+      || !pending.forkedThreadId
+    ) {
+      return false;
+    }
+
+    const turnStartId = reserveRequestId(sessionId);
+    if (!turnStartId) {
+      return false;
+    }
+    setWorkspace(beginAgentPendingEditTurn(getWorkspace(), sessionId, turnStartId));
+    options.setStatus("Codex is responding");
+    return sendRpc(
+      sessionId,
+      session.backendAgentId,
+      createCodexTurnStartRequest(
+        turnStartId,
+        pending.forkedThreadId,
+        pending.text,
+        options.getThreadSettings(),
+      ),
+    );
+  }
+
   async function interruptTurn(sessionId: string) {
     const session = getWorkspace().sessionsById[sessionId];
     if (
@@ -480,6 +576,10 @@ export function createAgentProtocolController(
 
   function handleOutputApplied(sessionId: string, previousCompletedTurnCount: number) {
     const nextSession = getWorkspace().sessionsById[sessionId];
+    if (nextSession?.protocol.pendingEdit?.status === "readyToSend") {
+      void sendReadyEditedPrompt(sessionId);
+      return;
+    }
     if (nextSession?.protocol.pendingResumeTurn?.status === "readyToSend") {
       void sendReadyResumePrompt(sessionId);
     }
@@ -538,6 +638,8 @@ export function createAgentProtocolController(
     sendRpc,
     sendPrompt,
     sendReadyResumePrompt,
+    editUserMessage,
+    sendReadyEditedPrompt,
     interruptTurn,
     refreshHistory,
     refreshHistoryIfIdle,

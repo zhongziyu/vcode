@@ -133,6 +133,11 @@ export type CodexThreadResumeRequestOptions = {
   initialTurnsItemsView?: "notLoaded" | "summary" | "full";
 };
 
+export type CodexThreadForkRequestOptions = {
+  beforeTurnId?: string;
+  lastTurnId?: string;
+};
+
 export type CodexThreadSummary = {
   id: string;
   name: string | null;
@@ -369,6 +374,41 @@ export function createCodexThreadResumeRequest(
   return {
     id,
     method: "thread/resume",
+    params,
+  };
+}
+
+export function createCodexThreadForkRequest(
+  id: CodexRpcId,
+  threadId: string,
+  settings: CodexThreadStartSettings = codexThreadStartSettingsForProfile(),
+  options: CodexThreadForkRequestOptions = {},
+): CodexRpcRequest {
+  const params: Record<string, unknown> = {
+    threadId,
+    excludeTurns: true,
+    approvalPolicy: settings.approvalPolicy,
+    approvalsReviewer: settings.approvalsReviewer,
+    sandbox: settings.sandbox,
+    personality: "pragmatic",
+    config: {
+      model_reasoning_effort: settings.reasoningEffort,
+    },
+  };
+
+  if (settings.model) {
+    params.model = settings.model;
+  }
+  if (options.beforeTurnId) {
+    params.beforeTurnId = options.beforeTurnId;
+  }
+  if (options.lastTurnId) {
+    params.lastTurnId = options.lastTurnId;
+  }
+
+  return {
+    id,
+    method: "thread/fork",
     params,
   };
 }

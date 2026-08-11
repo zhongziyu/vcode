@@ -372,6 +372,7 @@ describe("agentWorkspaceModel", () => {
         role: "user",
         text: "hello",
         status: "complete",
+        turnId: "turn-1",
       },
       {
         messageId: "chat-2",

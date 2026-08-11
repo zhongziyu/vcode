@@ -1220,6 +1220,101 @@ textarea {
   border-color: #6f3a32;
 }
 
+.agent-user-message-footer {
+  display: flex;
+  justify-content: flex-end;
+  min-height: 20px;
+  margin: 4px -2px -3px;
+}
+
+.agent-user-edit-button,
+.agent-user-edit-cancel,
+.agent-user-edit-submit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #858585;
+  font-size: 11px;
+}
+
+.agent-user-edit-button {
+  width: 24px;
+  height: 22px;
+}
+
+.agent-user-edit-button:hover,
+.agent-user-edit-button:focus-visible {
+  border-color: #454545;
+  background: #303030;
+  color: #d4d4d4;
+  outline: none;
+}
+
+.agent-user-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agent-user-edit textarea {
+  width: 100%;
+  min-height: 82px;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 9px;
+  border: 1px solid #007acc;
+  border-radius: 4px;
+  outline: none;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  font: inherit;
+  line-height: 1.48;
+}
+
+.agent-user-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.agent-user-edit-cancel,
+.agent-user-edit-submit {
+  min-height: 26px;
+  padding: 0 8px;
+}
+
+.agent-user-edit-cancel:hover:not(:disabled),
+.agent-user-edit-cancel:focus-visible {
+  border-color: #454545;
+  background: #303030;
+  color: #d4d4d4;
+  outline: none;
+}
+
+.agent-user-edit-submit {
+  border-color: #0e639c;
+  background: #0e639c;
+  color: #ffffff;
+}
+
+.agent-user-edit-submit:hover:not(:disabled),
+.agent-user-edit-submit:focus-visible {
+  background: #1177bb;
+  outline: none;
+}
+
+.agent-user-edit-cancel:disabled,
+.agent-user-edit-submit:disabled,
+.agent-user-edit-button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
 .agent-reasoning-block {
   min-width: 0;
   border-top: 1px solid #333333;

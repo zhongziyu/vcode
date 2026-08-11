@@ -40,6 +40,12 @@
   export let onOpenLiveConversation: (sessionId: string) => void | Promise<void> = () => {};
   export let onCloseHistoryThread: (sessionId: string) => void | Promise<void> = () => {};
   export let onOpenFileLink: (path: string) => void | Promise<void> = () => {};
+  export let onEditUserMessage: (
+    sessionId: string,
+    messageId: string,
+    turnId: string,
+    text: string,
+  ) => boolean | Promise<boolean> = () => false;
 
   let activeSession: AgentWorkspaceSession | null = null;
   let composerText = "";
@@ -146,6 +152,7 @@
         onOpenLiveConversation={onOpenLiveConversation}
         onCloseHistoryThread={onCloseHistoryThread}
         onOpenFileLink={onOpenFileLink}
+        onEditUserMessage={onEditUserMessage}
       />
       <AgentApprovalPrompt
         sessionId={activeSession?.sessionId ?? ""}
