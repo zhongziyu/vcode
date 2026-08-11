@@ -208,8 +208,43 @@ pub struct RemoteTorchValueNode {
     pub shape: Vec<u64>,
     pub stride: Vec<u64>,
     pub storage_key: Option<String>,
+    pub storage_size: Option<u64>,
     pub storage_offset: Option<u64>,
     pub numel: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteTorchTensorPreviewRequest {
+    pub path: RemotePath,
+    pub expected_size: u64,
+    pub expected_mtime_ms: Option<i64>,
+    pub node_id: u32,
+    pub row_axis: usize,
+    pub column_axis: Option<usize>,
+    pub fixed_indices: Vec<u64>,
+    pub start_row: u64,
+    pub max_rows: usize,
+    pub max_columns: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteTorchTensorPreviewResult {
+    pub node_id: u32,
+    pub dtype: String,
+    pub shape: Vec<u64>,
+    pub row_axis: usize,
+    pub column_axis: Option<usize>,
+    pub fixed_indices: Vec<u64>,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub start_row: u64,
+    pub next_row: u64,
+    pub total_rows: u64,
+    pub total_columns: u64,
+    pub has_next: bool,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

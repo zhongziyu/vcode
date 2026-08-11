@@ -91,8 +91,28 @@ export type TorchPreviewRecord = {
   valueNodes: RemoteTorchValueNode[];
   valueTruncated: boolean;
   valueError: string;
+  tensorView: TorchTensorView | null;
   truncated: boolean;
   message: string;
+  error: string;
+};
+
+export type TorchTensorView = {
+  nodeId: number;
+  phase: "loading" | "ready" | "failed";
+  dtype: string;
+  shape: number[];
+  rowAxis: number;
+  columnAxis: number | null;
+  fixedIndices: number[];
+  columns: string[];
+  rows: string[][];
+  startRow: number;
+  nextRow: number;
+  totalRows: number;
+  totalColumns: number;
+  hasMore: boolean;
+  truncated: boolean;
   error: string;
 };
 

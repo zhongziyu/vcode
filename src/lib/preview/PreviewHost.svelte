@@ -14,6 +14,14 @@
     columnAxis: number | null,
     fixedIndices: number[],
   ) => void | Promise<void> = () => {};
+  export let onSelectTensor: (nodeId: number) => void | Promise<void> = () => {};
+  export let onSelectTensorAxes: (
+    nodeId: number,
+    rowAxis: number,
+    columnAxis: number | null,
+    fixedIndices: number[],
+  ) => void | Promise<void> = () => {};
+  export let onLoadMoreTensor: () => void | Promise<void> = () => {};
 </script>
 
 {#if record?.kind === "image"}
@@ -23,7 +31,13 @@
 {:else if record?.kind === "array"}
   <ArrayPreview {record} {onRetry} {onLoadMore} {onSelectAxes} />
 {:else if record?.kind === "torch"}
-  <TorchPreview {record} {onRetry} />
+  <TorchPreview
+    {record}
+    {onRetry}
+    {onSelectTensor}
+    {onSelectTensorAxes}
+    {onLoadMoreTensor}
+  />
 {:else}
   <div class="preview-empty">Preview unavailable</div>
 {/if}

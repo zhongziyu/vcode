@@ -2,10 +2,21 @@
   import { Braces, ChevronDown, ChevronRight, Hash, List, Parentheses, Sigma, Type } from "lucide-svelte";
   import { afterUpdate, onDestroy } from "svelte";
   import type { RemoteTorchValueNode } from "../../api/api";
+  import type { TorchTensorView } from "../previewTypes";
+  import TorchTensorPreview from "./TorchTensorPreview.svelte";
 
   export let nodes: RemoteTorchValueNode[] = [];
   export let path = "";
   export let truncated = false;
+  export let tensorView: TorchTensorView | null = null;
+  export let onSelectTensor: (nodeId: number) => void | Promise<void> = () => {};
+  export let onSelectTensorAxes: (
+    nodeId: number,
+    rowAxis: number,
+    columnAxis: number | null,
+    fixedIndices: number[],
+  ) => void | Promise<void> = () => {};
+  export let onLoadMoreTensor: () => void | Promise<void> = () => {};
 
   const ROW_HEIGHT = 28;
   const OVERSCAN = 10;
@@ -88,8 +99,15 @@
   }
 
   function handleDoubleClick(node: RemoteTorchValueNode) {
-    selectedId = node.id;
+    activate(node);
     toggle(node);
+  }
+
+  function activate(node: RemoteTorchValueNode) {
+    selectedId = node.id;
+    if (node.kind === "tensor") {
+      void onSelectTensor(node.id);
+    }
   }
 
   function syncViewport() {
@@ -157,7 +175,7 @@
             class:selected={row.node.id === selectedId}
             style={rowStyle(visibleStart + index, row.depth)}
             title={row.node.key + ": " + row.node.summary}
-            onclick={() => selectedId = row.node.id}
+            onclick={() => activate(row.node)}
             ondblclick={() => handleDoubleClick(row.node)}
           >
             <span
@@ -207,18 +225,16 @@
         </div>
         <span class="torch-detail-type">{selected.typeName}</span>
       </header>
-      <section class="torch-detail-content">
+      <section class="torch-detail-content" class:tensor-content={selected.kind === "tensor"}>
         <h2>{titleFor(selected)}</h2>
         {#if selected.kind === "tensor"}
-          <dl class="torch-tensor-meta">
-            <div><dt>dtype</dt><dd>{selected.dtype ?? "unknown"}</dd></div>
-            <div><dt>shape</dt><dd>[{selected.shape.join(", ")}]</dd></div>
-            <div><dt>stride</dt><dd>[{selected.stride.join(", ")}]</dd></div>
-            <div><dt>elements</dt><dd>{selected.numel?.toLocaleString() ?? "unknown"}</dd></div>
-            <div><dt>storage</dt><dd>{selected.storageKey ?? "unknown"}</dd></div>
-            <div><dt>offset</dt><dd>{selected.storageOffset ?? 0}</dd></div>
-          </dl>
-          <div class="torch-tensor-placeholder">Tensor values are not loaded in metadata view.</div>
+          <TorchTensorPreview
+            node={selected}
+            view={tensorView}
+            {onSelectTensor}
+            onSelectAxes={onSelectTensorAxes}
+            onLoadMore={onLoadMoreTensor}
+          />
         {:else if selected.childCount > 0}
           <div class="torch-container-summary">
             <strong>{selected.summary}</strong>
@@ -255,15 +271,11 @@
   .torch-breadcrumb span { overflow:hidden; text-overflow:ellipsis; }
   .torch-detail-type { flex:0 0 auto; color:#9d9d9d; font-size:11px; }
   .torch-detail-content { min-width:0; min-height:0; overflow:auto; padding:18px 22px; }
+  .torch-detail-content.tensor-content { display:grid; grid-template-rows:auto minmax(0,1fr); overflow:hidden; }
   .torch-detail-content h2 { margin:0 0 18px; color:#eee; font-size:16px; font-weight:500; }
   .torch-scalar-value { margin:0; padding:12px; overflow:auto; border:1px solid #333; color:#e8e8e8; background:#181818; font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
   .torch-container-summary { display:flex; flex-direction:column; gap:7px; color:#9d9d9d; font-size:12px; }
   .torch-container-summary strong { color:#d4d4d4; font-weight:500; }
-  .torch-tensor-meta { display:grid; grid-template-columns:repeat(2,minmax(180px,1fr)); gap:1px; max-width:720px; margin:0; border:1px solid #333; background:#333; }
-  .torch-tensor-meta div { display:grid; grid-template-columns:76px minmax(0,1fr); padding:8px 10px; background:#202020; }
-  .torch-tensor-meta dt { color:#9d9d9d; }
-  .torch-tensor-meta dd { min-width:0; margin:0; overflow:hidden; color:#d4d4d4; font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; text-overflow:ellipsis; white-space:nowrap; }
-  .torch-tensor-placeholder { margin-top:12px; color:#858585; font-size:11px; }
   .torch-detail-empty { grid-row:1/-1; display:flex; align-items:center; justify-content:center; color:#858585; }
-  @media (max-width:720px) { .torch-value-viewer { grid-template-columns:minmax(180px,45%) minmax(0,1fr); } .torch-tensor-meta { grid-template-columns:1fr; } }
+  @media (max-width:720px) { .torch-value-viewer { grid-template-columns:minmax(180px,45%) minmax(0,1fr); } }
 </style>

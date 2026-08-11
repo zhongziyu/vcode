@@ -354,6 +354,7 @@ export type RemoteTorchValueNode = {
   shape: number[];
   stride: number[];
   storageKey: string | null;
+  storageSize: number | null;
   storageOffset: number | null;
   numel: number | null;
 };
@@ -370,6 +371,36 @@ export type RemoteTorchPreviewResult = {
   valueError: string | null;
   truncated: boolean;
   message: string;
+};
+
+export type RemoteTorchTensorPreviewRequest = {
+  path: { raw: string };
+  expectedSize: number;
+  expectedMtimeMs: number | null;
+  nodeId: number;
+  rowAxis: number;
+  columnAxis: number | null;
+  fixedIndices: number[];
+  startRow: number;
+  maxRows: number;
+  maxColumns: number;
+};
+
+export type RemoteTorchTensorPreviewResult = {
+  nodeId: number;
+  dtype: string;
+  shape: number[];
+  rowAxis: number;
+  columnAxis: number | null;
+  fixedIndices: number[];
+  columns: string[];
+  rows: string[][];
+  startRow: number;
+  nextRow: number;
+  totalRows: number;
+  totalColumns: number;
+  hasNext: boolean;
+  truncated: boolean;
 };
 
 export type SaveRequest = {
@@ -578,6 +609,16 @@ export async function readTorchPreview(
   request: RemoteTorchPreviewRequest,
 ): Promise<RemoteTorchPreviewResult> {
   return invoke<RemoteTorchPreviewResult>("read_torch_preview", { connectionId, request });
+}
+
+export async function readTorchTensorPreview(
+  connectionId: string,
+  request: RemoteTorchTensorPreviewRequest,
+): Promise<RemoteTorchTensorPreviewResult> {
+  return invoke<RemoteTorchTensorPreviewResult>("read_torch_tensor_preview", {
+    connectionId,
+    request,
+  });
 }
 
 export async function statPath(connectionId: string, path: string): Promise<RemoteMetadata> {

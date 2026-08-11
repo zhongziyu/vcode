@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use crate::remote_fs::russh_backend::{read_remote_byte_range, stat_path};
 use crate::remote_fs::torch_pickle::parse_pickle_tree;
 use crate::remote_fs::types::{
     RemoteByteRangeRequest, RemoteMetadata, RemotePath, RemoteTorchPreviewRequest,
-    RemoteTorchPreviewResult,
+    RemoteTorchPreviewResult, RemoteTorchTensorPreviewRequest, RemoteTorchTensorPreviewResult,
 };
 
 const MAX_TORCH_FILE_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
@@ -21,6 +22,10 @@ const MAX_ENTRY_NAME_BYTES: usize = 4096;
 const ZIP_RANGE_BYTES: u64 = 1024 * 1024;
 const MAX_PICKLE_COMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PICKLE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_TENSOR_PAGE_BYTES: u64 = 1024 * 1024;
+const MAX_TENSOR_ROWS: u64 = 512;
+const MAX_TENSOR_COLUMNS: u64 = 256;
+const MAX_TENSOR_RANK: usize = 32;
 
 const ZIP_LOCAL_HEADER: &[u8; 4] = b"PK\x03\x04";
 const ZIP_CENTRAL_HEADER: &[u8; 4] = b"PK\x01\x02";
@@ -105,6 +110,129 @@ pub async fn read_torch_preview(
     })
 }
 
+pub async fn read_torch_tensor_preview(
+    sftp: &Arc<SftpSession>,
+    request: RemoteTorchTensorPreviewRequest,
+) -> Result<RemoteTorchTensorPreviewResult, CommandError> {
+    let path = request.path.raw.clone();
+    let metadata = stat_path(sftp, &path).await?;
+    let preview_request = RemoteTorchPreviewRequest {
+        path: request.path.clone(),
+        expected_size: request.expected_size,
+        expected_mtime_ms: request.expected_mtime_ms,
+        max_file_bytes: MAX_TORCH_FILE_BYTES,
+    };
+    validate_snapshot(&path, &metadata, &preview_request)?;
+    let directory =
+        read_zip_directory(sftp, &preview_request, &metadata, MAX_TORCH_FILE_BYTES).await?;
+    let pickle_member = directory
+        .pickle_member
+        .as_ref()
+        .ok_or_else(|| torch_error("data.pkl was not found"))?;
+    let pickle = read_zip_member(
+        sftp,
+        &request.path,
+        pickle_member,
+        &metadata,
+        MAX_TORCH_FILE_BYTES,
+    )
+    .await?;
+    let tree = parse_pickle_tree(&pickle)
+        .map_err(|error| torch_error(format!("could not parse data.pkl: {error}")))?;
+    let node = tree
+        .nodes
+        .iter()
+        .find(|node| node.id == request.node_id && node.kind == "tensor")
+        .ok_or_else(|| torch_error("the selected tensor node is not available"))?;
+    let dtype = node
+        .dtype
+        .as_deref()
+        .ok_or_else(|| torch_error("the selected tensor dtype is missing"))?;
+    let storage_key = node
+        .storage_key
+        .as_deref()
+        .ok_or_else(|| torch_error("the selected tensor storage key is missing"))?;
+    let storage_size = node
+        .storage_size
+        .ok_or_else(|| torch_error("the selected tensor storage size is missing"))?;
+    let storage_offset = node
+        .storage_offset
+        .ok_or_else(|| torch_error("the selected tensor storage offset is missing"))?;
+    let member = directory
+        .storage_members
+        .get(storage_key)
+        .ok_or_else(|| torch_error("the selected tensor storage member was not found"))?;
+    if member.compression_method != 0 {
+        return Err(torch_error(
+            "compressed tensor storages do not support range preview",
+        ));
+    }
+    if member.compressed_size != member.uncompressed_size {
+        return Err(torch_error(
+            "uncompressed tensor storage has inconsistent ZIP sizes",
+        ));
+    }
+
+    let item_size = torch_dtype_size(dtype)?;
+    let expected_storage_bytes = storage_size
+        .checked_mul(item_size)
+        .ok_or_else(|| torch_error("tensor storage byte size overflowed"))?;
+    if member.uncompressed_size < expected_storage_bytes {
+        return Err(torch_error(
+            "tensor storage is shorter than data.pkl declares",
+        ));
+    }
+    let selection = build_tensor_selection(
+        &node.shape,
+        &node.stride,
+        storage_offset,
+        &request,
+        storage_size,
+    )?;
+    let page = tensor_page_plan(&selection, &request, item_size)?;
+    let storage_data_offset =
+        zip_member_data_offset(sftp, &request.path, member, &metadata, MAX_TORCH_FILE_BYTES)
+            .await?;
+    let bytes = if page.byte_count == 0 {
+        Vec::new()
+    } else {
+        read_range(
+            sftp,
+            &request.path,
+            storage_data_offset
+                .checked_add(
+                    page.first_element
+                        .checked_mul(item_size)
+                        .ok_or_else(|| torch_error("tensor page byte offset overflowed"))?,
+                )
+                .ok_or_else(|| torch_error("tensor page byte offset overflowed"))?,
+            page.byte_count,
+            &metadata,
+            MAX_TORCH_FILE_BYTES,
+        )
+        .await?
+    };
+    let rows = decode_tensor_page(&bytes, dtype, &selection, &page, item_size)?;
+    Ok(RemoteTorchTensorPreviewResult {
+        node_id: request.node_id,
+        dtype: dtype.to_string(),
+        shape: node.shape.clone(),
+        row_axis: selection.row_axis,
+        column_axis: selection.column_axis,
+        fixed_indices: selection.fixed_indices,
+        columns: (0..page.column_count)
+            .map(|column| column.to_string())
+            .collect(),
+        rows,
+        start_row: page.start_row,
+        next_row: page.start_row + page.row_count,
+        total_rows: selection.total_rows,
+        total_columns: selection.total_columns,
+        has_next: page.start_row + page.row_count < selection.total_rows,
+        truncated: page.column_count < selection.total_columns,
+    })
+}
+
 #[derive(Debug)]
 struct ZipDirectoryLocation {
     offset: u64,
@@ -119,6 +247,7 @@ struct ZipDirectory {
     has_data_pickle: bool,
     archive_root: Option<String>,
     pickle_member: Option<ZipMember>,
+    storage_members: HashMap<String, ZipMember>,
     truncated: bool,
 }
 
@@ -306,6 +435,7 @@ fn parse_central_directory(
     let mut has_data_pickle = false;
     let mut archive_root = None;
     let mut pickle_member = None;
+    let mut storage_members = HashMap::new();
     let entry_limit = declared_entries.min(MAX_ARCHIVE_ENTRIES);
     let mut parsed_entries = 0u64;
     while cursor < data.len() && parsed_entries < entry_limit {
@@ -360,8 +490,27 @@ fn parse_central_directory(
             storage_bytes = storage_bytes
                 .checked_add(uncompressed_size)
                 .ok_or_else(|| torch_error("PyTorch storage bytes overflow"))?;
+            if let Some(key) = storage_key_for_entry(&name) {
+                let previous = storage_members.insert(
+                    key.to_string(),
+                    ZipMember {
+                        compression_method,
+                        compressed_size,
+                        uncompressed_size,
+                        local_header_offset,
+                    },
+                );
+                if previous.is_some() {
+                    return Err(torch_error(
+                        "duplicate tensor storage keys are not supported",
+                    ));
+                }
+            }
         }
         if kind == "metadata" && is_data_pickle(&name) {
+            if pickle_member.is_some() {
+                return Err(torch_error("duplicate data.pkl entries are not supported"));
+            }
             has_data_pickle = true;
             pickle_member = Some(ZipMember {
                 compression_method,
@@ -382,6 +531,7 @@ fn parse_central_directory(
         has_data_pickle,
         archive_root,
         pickle_member,
+        storage_members,
         truncated: declared_entries > MAX_ARCHIVE_ENTRIES || parsed_entries < declared_entries,
     })
 }
@@ -472,6 +622,11 @@ fn is_data_pickle(name: &str) -> bool {
     name == "data.pkl" || name.ends_with("/data.pkl")
 }
 
+fn storage_key_for_entry(name: &str) -> Option<&str> {
+    let (_, key) = name.rsplit_once("/data/")?;
+    (!key.is_empty() && !key.contains('/')).then_some(key)
+}
+
 fn is_pickle_prefix(data: &[u8]) -> bool {
     matches!(data, [0x80, protocol, ..] if *protocol <= 5)
 }
@@ -515,6 +670,276 @@ fn find_end_of_central_directory(data: &[u8]) -> Option<usize> {
         })
 }
 
+#[derive(Debug)]
+struct TensorSelection {
+    row_axis: usize,
+    column_axis: Option<usize>,
+    fixed_indices: Vec<u64>,
+    base_element: u64,
+    row_stride: u64,
+    column_stride: u64,
+    total_rows: u64,
+    total_columns: u64,
+}
+
+struct TensorPagePlan {
+    start_row: u64,
+    row_count: u64,
+    column_count: u64,
+    first_element: u64,
+    byte_count: u64,
+}
+
+fn build_tensor_selection(
+    shape: &[u64],
+    strides: &[u64],
+    storage_offset: u64,
+    request: &RemoteTorchTensorPreviewRequest,
+    storage_size: u64,
+) -> Result<TensorSelection, CommandError> {
+    if shape.len() > MAX_TENSOR_RANK || shape.len() != strides.len() {
+        return Err(torch_error("tensor rank or stride metadata is invalid"));
+    }
+    let rank = shape.len();
+    let row_axis = if rank == 0 { 0 } else { request.row_axis };
+    if rank > 0 && row_axis >= rank {
+        return Err(torch_error("selected tensor row axis is out of bounds"));
+    }
+    let column_axis = match rank {
+        0 | 1 => None,
+        _ => Some(
+            request
+                .column_axis
+                .unwrap_or(if row_axis == 0 { 1 } else { 0 }),
+        ),
+    };
+    if column_axis.is_some_and(|axis| axis >= rank || axis == row_axis) {
+        return Err(torch_error("selected tensor axes must be distinct"));
+    }
+    let mut fixed_indices = if request.fixed_indices.is_empty() {
+        vec![0; rank]
+    } else if request.fixed_indices.len() == rank {
+        request.fixed_indices.clone()
+    } else {
+        return Err(torch_error("fixed indices must match the tensor rank"));
+    };
+    for (axis, (&index, &dimension)) in fixed_indices.iter().zip(shape).enumerate() {
+        if dimension > 0 && index >= dimension {
+            return Err(torch_error(format!(
+                "fixed index {index} is out of bounds for tensor axis {axis}"
+            )));
+        }
+    }
+    if rank > 0 {
+        fixed_indices[row_axis] = 0;
+    }
+    if let Some(axis) = column_axis {
+        fixed_indices[axis] = 0;
+    }
+    let base_element = fixed_indices
+        .iter()
+        .zip(strides)
+        .try_fold(storage_offset, |base, (index, stride)| {
+            base.checked_add(index.checked_mul(*stride)?)
+        })
+        .ok_or_else(|| torch_error("tensor selection offset overflowed"))?;
+    if !shape.contains(&0) {
+        let last_element = shape
+            .iter()
+            .zip(strides)
+            .try_fold(storage_offset, |last, (dimension, stride)| {
+                last.checked_add(dimension.saturating_sub(1).checked_mul(*stride)?)
+            })
+            .ok_or_else(|| torch_error("tensor layout exceeds the storage range"))?;
+        if last_element >= storage_size {
+            return Err(torch_error(
+                "tensor layout exceeds the declared storage size",
+            ));
+        }
+    } else if storage_offset > storage_size {
+        return Err(torch_error(
+            "empty tensor offset exceeds the declared storage size",
+        ));
+    }
+    Ok(TensorSelection {
+        row_axis,
+        column_axis,
+        fixed_indices,
+        base_element,
+        row_stride: if rank == 0 { 0 } else { strides[row_axis] },
+        column_stride: column_axis.map_or(0, |axis| strides[axis]),
+        total_rows: if rank == 0 { 1 } else { shape[row_axis] },
+        total_columns: column_axis.map_or(1, |axis| shape[axis]),
+    })
+}
+
+fn tensor_page_plan(
+    selection: &TensorSelection,
+    request: &RemoteTorchTensorPreviewRequest,
+    item_size: u64,
+) -> Result<TensorPagePlan, CommandError> {
+    if request.start_row > selection.total_rows {
+        return Err(torch_error("tensor page starts past the selected axis"));
+    }
+    let column_count = selection
+        .total_columns
+        .min(request.max_columns.max(1) as u64)
+        .min(MAX_TENSOR_COLUMNS);
+    let mut row_count = selection
+        .total_rows
+        .saturating_sub(request.start_row)
+        .min(request.max_rows.max(1) as u64)
+        .min(MAX_TENSOR_ROWS);
+    if row_count == 0 || column_count == 0 {
+        return Ok(TensorPagePlan {
+            start_row: request.start_row,
+            row_count,
+            column_count,
+            first_element: selection.base_element,
+            byte_count: 0,
+        });
+    }
+    let first_element = selection
+        .base_element
+        .checked_add(
+            request
+                .start_row
+                .checked_mul(selection.row_stride)
+                .ok_or_else(|| torch_error("tensor page row offset overflowed"))?,
+        )
+        .ok_or_else(|| torch_error("tensor page offset overflowed"))?;
+    loop {
+        let last_element = first_element
+            .checked_add(
+                (row_count - 1)
+                    .checked_mul(selection.row_stride)
+                    .ok_or_else(|| torch_error("tensor page row span overflowed"))?,
+            )
+            .and_then(|last| {
+                last.checked_add((column_count - 1).checked_mul(selection.column_stride)?)
+            })
+            .ok_or_else(|| torch_error("tensor page span overflowed"))?;
+        let byte_count = last_element
+            .checked_sub(first_element)
+            .and_then(|span| span.checked_add(1))
+            .and_then(|span| span.checked_mul(item_size))
+            .ok_or_else(|| torch_error("tensor page byte span overflowed"))?;
+        if byte_count <= MAX_TENSOR_PAGE_BYTES {
+            return Ok(TensorPagePlan {
+                start_row: request.start_row,
+                row_count,
+                column_count,
+                first_element,
+                byte_count,
+            });
+        }
+        if row_count == 1 {
+            return Err(torch_error(
+                "selected tensor columns are too sparse for a 1 MiB preview page",
+            ));
+        }
+        row_count = (row_count / 2).max(1);
+    }
+}
+
+fn torch_dtype_size(dtype: &str) -> Result<u64, CommandError> {
+    match dtype {
+        "bool" | "uint8" | "int8" => Ok(1),
+        "float16" | "bfloat16" | "int16" => Ok(2),
+        "float32" | "int32" => Ok(4),
+        "float64" | "int64" | "complex64" => Ok(8),
+        "complex128" => Ok(16),
+        _ => Err(torch_error(format!(
+            "tensor dtype {dtype} is not supported"
+        ))),
+    }
+}
+
+fn decode_tensor_page(
+    bytes: &[u8],
+    dtype: &str,
+    selection: &TensorSelection,
+    page: &TensorPagePlan,
+    item_size: u64,
+) -> Result<Vec<Vec<String>>, CommandError> {
+    if page.row_count == 0 || page.column_count == 0 {
+        return Ok(Vec::new());
+    }
+    if bytes.len() as u64 != page.byte_count {
+        return Err(torch_error("tensor storage page ended early"));
+    }
+    let mut rows = Vec::with_capacity(page.row_count as usize);
+    for row in 0..page.row_count {
+        let mut values = Vec::with_capacity(page.column_count as usize);
+        for column in 0..page.column_count {
+            let relative_element = row
+                .checked_mul(selection.row_stride)
+                .and_then(|offset| offset.checked_add(column.checked_mul(selection.column_stride)?))
+                .ok_or_else(|| torch_error("tensor value index overflowed"))?;
+            let byte_offset = usize::try_from(
+                relative_element
+                    .checked_mul(item_size)
+                    .ok_or_else(|| torch_error("tensor value byte offset overflowed"))?,
+            )
+            .map_err(|_| torch_error("tensor value offset is too large"))?;
+            let byte_count = item_size as usize;
+            let value = bytes
+                .get(byte_offset..byte_offset + byte_count)
+                .ok_or_else(|| torch_error("tensor page did not contain the selected value"))?;
+            values.push(format_torch_value(dtype, value)?);
+        }
+        rows.push(values);
+    }
+    Ok(rows)
+}
+
+fn format_torch_value(dtype: &str, bytes: &[u8]) -> Result<String, CommandError> {
+    let invalid = || torch_error("tensor value byte width is invalid");
+    Ok(match dtype {
+        "bool" => (bytes.first().copied().ok_or_else(invalid)? != 0).to_string(),
+        "uint8" => bytes.first().copied().ok_or_else(invalid)?.to_string(),
+        "int8" => (bytes.first().copied().ok_or_else(invalid)? as i8).to_string(),
+        "int16" => i16::from_le_bytes(bytes.try_into().map_err(|_| invalid())?).to_string(),
+        "int32" => i32::from_le_bytes(bytes.try_into().map_err(|_| invalid())?).to_string(),
+        "int64" => i64::from_le_bytes(bytes.try_into().map_err(|_| invalid())?).to_string(),
+        "float16" => {
+            npyz::half::f16::from_bits(u16::from_le_bytes(bytes.try_into().map_err(|_| invalid())?))
+                .to_f32()
+                .to_string()
+        }
+        "bfloat16" => npyz::half::bf16::from_bits(u16::from_le_bytes(
+            bytes.try_into().map_err(|_| invalid())?,
+        ))
+        .to_f32()
+        .to_string(),
+        "float32" => f32::from_le_bytes(bytes.try_into().map_err(|_| invalid())?).to_string(),
+        "float64" => f64::from_le_bytes(bytes.try_into().map_err(|_| invalid())?).to_string(),
+        "complex64" => {
+            let real = f32::from_le_bytes(bytes[..4].try_into().map_err(|_| invalid())?);
+            let imaginary = f32::from_le_bytes(bytes[4..].try_into().map_err(|_| invalid())?);
+            format_complex_value(real as f64, imaginary as f64)
+        }
+        "complex128" => {
+            let real = f64::from_le_bytes(bytes[..8].try_into().map_err(|_| invalid())?);
+            let imaginary = f64::from_le_bytes(bytes[8..].try_into().map_err(|_| invalid())?);
+            format_complex_value(real, imaginary)
+        }
+        _ => {
+            return Err(torch_error(format!(
+                "tensor dtype {dtype} is not supported"
+            )))
+        }
+    })
+}
+
+fn format_complex_value(real: f64, imaginary: f64) -> String {
+    if imaginary.is_sign_negative() {
+        format!("{real}{imaginary}j")
+    } else {
+        format!("{real}+{imaginary}j")
+    }
+}
+
 async fn read_zip_member(
     sftp: &Arc<SftpSession>,
     path: &RemotePath,
@@ -532,43 +957,7 @@ async fn read_zip_member(
             "data.pkl expanded size exceeds the 64 MiB limit",
         ));
     }
-    let local_header = read_range(
-        sftp,
-        path,
-        member.local_header_offset,
-        30,
-        metadata,
-        max_file_bytes,
-    )
-    .await?;
-    if local_header.len() != 30 || &local_header[..4] != ZIP_LOCAL_HEADER {
-        return Err(torch_error("data.pkl local ZIP header is invalid"));
-    }
-    let flags = read_u16(&local_header, 6)?;
-    if flags & 0x0001 != 0 {
-        return Err(torch_error("encrypted data.pkl entries are not supported"));
-    }
-    if read_u16(&local_header, 8)? != member.compression_method {
-        return Err(torch_error(
-            "data.pkl ZIP compression metadata is inconsistent",
-        ));
-    }
-    let name_length = read_u16(&local_header, 26)? as u64;
-    let extra_length = read_u16(&local_header, 28)? as u64;
-    let data_offset = member
-        .local_header_offset
-        .checked_add(30)
-        .and_then(|offset| offset.checked_add(name_length))
-        .and_then(|offset| offset.checked_add(extra_length))
-        .ok_or_else(|| torch_error("data.pkl ZIP offset overflowed"))?;
-    if data_offset
-        .checked_add(member.compressed_size)
-        .is_none_or(|end| end > metadata.size)
-    {
-        return Err(torch_error(
-            "data.pkl ZIP payload is outside the checkpoint",
-        ));
-    }
+    let data_offset = zip_member_data_offset(sftp, path, member, metadata, max_file_bytes).await?;
     let compressed = read_range_chunked(
         sftp,
         path,
@@ -605,6 +994,51 @@ async fn read_zip_member(
         ));
     }
     Ok(data)
+}
+
+async fn zip_member_data_offset(
+    sftp: &Arc<SftpSession>,
+    path: &RemotePath,
+    member: &ZipMember,
+    metadata: &RemoteMetadata,
+    max_file_bytes: u64,
+) -> Result<u64, CommandError> {
+    let local_header = read_range(
+        sftp,
+        path,
+        member.local_header_offset,
+        30,
+        metadata,
+        max_file_bytes,
+    )
+    .await?;
+    if local_header.len() != 30 || &local_header[..4] != ZIP_LOCAL_HEADER {
+        return Err(torch_error("ZIP member local header is invalid"));
+    }
+    let flags = read_u16(&local_header, 6)?;
+    if flags & 0x0001 != 0 {
+        return Err(torch_error("encrypted ZIP members are not supported"));
+    }
+    if read_u16(&local_header, 8)? != member.compression_method {
+        return Err(torch_error(
+            "ZIP member compression metadata is inconsistent",
+        ));
+    }
+    let name_length = read_u16(&local_header, 26)? as u64;
+    let extra_length = read_u16(&local_header, 28)? as u64;
+    let data_offset = member
+        .local_header_offset
+        .checked_add(30)
+        .and_then(|offset| offset.checked_add(name_length))
+        .and_then(|offset| offset.checked_add(extra_length))
+        .ok_or_else(|| torch_error("ZIP member offset overflowed"))?;
+    if data_offset
+        .checked_add(member.compressed_size)
+        .is_none_or(|end| end > metadata.size)
+    {
+        return Err(torch_error("ZIP member payload is outside the checkpoint"));
+    }
+    Ok(data_offset)
 }
 
 async fn read_range(
@@ -711,9 +1145,28 @@ fn torch_error(message: impl Into<String>) -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::{
-        archive_entry_kind, archive_root_for_entry, find_end_of_central_directory,
-        find_last_signature, is_data_pickle, is_pickle_prefix, sanitize_archive_name,
+        archive_entry_kind, archive_root_for_entry, build_tensor_selection, decode_tensor_page,
+        find_end_of_central_directory, find_last_signature, is_data_pickle, is_pickle_prefix,
+        sanitize_archive_name, tensor_page_plan,
     };
+    use crate::remote_fs::types::{RemotePath, RemoteTorchTensorPreviewRequest};
+
+    fn tensor_request() -> RemoteTorchTensorPreviewRequest {
+        RemoteTorchTensorPreviewRequest {
+            path: RemotePath {
+                raw: "/model.pt".to_string(),
+            },
+            expected_size: 1024,
+            expected_mtime_ms: Some(1),
+            node_id: 7,
+            row_axis: 0,
+            column_axis: Some(1),
+            fixed_indices: vec![0, 0],
+            start_row: 0,
+            max_rows: 512,
+            max_columns: 256,
+        }
+    }
 
     #[test]
     fn classifies_torch_zip_entries_without_reading_pickle() {
@@ -745,5 +1198,41 @@ mod tests {
 
         assert_eq!(find_last_signature(&data, b"PK\x05\x06"), Some(25));
         assert_eq!(find_end_of_central_directory(&data), Some(0));
+    }
+
+    #[test]
+    fn plans_and_decodes_a_contiguous_tensor_page() {
+        let request = tensor_request();
+        let selection = build_tensor_selection(&[2, 3], &[3, 1], 0, &request, 6).unwrap();
+        let page = tensor_page_plan(&selection, &request, 4).unwrap();
+        let bytes = (1..=6)
+            .flat_map(|value| (value as f32).to_le_bytes())
+            .collect::<Vec<_>>();
+        let rows = decode_tensor_page(&bytes, "float32", &selection, &page, 4).unwrap();
+
+        assert_eq!(page.byte_count, 24);
+        assert_eq!(rows, vec![vec!["1", "2", "3"], vec!["4", "5", "6"]]);
+    }
+
+    #[test]
+    fn decodes_a_strided_tensor_view_from_one_bounded_span() {
+        let mut request = tensor_request();
+        request.row_axis = 1;
+        request.column_axis = Some(0);
+        let selection = build_tensor_selection(&[2, 3], &[3, 1], 0, &request, 6).unwrap();
+        let page = tensor_page_plan(&selection, &request, 4).unwrap();
+        let bytes = (1..=6)
+            .flat_map(|value| (value as f32).to_le_bytes())
+            .collect::<Vec<_>>();
+        let rows = decode_tensor_page(&bytes, "float32", &selection, &page, 4).unwrap();
+
+        assert_eq!(rows, vec![vec!["1", "4"], vec!["2", "5"], vec!["3", "6"]]);
+    }
+
+    #[test]
+    fn rejects_tensor_layouts_outside_declared_storage() {
+        let request = tensor_request();
+        let error = build_tensor_selection(&[2, 3], &[4, 1], 0, &request, 6).unwrap_err();
+        assert!(error.to_string().contains("storage size"));
     }
 }

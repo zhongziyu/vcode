@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type { RemoteEntry, RemoteMetadata } from "../api/api";
+import type {
+  RemoteEntry,
+  RemoteMetadata,
+  RemoteTorchTensorPreviewResult,
+} from "../api/api";
 import {
   createFileWorkspaceController,
   createFileWorkspaceState,
@@ -105,14 +109,47 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
         shape: [],
         stride: [],
         storageKey: null,
+        storageSize: null,
         storageOffset: null,
         numel: null,
+      },
+      {
+        id: 1,
+        parentId: 0,
+        key: "weights",
+        kind: "tensor",
+        typeName: "torch.Tensor",
+        summary: "float32 ([2, 2])",
+        childCount: 0,
+        dtype: "float32",
+        shape: [2, 2],
+        stride: [2, 1],
+        storageKey: "0",
+        storageSize: 4,
+        storageOffset: 0,
+        numel: 4,
       },
     ],
     valueTruncated: false,
     valueError: null,
     truncated: false,
     message: "Read-only PyTorch ZIP metadata. data.pkl is intentionally not deserialized",
+  }));
+  const readTorchTensorPreview = vi.fn(async () => ({
+    nodeId: 1,
+    dtype: "float32",
+    shape: [2, 2],
+    rowAxis: 0,
+    columnAxis: 1,
+    fixedIndices: [0, 0],
+    columns: ["0", "1"],
+    rows: [["1", "2"], ["3", "4"]],
+    startRow: 0,
+    nextRow: 2,
+    totalRows: 2,
+    totalColumns: 2,
+    hasNext: false,
+    truncated: false,
   }));
   const createObjectUrl = vi.fn(() => "blob:image-1");
   const revokeObjectUrl = vi.fn();
@@ -131,6 +168,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     readWorkbookPreview,
     readNpyPreview,
     readTorchPreview,
+    readTorchTensorPreview,
     createObjectUrl,
     revokeObjectUrl,
     setStatus: (message) => statuses.push(message),
@@ -148,6 +186,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     readWorkbookPreview,
     readNpyPreview,
     readTorchPreview,
+    readTorchTensorPreview,
     createObjectUrl,
     revokeObjectUrl,
     get fileWorkspace(): FileWorkspaceState {
@@ -376,13 +415,169 @@ describe("previewWorkspaceController", () => {
       archiveRoot: "archive",
       storageCount: 1,
       hasDataPickle: true,
-      valueNodes: [expect.objectContaining({ kind: "dict" })],
+      valueNodes: expect.arrayContaining([expect.objectContaining({ kind: "dict" })]),
     });
     expect(app.readTorchPreview).toHaveBeenCalledWith("conn-1", expect.objectContaining({
       path: { raw: "/work/model.pt" },
       expectedSize: 8,
     }));
     expect(app.previewWorkspace).not.toHaveProperty("bytes");
+  });
+
+  it("loads the selected checkpoint tensor into a local detail view", async () => {
+    const app = harness();
+    await app.controller.openTorch(entry("/work/model.pt"));
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+
+    expect(await app.controller.selectTorchTensor(1, sessionId)).toBe(true);
+
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      kind: "torch",
+      tensorView: {
+        nodeId: 1,
+        phase: "ready",
+        rows: [["1", "2"], ["3", "4"]],
+        nextRow: 2,
+        hasMore: false,
+      },
+    });
+    expect(app.readTorchTensorPreview).toHaveBeenCalledWith(
+      "conn-1",
+      expect.objectContaining({ nodeId: 1, rowAxis: 0, columnAxis: 1 }),
+    );
+  });
+
+  it("appends checkpoint tensor pages without replacing existing rows", async () => {
+    const readTorchTensorPreview = vi.fn(async (_connectionId, request) => request.startRow === 0
+      ? {
+          nodeId: 1,
+          dtype: "float32",
+          shape: [4, 2],
+          rowAxis: 0,
+          columnAxis: 1,
+          fixedIndices: [0, 0],
+          columns: ["0", "1"],
+          rows: [["1", "2"], ["3", "4"]],
+          startRow: 0,
+          nextRow: 2,
+          totalRows: 4,
+          totalColumns: 2,
+          hasNext: true,
+          truncated: false,
+        }
+      : {
+          nodeId: 1,
+          dtype: "float32",
+          shape: [4, 2],
+          rowAxis: 0,
+          columnAxis: 1,
+          fixedIndices: [0, 0],
+          columns: ["0", "1"],
+          rows: [["5", "6"], ["7", "8"]],
+          startRow: 2,
+          nextRow: 4,
+          totalRows: 4,
+          totalColumns: 2,
+          hasNext: false,
+          truncated: false,
+        });
+    const app = harness({ readTorchTensorPreview });
+    await app.controller.openTorch(entry("/work/model.pt"));
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+
+    expect(await app.controller.selectTorchTensor(1, sessionId)).toBe(true);
+    expect(await app.controller.loadMoreTorchTensor(sessionId)).toBe(true);
+
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      phase: "ready",
+      tensorView: {
+        rows: [["1", "2"], ["3", "4"], ["5", "6"], ["7", "8"]],
+        nextRow: 4,
+        hasMore: false,
+      },
+    });
+    expect(readTorchTensorPreview).toHaveBeenNthCalledWith(
+      2,
+      "conn-1",
+      expect.objectContaining({ startRow: 2 }),
+    );
+  });
+
+  it("drops a late tensor page after the display axes change", async () => {
+    const first = deferred<RemoteTorchTensorPreviewResult>();
+    const readTorchTensorPreview = vi.fn(async (_connectionId, request) => {
+      if (request.rowAxis === 0) return first.promise;
+      return {
+        nodeId: 1,
+        dtype: "float32",
+        shape: [2, 2],
+        rowAxis: 1,
+        columnAxis: 0,
+        fixedIndices: [0, 0],
+        columns: ["0", "1"],
+        rows: [["1", "3"], ["2", "4"]],
+        startRow: 0,
+        nextRow: 2,
+        totalRows: 2,
+        totalColumns: 2,
+        hasNext: false,
+        truncated: false,
+      } satisfies RemoteTorchTensorPreviewResult;
+    });
+    const app = harness({ readTorchTensorPreview });
+    await app.controller.openTorch(entry("/work/model.pt"));
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+
+    const initial = app.controller.selectTorchTensor(1, sessionId);
+    await Promise.resolve();
+    expect(await app.controller.selectTorchTensorAxes(1, 1, 0, [0, 0], sessionId)).toBe(true);
+    first.resolve({
+      nodeId: 1,
+      dtype: "float32",
+      shape: [2, 2],
+      rowAxis: 0,
+      columnAxis: 1,
+      fixedIndices: [0, 0],
+      columns: ["0", "1"],
+      rows: [["late", "late"]],
+      startRow: 0,
+      nextRow: 1,
+      totalRows: 2,
+      totalColumns: 2,
+      hasNext: true,
+      truncated: false,
+    });
+
+    expect(await initial).toBe(false);
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      phase: "ready",
+      tensorView: {
+        phase: "ready",
+        rowAxis: 1,
+        columnAxis: 0,
+        rows: [["1", "3"], ["2", "4"]],
+      },
+    });
+  });
+
+  it("keeps checkpoint metadata usable when tensor decoding fails", async () => {
+    const app = harness({
+      readTorchTensorPreview: vi.fn(async () => {
+        throw new Error("compressed tensor storage is unsupported");
+      }),
+    });
+    await app.controller.openTorch(entry("/work/model.pt"));
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+
+    expect(await app.controller.selectTorchTensor(1, sessionId)).toBe(false);
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      kind: "torch",
+      phase: "ready",
+      tensorView: {
+        phase: "failed",
+        error: "compressed tensor storage is unsupported",
+      },
+    });
   });
 
   it("keeps an inspector error when a checkpoint candidate is not a supported archive", async () => {

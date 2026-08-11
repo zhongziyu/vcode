@@ -7,6 +7,8 @@ import type {
   RemoteSnapshotRequest,
   RemoteTorchPreviewRequest,
   RemoteTorchPreviewResult,
+  RemoteTorchTensorPreviewRequest,
+  RemoteTorchTensorPreviewResult,
   RemoteWorkbookPreviewRequest,
   RemoteWorkbookPreviewResult,
 } from "../api/api";
@@ -42,6 +44,8 @@ export const MAX_TORCH_PREVIEW_BYTES = 1024 * 1024 * 1024 * 1024;
 export const NPY_PREVIEW_ROWS = 512;
 export const NPY_PREVIEW_COLUMNS = 256;
 export const MAX_NPY_RETAINED_ROWS = 20_000;
+export const MAX_TORCH_RETAINED_ROWS = 20_000;
+export const MAX_TORCH_RETAINED_CELLS = 1_000_000;
 
 type ArraySelectionRequest = {
   rowAxis: number;
@@ -82,6 +86,10 @@ export type PreviewWorkspaceControllerOptions = {
     connectionId: string,
     request: RemoteTorchPreviewRequest,
   ) => Promise<RemoteTorchPreviewResult>;
+  readTorchTensorPreview: (
+    connectionId: string,
+    request: RemoteTorchTensorPreviewRequest,
+  ) => Promise<RemoteTorchTensorPreviewResult>;
   createObjectUrl: (bytes: Uint8Array, mimeType: ImageMimeType) => string;
   revokeObjectUrl: (objectUrl: string) => void;
   setStatus: (message: string) => void;
@@ -551,6 +559,7 @@ export function createPreviewWorkspaceController(
       valueNodes: [],
       valueTruncated: false,
       valueError: "",
+      tensorView: null,
       truncated: false,
       message: "Reading checkpoint metadata...",
       error: "",
@@ -947,6 +956,226 @@ export function createPreviewWorkspaceController(
     return false;
   }
 
+  async function selectTorchTensor(
+    nodeId: number,
+    sessionId = options.getActiveSessionId(),
+  ) {
+    const record = getWorkspace().recordsBySessionId[sessionId];
+    const node = record?.kind === "torch"
+      ? record.valueNodes.find((candidate) => candidate.id === nodeId && candidate.kind === "tensor")
+      : null;
+    if (!node) {
+      return false;
+    }
+    if (record?.kind === "torch" && record.tensorView?.nodeId === nodeId) {
+      if (record.tensorView.phase !== "failed") {
+        return true;
+      }
+    }
+    const rowAxis = 0;
+    const columnAxis = node.shape.length > 1 ? 1 : null;
+    return loadTorchTensorPage(
+      sessionId,
+      nodeId,
+      rowAxis,
+      columnAxis,
+      node.shape.map(() => 0),
+      0,
+      false,
+    );
+  }
+
+  async function selectTorchTensorAxes(
+    nodeId: number,
+    rowAxis: number,
+    columnAxis: number | null,
+    fixedIndices: number[],
+    sessionId = options.getActiveSessionId(),
+  ) {
+    const record = getWorkspace().recordsBySessionId[sessionId];
+    const node = record?.kind === "torch"
+      ? record.valueNodes.find((candidate) => candidate.id === nodeId && candidate.kind === "tensor")
+      : null;
+    if (
+      !node
+      || (node.shape.length > 0 && (rowAxis < 0 || rowAxis >= node.shape.length))
+      || (node.shape.length > 1 && (
+        columnAxis === null
+        || columnAxis < 0
+        || columnAxis >= node.shape.length
+        || columnAxis === rowAxis
+      ))
+      || (fixedIndices.length !== 0 && fixedIndices.length !== node.shape.length)
+    ) {
+      return false;
+    }
+    const normalized = fixedIndices.length === 0
+      ? node.shape.map(() => 0)
+      : fixedIndices.map((index) => Math.max(0, Math.floor(index)));
+    for (let axis = 0; axis < node.shape.length; axis += 1) {
+      if (axis !== rowAxis && axis !== columnAxis && normalized[axis] >= node.shape[axis]) {
+        return false;
+      }
+    }
+    return loadTorchTensorPage(
+      sessionId,
+      nodeId,
+      rowAxis,
+      columnAxis,
+      normalized,
+      0,
+      false,
+    );
+  }
+
+  async function loadMoreTorchTensor(sessionId = options.getActiveSessionId()) {
+    const record = getWorkspace().recordsBySessionId[sessionId];
+    if (
+      record?.kind !== "torch"
+      || !record.tensorView
+      || record.tensorView.phase !== "ready"
+      || !record.tensorView.hasMore
+    ) {
+      return false;
+    }
+    const view = record.tensorView;
+    return loadTorchTensorPage(
+      sessionId,
+      view.nodeId,
+      view.rowAxis,
+      view.columnAxis,
+      view.fixedIndices,
+      view.nextRow,
+      true,
+    );
+  }
+
+  async function loadTorchTensorPage(
+    sessionId: FileSessionId,
+    nodeId: number,
+    rowAxis: number,
+    columnAxis: number | null,
+    fixedIndices: number[],
+    startRow: number,
+    append: boolean,
+  ) {
+    const connection = options.getConnection();
+    const session = options.getSession(sessionId);
+    const record = getWorkspace().recordsBySessionId[sessionId];
+    if (
+      !connection.connectionId
+      || connection.busy
+      || !session?.path
+      || !session.metadata
+      || record?.kind !== "torch"
+    ) {
+      return false;
+    }
+    const node = record.valueNodes.find((candidate) => candidate.id === nodeId);
+    if (!node || node.kind !== "tensor") {
+      return false;
+    }
+    const displayedColumns = columnAxis === null
+      ? 1
+      : Math.min(node.shape[columnAxis] ?? 1, NPY_PREVIEW_COLUMNS);
+    const retainedRowLimit = Math.min(
+      MAX_TORCH_RETAINED_ROWS,
+      Math.max(1, Math.floor(MAX_TORCH_RETAINED_CELLS / Math.max(displayedColumns, 1))),
+    );
+    if (startRow >= retainedRowLimit) {
+      return false;
+    }
+    const generation = getWorkspace().generation + 1;
+    const previousRows = append && record.tensorView?.nodeId === nodeId
+      ? record.tensorView.rows
+      : [];
+    updateRecord(sessionId, record.requestGeneration, (current) => current.kind === "torch"
+      ? {
+          ...current,
+          requestGeneration: generation,
+          tensorView: {
+            nodeId,
+            phase: "loading",
+            dtype: node.dtype ?? "",
+            shape: node.shape,
+            rowAxis,
+            columnAxis,
+            fixedIndices,
+            columns: append ? current.tensorView?.columns ?? [] : [],
+            rows: previousRows,
+            startRow: append ? current.tensorView?.startRow ?? 0 : 0,
+            nextRow: startRow,
+            totalRows: current.tensorView?.totalRows ?? 0,
+            totalColumns: current.tensorView?.totalColumns ?? 0,
+            hasMore: false,
+            truncated: false,
+            error: "",
+          },
+        }
+      : current);
+    setWorkspace({ ...getWorkspace(), generation });
+    try {
+      const result = await options.readTorchTensorPreview(connection.connectionId, {
+        path: { raw: session.path },
+        expectedSize: session.metadata.size,
+        expectedMtimeMs: session.metadata.mtimeMs,
+        nodeId,
+        rowAxis,
+        columnAxis,
+        fixedIndices,
+        startRow,
+        maxRows: Math.min(NPY_PREVIEW_ROWS, retainedRowLimit - startRow),
+        maxColumns: NPY_PREVIEW_COLUMNS,
+      });
+      if (!isRequestCurrent(sessionId, connection.connectionId, session.path, generation)) {
+        return false;
+      }
+      if (result.nodeId !== nodeId || result.startRow !== startRow) {
+        throw new Error("Tensor preview returned an invalid page");
+      }
+      const rows = append ? [...previousRows, ...result.rows] : result.rows;
+      const reachedRowLimit = result.hasNext && result.nextRow >= retainedRowLimit;
+      updateRecord(sessionId, generation, (current) => current.kind === "torch"
+        ? {
+            ...current,
+            tensorView: {
+              nodeId,
+              phase: "ready",
+              dtype: result.dtype,
+              shape: result.shape,
+              rowAxis: result.rowAxis,
+              columnAxis: result.columnAxis,
+              fixedIndices: result.fixedIndices,
+              columns: result.columns,
+              rows,
+              startRow: append ? current.tensorView?.startRow ?? 0 : result.startRow,
+              nextRow: result.nextRow,
+              totalRows: result.totalRows,
+              totalColumns: result.totalColumns,
+              hasMore: result.hasNext && !reachedRowLimit,
+              truncated: result.truncated || reachedRowLimit,
+              error: "",
+            },
+          }
+        : current);
+      return true;
+    } catch (error) {
+      if (!isRequestCurrent(sessionId, connection.connectionId, session.path, generation)) {
+        return false;
+      }
+      const message = (options.errorMessage ?? commandErrorMessage)(error);
+      updateRecord(sessionId, generation, (current) => current.kind === "torch"
+        ? {
+            ...current,
+            tensorView: current.tensorView
+              ? { ...current.tensorView, phase: "failed", error: message }
+              : null,
+          }
+        : current);
+      return false;
+    }
+  }
+
   function removeSessions(sessionIds: FileSessionId[]) {
     if (sessionIds.length === 0) {
       return;
@@ -1045,6 +1274,9 @@ export function createPreviewWorkspaceController(
     openWorkbook,
     openArray,
     openTorch,
+    selectTorchTensor,
+    selectTorchTensorAxes,
+    loadMoreTorchTensor,
     selectArrayAxes,
     reload,
     loadMore,
@@ -1112,6 +1344,7 @@ function applyTorchResult(
     valueNodes: result.valueNodes,
     valueTruncated: result.valueTruncated,
     valueError: result.valueError ?? "",
+    tensorView: null,
     truncated: result.truncated,
     message: result.message,
     error: "",

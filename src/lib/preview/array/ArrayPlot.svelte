@@ -1,11 +1,12 @@
 <script lang="ts">
   import { afterUpdate, onDestroy, onMount } from "svelte";
-  import type { ArrayPreviewRecord } from "../previewTypes";
+  type PlotData = { columns: string[]; rows: string[][] };
 
-  export let record: ArrayPreviewRecord;
+  export let record: PlotData;
 
   const COLORS = ["#4fc1ff", "#dcdcaa", "#c586c0", "#89d185", "#f48771", "#ce9178", "#9cdcfe", "#b5cea8"];
   const MAX_SERIES = 16;
+  const MAX_PLOT_POINTS = 4096;
   let canvas: HTMLCanvasElement | null = null;
   let host: HTMLDivElement | null = null;
   let observer: ResizeObserver | null = null;
@@ -38,14 +39,26 @@
     const plotWidth = Math.max(1, width - padding.left - padding.right);
     const plotHeight = Math.max(1, height - padding.top - padding.bottom);
     const seriesCount = Math.min(record.columns.length, MAX_SERIES);
+    const sampleStep = Math.max(1, Math.ceil(record.rows.length / MAX_PLOT_POINTS));
+    const sampledRows: number[] = [];
+    for (let row = 0; row < record.rows.length; row += sampleStep) sampledRows.push(row);
+    if (record.rows.length > 0 && sampledRows.at(-1) !== record.rows.length - 1) {
+      sampledRows.push(record.rows.length - 1);
+    }
     const series = Array.from({ length: seriesCount }, (_, column) =>
-      record.rows.map((row) => numericValue(row[column] ?? "")));
-    const values = series.flatMap((points) => points.filter((value): value is number => value !== null));
-    if (values.length === 0) {
+      sampledRows.map((row) => numericValue(record.rows[row]?.[column] ?? "")));
+    let minimum = Number.POSITIVE_INFINITY;
+    let maximum = Number.NEGATIVE_INFINITY;
+    for (const points of series) {
+      for (const value of points) {
+        if (value === null) continue;
+        minimum = Math.min(minimum, value);
+        maximum = Math.max(maximum, value);
+      }
+    }
+    if (!Number.isFinite(minimum) || !Number.isFinite(maximum)) {
       return;
     }
-    let minimum = Math.min(...values);
-    let maximum = Math.max(...values);
     if (minimum === maximum) {
       const paddingValue = Math.abs(minimum) * 0.05 || 1;
       minimum -= paddingValue;
@@ -75,18 +88,19 @@
     context.lineTo(width - padding.right, height - padding.bottom + 0.5);
     context.stroke();
 
-    const rowCount = Math.max(record.rows.length, 1);
     series.forEach((points, seriesIndex) => {
       context.strokeStyle = COLORS[seriesIndex % COLORS.length];
       context.lineWidth = 1.5;
       context.beginPath();
       let started = false;
-      points.forEach((value, rowIndex) => {
+      points.forEach((value, pointIndex) => {
         if (value === null) {
           started = false;
           return;
         }
-        const x = padding.left + (rowIndex / Math.max(rowCount - 1, 1)) * plotWidth;
+        const rowIndex = sampledRows[pointIndex] ?? 0;
+        const x = padding.left
+          + (rowIndex / Math.max(record.rows.length - 1, 1)) * plotWidth;
         const y = padding.top + ((maximum - value) / (maximum - minimum)) * plotHeight;
         if (!started) {
           context.moveTo(x, y);
@@ -110,7 +124,8 @@
   afterUpdate(draw);
   onDestroy(() => observer?.disconnect());
 
-  $: hasNumericValues = record.rows.some((row) => row.some((value) => numericValue(value) !== null));
+  $: hasNumericValues = record.rows.some((row) =>
+    row.slice(0, MAX_SERIES).some((value) => numericValue(value) !== null));
   $: plottedSeries = record.columns.slice(0, MAX_SERIES);
 </script>
 

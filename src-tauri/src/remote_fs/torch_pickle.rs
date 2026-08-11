@@ -589,6 +589,7 @@ impl TreeBuilder {
                 .tensor
                 .as_ref()
                 .map(|tensor| tensor.storage_key.clone()),
+            storage_size: descriptor.tensor.as_ref().map(|tensor| tensor.storage_size),
             storage_offset: descriptor
                 .tensor
                 .as_ref()
@@ -615,6 +616,7 @@ struct TensorDescriptor {
     shape: Vec<u64>,
     stride: Vec<u64>,
     storage_key: String,
+    storage_size: u64,
     storage_offset: u64,
     numel: Option<u64>,
 }
@@ -709,6 +711,7 @@ fn tensor_descriptor(object: &Object) -> Option<TensorDescriptor> {
     }
     let (_, storage_type) = as_class(storage.get(1)?)?;
     let storage_key = as_string(storage.get(2)?)?.to_string();
+    let storage_size = as_u64(storage.get(4)?)?;
     let storage_offset = as_u64(args.get(1)?)?;
     let shape = as_u64_sequence(args.get(2)?)?;
     let stride = as_u64_sequence(args.get(3)?)?;
@@ -721,6 +724,7 @@ fn tensor_descriptor(object: &Object) -> Option<TensorDescriptor> {
         shape,
         stride,
         storage_key,
+        storage_size,
         storage_offset,
         numel,
     })
@@ -924,6 +928,7 @@ mod tests {
         assert_eq!(builder.nodes[0].dtype.as_deref(), Some("float32"));
         assert_eq!(builder.nodes[0].shape, vec![2, 3]);
         assert_eq!(builder.nodes[0].storage_key.as_deref(), Some("7"));
+        assert_eq!(builder.nodes[0].storage_size, Some(6));
         assert_eq!(builder.nodes[0].numel, Some(6));
     }
 }

@@ -502,13 +502,25 @@ inspectable arguments. The VM caps operations, stack and memo sizes, individual
 strings/bytes, tree depth, and output nodes. No remote Python process is started.
 
 The frontend receives a flat parent-linked value table and renders only visible
-28 px tree rows. Selecting a scalar shows its value; selecting a tensor shows
-dtype, shape, stride, element count, storage key, and offset. The value tree is
-capped at 50,000 nodes and depth 64. Legacy pickle checkpoints remain identified
-but unsupported. The central directory remains capped at 16 MiB, checkpoint
-source size at 1 TiB, and each SFTP range at 1 MiB. Tensor storage payloads are
-not read yet; selected tensor values and plots require a later bounded storage
-range command.
+28 px tree rows. Selecting a scalar shows its value. Selecting a tensor starts a
+separate, local detail request with Data and Plot views; two axes can be selected
+and all remaining dimensions are fixed by index. Tensor pages contain at most
+512 rows and 256 columns, use fixed-height virtual rows, retain at most 20,000
+rows and one million cells, and read no more than a 1 MiB storage span. Adjacent
+rows are appended on demand without making the whole preview workspace busy.
+Plot rendering samples large retained pages to a bounded point count rather
+than drawing every cell.
+
+The tensor request contains only a node ID and display selection. Rust re-reads
+the fixed `data.pkl` snapshot and derives dtype, shape, stride, storage key,
+storage size, and storage offset again; frontend-supplied storage descriptors
+are never trusted. The full strided layout is checked against the declared
+storage before a range is read. Only uncompressed ZIP storage members support
+random range preview. Supported scalar decoding includes bool, fixed-width
+integers, float16/bfloat16/float32/float64, and complex64/complex128. The value
+tree remains capped at 50,000 nodes and depth 64. Legacy pickle checkpoints
+remain identified but unsupported. The central directory is capped at 16 MiB,
+checkpoint source size at 1 TiB, and each SFTP range at 1 MiB.
 
 ## Delete and Download Tasks
 
@@ -612,9 +624,9 @@ Changes must preserve these rules:
 
 ## Current Boundaries
 
-There is no `.xlsb` or `.ods` workbook viewer or PyTorch tensor value decoder,
-LSP, notebook runtime, Python runner, debugger, extension host, workspace
-search, file watcher, automatic recovery persistence, or Git UI.
+There is no `.xlsb` or `.ods` workbook viewer, LSP, notebook runtime, Python
+runner, debugger, extension host, workspace search, file watcher, automatic
+recovery persistence, or Git UI.
 Monaco contributes local editing and syntax services only. A future remote
 capability must remain optional and must not enlarge the baseline connect/open
 path.

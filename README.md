@@ -62,9 +62,12 @@ platform.
   dictionary viewer. ZIP-based checkpoints are recognized from their contents,
   and a bounded, non-executing pickle VM renders nested dictionaries, lists,
   tuples, scalars, configuration objects, and tensor metadata as an expandable
-  tree. Pickle callables are represented symbolically and never invoked; tensor
-  storage payloads are not downloaded. Legacy pickle files and unrecognized
-  `.bin` content remain protected from execution and are reported as unsupported.
+  tree. Selecting a tensor loads bounded Data and Plot pages directly from its
+  uncompressed ZIP storage, with selectable axes for high-dimensional values.
+  Pickle callables are represented symbolically and never invoked; vcode never
+  starts Python or downloads a complete checkpoint solely for preview. Legacy
+  pickle files, compressed tensor storage, and unrecognized `.bin` content remain
+  protected from execution and are reported as unsupported.
 
 ### Large files and logs
 

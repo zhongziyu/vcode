@@ -53,6 +53,7 @@
     readRemoteSnapshot,
     readNpyPreview,
     readTorchPreview,
+    readTorchTensorPreview,
     readWorkbookPreview,
     renameEntry,
     resizeTerminal,
@@ -439,6 +440,7 @@
     readRemoteByteRange,
     readNpyPreview,
     readTorchPreview,
+    readTorchTensorPreview,
     readWorkbookPreview,
     createObjectUrl: (bytes, mimeType) => {
       const buffer = bytes.buffer.slice(
@@ -1141,6 +1143,9 @@
               onLoadMore={previewController.loadMore}
               onSelectSheet={previewController.selectSheet}
               onSelectAxes={previewController.selectArrayAxes}
+              onSelectTensor={previewController.selectTorchTensor}
+              onSelectTensorAxes={previewController.selectTorchTensorAxes}
+              onLoadMoreTensor={previewController.loadMoreTorchTensor}
             />
           </div>
         {/if}

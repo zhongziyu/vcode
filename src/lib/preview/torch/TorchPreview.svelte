@@ -6,6 +6,14 @@
 
   export let record: TorchPreviewRecord;
   export let onRetry: () => void | Promise<void> = () => {};
+  export let onSelectTensor: (nodeId: number) => void | Promise<void> = () => {};
+  export let onSelectTensorAxes: (
+    nodeId: number,
+    rowAxis: number,
+    columnAxis: number | null,
+    fixedIndices: number[],
+  ) => void | Promise<void> = () => {};
+  export let onLoadMoreTensor: () => void | Promise<void> = () => {};
 </script>
 
 <section class="torch-preview" aria-label="PyTorch dictionary preview">
@@ -28,7 +36,15 @@
   {:else if record.phase === "loading"}
     <div class="torch-preview-state"><span class="torch-preview-spinner"></span></div>
   {:else if record.valueNodes.length > 0}
-    <TorchValueViewer nodes={record.valueNodes} path={record.path} truncated={record.valueTruncated} />
+    <TorchValueViewer
+      nodes={record.valueNodes}
+      path={record.path}
+      truncated={record.valueTruncated}
+      tensorView={record.tensorView}
+      {onSelectTensor}
+      {onSelectTensorAxes}
+      {onLoadMoreTensor}
+    />
   {:else}
     <div class="torch-preview-state torch-preview-unavailable">
       <Braces size={22} />
