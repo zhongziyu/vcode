@@ -5092,6 +5092,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "calamine",
+ "flate2",
  "futures-util",
  "npyz",
  "portable-pty",

@@ -487,18 +487,28 @@ changed files cannot be combined into one preview.
 `.pt`, `.pth`, and `.bin` are routed to the read-only checkpoint inspector as
 candidate extensions. The Rust command first validates a fixed remote snapshot,
 then reads only a bounded prefix and ZIP tail/central directory. ZIP entries
-are classified as metadata, storage, or other; the result contains names and
-sizes, plus the presence of `data.pkl` and aggregate storage bytes. A `.bin`
-file is not trusted from its extension alone: its content must have a ZIP or
-legacy pickle signature. `data.pkl` is deliberately not deserialized, and no
-remote Python process is started, so this MVP cannot execute checkpoint code or
-reconstruct arbitrary Python objects. Legacy pickle checkpoints are identified
-and shown as unsupported. The entry list is capped at 10,000 records and the
-central directory at 16 MiB; only the visible rows are rendered in the
-frontend. Checkpoint source size is capped at 1 TiB, but each SFTP range remains
-capped at 1 MiB and tensor storage payloads are not read. Tensor dtype/shape and
-selected tensor values are a separate future capability requiring a restricted
-pickle opcode parser and additional storage range reads.
+are scanned only in Rust to locate `data.pkl` and aggregate storage metadata;
+the internal archive listing is not sent to the UI. A `.bin` file is not trusted
+from its extension alone: its content must have a ZIP or legacy pickle
+signature.
+
+For ZIP checkpoints, the backend reads and expands only `data.pkl`, with 64 MiB
+compressed and expanded limits. A restricted pickle VM handles bounded protocol
+2-5 structural opcodes. It constructs dictionaries, lists, tuples, sets,
+scalars, `OrderedDict` values, object build state, persistent storage IDs, and
+PyTorch tensor rebuild descriptions. `GLOBAL`, `REDUCE`, and `NEWOBJ` never
+invoke Python or native code: unknown callables remain symbolic nodes with
+inspectable arguments. The VM caps operations, stack and memo sizes, individual
+strings/bytes, tree depth, and output nodes. No remote Python process is started.
+
+The frontend receives a flat parent-linked value table and renders only visible
+28 px tree rows. Selecting a scalar shows its value; selecting a tensor shows
+dtype, shape, stride, element count, storage key, and offset. The value tree is
+capped at 50,000 nodes and depth 64. Legacy pickle checkpoints remain identified
+but unsupported. The central directory remains capped at 16 MiB, checkpoint
+source size at 1 TiB, and each SFTP range at 1 MiB. Tensor storage payloads are
+not read yet; selected tensor values and plots require a later bounded storage
+range command.
 
 ## Delete and Download Tasks
 
@@ -602,7 +612,7 @@ Changes must preserve these rules:
 
 ## Current Boundaries
 
-There is no `.xlsb` or `.ods` workbook viewer or PyTorch tensor decoder,
+There is no `.xlsb` or `.ods` workbook viewer or PyTorch tensor value decoder,
 LSP, notebook runtime, Python runner, debugger, extension host, workspace
 search, file watcher, automatic recovery persistence, or Git UI.
 Monaco contributes local editing and syntax services only. A future remote

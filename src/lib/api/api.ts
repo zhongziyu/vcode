@@ -342,22 +342,32 @@ export type RemoteTorchPreviewRequest = {
   maxFileBytes: number;
 };
 
-export type RemoteTorchArchiveEntry = {
-  name: string;
+export type RemoteTorchValueNode = {
+  id: number;
+  parentId: number | null;
+  key: string;
   kind: string;
-  compressionMethod: number;
-  compressedSize: number;
-  uncompressedSize: number;
+  typeName: string;
+  summary: string;
+  childCount: number;
+  dtype: string | null;
+  shape: number[];
+  stride: number[];
+  storageKey: string | null;
+  storageOffset: number | null;
+  numel: number | null;
 };
 
 export type RemoteTorchPreviewResult = {
   format: "torchZip" | "legacyPickle" | "zip" | "unknown";
   fileSize: number;
   archiveRoot: string | null;
-  entries: RemoteTorchArchiveEntry[];
   storageCount: number;
   storageBytes: number;
   hasDataPickle: boolean;
+  valueNodes: RemoteTorchValueNode[];
+  valueTruncated: boolean;
+  valueError: string | null;
   truncated: boolean;
   message: string;
 };

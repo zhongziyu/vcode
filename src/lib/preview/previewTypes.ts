@@ -1,4 +1,7 @@
-import type { RemoteMetadata, RemoteTorchArchiveEntry } from "../api/api";
+import type {
+  RemoteMetadata,
+  RemoteTorchValueNode,
+} from "../api/api";
 import type { DelimitedParserState } from "./table/delimitedParser";
 
 export type PreviewKind = "image" | "table" | "array" | "torch";
@@ -82,10 +85,12 @@ export type TorchPreviewRecord = {
   requestGeneration: number;
   format: "torchZip" | "legacyPickle" | "zip" | "unknown";
   archiveRoot: string | null;
-  entries: RemoteTorchArchiveEntry[];
   storageCount: number;
   storageBytes: number;
   hasDataPickle: boolean;
+  valueNodes: RemoteTorchValueNode[];
+  valueTruncated: boolean;
+  valueError: string;
   truncated: boolean;
   message: string;
   error: string;

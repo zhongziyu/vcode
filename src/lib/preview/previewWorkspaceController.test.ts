@@ -89,25 +89,28 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     format: "torchZip" as const,
     fileSize: 128,
     archiveRoot: "archive",
-    entries: [
-      {
-        name: "archive/data.pkl",
-        kind: "metadata",
-        compressionMethod: 0,
-        compressedSize: 20,
-        uncompressedSize: 20,
-      },
-      {
-        name: "archive/data/0",
-        kind: "storage",
-        compressionMethod: 0,
-        compressedSize: 64,
-        uncompressedSize: 64,
-      },
-    ],
     storageCount: 1,
     storageBytes: 64,
     hasDataPickle: true,
+    valueNodes: [
+      {
+        id: 0,
+        parentId: null,
+        key: "root",
+        kind: "dict",
+        typeName: "dict",
+        summary: "1 entries",
+        childCount: 1,
+        dtype: null,
+        shape: [],
+        stride: [],
+        storageKey: null,
+        storageOffset: null,
+        numel: null,
+      },
+    ],
+    valueTruncated: false,
+    valueError: null,
     truncated: false,
     message: "Read-only PyTorch ZIP metadata. data.pkl is intentionally not deserialized",
   }));
@@ -373,6 +376,7 @@ describe("previewWorkspaceController", () => {
       archiveRoot: "archive",
       storageCount: 1,
       hasDataPickle: true,
+      valueNodes: [expect.objectContaining({ kind: "dict" })],
     });
     expect(app.readTorchPreview).toHaveBeenCalledWith("conn-1", expect.objectContaining({
       path: { raw: "/work/model.pt" },

@@ -1,12 +1,15 @@
+use std::io::Read;
 use std::sync::Arc;
 
+use flate2::read::DeflateDecoder;
 use russh_sftp::client::SftpSession;
 
 use crate::app::errors::CommandError;
 use crate::remote_fs::russh_backend::{read_remote_byte_range, stat_path};
+use crate::remote_fs::torch_pickle::parse_pickle_tree;
 use crate::remote_fs::types::{
-    RemoteByteRangeRequest, RemoteMetadata, RemotePath, RemoteTorchArchiveEntry,
-    RemoteTorchPreviewRequest, RemoteTorchPreviewResult,
+    RemoteByteRangeRequest, RemoteMetadata, RemotePath, RemoteTorchPreviewRequest,
+    RemoteTorchPreviewResult,
 };
 
 const MAX_TORCH_FILE_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
@@ -16,6 +19,8 @@ const MAX_CENTRAL_DIRECTORY_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: u64 = 10_000;
 const MAX_ENTRY_NAME_BYTES: usize = 4096;
 const ZIP_RANGE_BYTES: u64 = 1024 * 1024;
+const MAX_PICKLE_COMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PICKLE_BYTES: u64 = 64 * 1024 * 1024;
 
 const ZIP_LOCAL_HEADER: &[u8; 4] = b"PK\x03\x04";
 const ZIP_CENTRAL_HEADER: &[u8; 4] = b"PK\x01\x02";
@@ -47,7 +52,22 @@ pub async fn read_torch_preview(
         || prefix.starts_with(ZIP_CENTRAL_HEADER)
     {
         let directory = read_zip_directory(sftp, &request, &metadata, max_file_bytes).await?;
-        return Ok(summarize_zip(metadata.size, directory));
+        let value_result = if let Some(member) = directory.pickle_member.as_ref() {
+            match read_zip_member(sftp, &request.path, member, &metadata, max_file_bytes).await {
+                Ok(data) => match parse_pickle_tree(&data) {
+                    Ok(tree) => (tree.nodes, tree.truncated, None),
+                    Err(error) => (
+                        Vec::new(),
+                        false,
+                        Some(format!("Safe dictionary parser: {error}")),
+                    ),
+                },
+                Err(error) => (Vec::new(), false, Some(error.to_string())),
+            }
+        } else {
+            (Vec::new(), false, None)
+        };
+        return Ok(summarize_zip(metadata.size, directory, value_result));
     }
 
     if is_pickle_prefix(&prefix) {
@@ -55,10 +75,14 @@ pub async fn read_torch_preview(
             format: "legacyPickle".to_string(),
             file_size: metadata.size,
             archive_root: None,
-            entries: Vec::new(),
             storage_count: 0,
             storage_bytes: 0,
             has_data_pickle: false,
+            value_nodes: Vec::new(),
+            value_truncated: false,
+            value_error: Some(
+                "Legacy pickle dictionary parsing is not enabled in this version".to_string(),
+            ),
             truncated: false,
             message: "Legacy PyTorch serialization uses pickle and is not deserialized by vcode"
                 .to_string(),
@@ -69,10 +93,12 @@ pub async fn read_torch_preview(
         format: "unknown".to_string(),
         file_size: metadata.size,
         archive_root: None,
-        entries: Vec::new(),
         storage_count: 0,
         storage_bytes: 0,
         has_data_pickle: false,
+        value_nodes: Vec::new(),
+        value_truncated: false,
+        value_error: Some("No supported PyTorch dictionary was found".to_string()),
         truncated: false,
         message: "The file is not a recognized PyTorch ZIP archive or legacy pickle serialization"
             .to_string(),
@@ -88,12 +114,20 @@ struct ZipDirectoryLocation {
 
 #[derive(Debug)]
 struct ZipDirectory {
-    entries: Vec<RemoteTorchArchiveEntry>,
     storage_count: u64,
     storage_bytes: u64,
     has_data_pickle: bool,
     archive_root: Option<String>,
+    pickle_member: Option<ZipMember>,
     truncated: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ZipMember {
+    compression_method: u16,
+    compressed_size: u64,
+    uncompressed_size: u64,
+    local_header_offset: u64,
 }
 
 async fn read_zip_directory(
@@ -267,11 +301,11 @@ fn parse_central_directory(
     declared_entries: u64,
 ) -> Result<ZipDirectory, CommandError> {
     let mut cursor = 0usize;
-    let mut entries = Vec::new();
     let mut storage_count = 0u64;
     let mut storage_bytes = 0u64;
     let mut has_data_pickle = false;
     let mut archive_root = None;
+    let mut pickle_member = None;
     let entry_limit = declared_entries.min(MAX_ARCHIVE_ENTRIES);
     let mut parsed_entries = 0u64;
     while cursor < data.len() && parsed_entries < entry_limit {
@@ -298,11 +332,16 @@ fn parse_central_directory(
         let extra = &data[extra_start..extra_start + extra_len];
         let mut compressed_size = read_u32(data, cursor + 20)? as u64;
         let mut uncompressed_size = read_u32(data, cursor + 24)? as u64;
-        if compressed_size == u32::MAX as u64 || uncompressed_size == u32::MAX as u64 {
-            let (zip64_compressed, zip64_uncompressed) = parse_zip64_sizes(
+        let mut local_header_offset = read_u32(data, cursor + 42)? as u64;
+        if compressed_size == u32::MAX as u64
+            || uncompressed_size == u32::MAX as u64
+            || local_header_offset == u32::MAX as u64
+        {
+            let (zip64_compressed, zip64_uncompressed, zip64_offset) = parse_zip64_values(
                 extra,
                 compressed_size == u32::MAX as u64,
                 uncompressed_size == u32::MAX as u64,
+                local_header_offset == u32::MAX as u64,
             )?;
             if let Some(value) = zip64_compressed {
                 compressed_size = value;
@@ -310,7 +349,11 @@ fn parse_central_directory(
             if let Some(value) = zip64_uncompressed {
                 uncompressed_size = value;
             }
+            if let Some(value) = zip64_offset {
+                local_header_offset = value;
+            }
         }
+        let compression_method = read_u16(data, cursor + 10)?;
         let kind = archive_entry_kind(&name);
         if kind == "storage" {
             storage_count = storage_count.saturating_add(1);
@@ -320,37 +363,35 @@ fn parse_central_directory(
         }
         if kind == "metadata" && is_data_pickle(&name) {
             has_data_pickle = true;
+            pickle_member = Some(ZipMember {
+                compression_method,
+                compressed_size,
+                uncompressed_size,
+                local_header_offset,
+            });
         }
         if archive_root.is_none() {
             archive_root = archive_root_for_entry(&name);
-        }
-        if entries.len() < usize::try_from(MAX_ARCHIVE_ENTRIES).unwrap() {
-            entries.push(RemoteTorchArchiveEntry {
-                name,
-                kind: kind.to_string(),
-                compression_method: read_u16(data, cursor + 10)?,
-                compressed_size,
-                uncompressed_size,
-            });
         }
         parsed_entries += 1;
         cursor += record_len;
     }
     Ok(ZipDirectory {
-        entries,
         storage_count,
         storage_bytes,
         has_data_pickle,
         archive_root,
+        pickle_member,
         truncated: declared_entries > MAX_ARCHIVE_ENTRIES || parsed_entries < declared_entries,
     })
 }
 
-fn parse_zip64_sizes(
+fn parse_zip64_values(
     extra: &[u8],
     needs_compressed: bool,
     needs_uncompressed: bool,
-) -> Result<(Option<u64>, Option<u64>), CommandError> {
+    needs_offset: bool,
+) -> Result<(Option<u64>, Option<u64>, Option<u64>), CommandError> {
     let mut cursor = 0usize;
     while cursor + 4 <= extra.len() {
         let field_id = read_u16(extra, cursor)?;
@@ -370,30 +411,47 @@ fn parse_zip64_sizes(
                 None
             };
             let compressed = if needs_compressed {
+                let value = read_u64(field, offset)?;
+                offset += 8;
+                Some(value)
+            } else {
+                None
+            };
+            let local_offset = if needs_offset {
                 Some(read_u64(field, offset)?)
             } else {
                 None
             };
-            return Ok((compressed, uncompressed));
+            return Ok((compressed, uncompressed, local_offset));
         }
         cursor = field_start + field_len;
     }
     Err(torch_error("The ZIP64 size extra field is missing"))
 }
 
-fn summarize_zip(file_size: u64, directory: ZipDirectory) -> RemoteTorchPreviewResult {
+fn summarize_zip(
+    file_size: u64,
+    directory: ZipDirectory,
+    value_result: (
+        Vec<crate::remote_fs::types::RemoteTorchValueNode>,
+        bool,
+        Option<String>,
+    ),
+) -> RemoteTorchPreviewResult {
     let is_torch = directory.has_data_pickle;
     RemoteTorchPreviewResult {
         format: if is_torch { "torchZip" } else { "zip" }.to_string(),
         file_size,
         archive_root: directory.archive_root,
-        entries: directory.entries,
         storage_count: directory.storage_count,
         storage_bytes: directory.storage_bytes,
         has_data_pickle: directory.has_data_pickle,
+        value_nodes: value_result.0,
+        value_truncated: value_result.1,
+        value_error: value_result.2,
         truncated: directory.truncated,
         message: if is_torch {
-            "Read-only PyTorch ZIP metadata. data.pkl is intentionally not deserialized".to_string()
+            "PyTorch dictionary parsed without executing pickle callables".to_string()
         } else {
             "ZIP archive detected, but its PyTorch tensor metadata was not recognized".to_string()
         },
@@ -455,6 +513,98 @@ fn find_end_of_central_directory(data: &[u8]) -> Option<usize> {
                 u16::from_le_bytes([data[offset + 20], data[offset + 21]]) as usize;
             (offset.checked_add(22 + comment_length) == Some(data.len())).then_some(offset)
         })
+}
+
+async fn read_zip_member(
+    sftp: &Arc<SftpSession>,
+    path: &RemotePath,
+    member: &ZipMember,
+    metadata: &RemoteMetadata,
+    max_file_bytes: u64,
+) -> Result<Vec<u8>, CommandError> {
+    if member.compressed_size > MAX_PICKLE_COMPRESSED_BYTES {
+        return Err(torch_error(
+            "data.pkl compressed size exceeds the 64 MiB limit",
+        ));
+    }
+    if member.uncompressed_size > MAX_PICKLE_BYTES {
+        return Err(torch_error(
+            "data.pkl expanded size exceeds the 64 MiB limit",
+        ));
+    }
+    let local_header = read_range(
+        sftp,
+        path,
+        member.local_header_offset,
+        30,
+        metadata,
+        max_file_bytes,
+    )
+    .await?;
+    if local_header.len() != 30 || &local_header[..4] != ZIP_LOCAL_HEADER {
+        return Err(torch_error("data.pkl local ZIP header is invalid"));
+    }
+    let flags = read_u16(&local_header, 6)?;
+    if flags & 0x0001 != 0 {
+        return Err(torch_error("encrypted data.pkl entries are not supported"));
+    }
+    if read_u16(&local_header, 8)? != member.compression_method {
+        return Err(torch_error(
+            "data.pkl ZIP compression metadata is inconsistent",
+        ));
+    }
+    let name_length = read_u16(&local_header, 26)? as u64;
+    let extra_length = read_u16(&local_header, 28)? as u64;
+    let data_offset = member
+        .local_header_offset
+        .checked_add(30)
+        .and_then(|offset| offset.checked_add(name_length))
+        .and_then(|offset| offset.checked_add(extra_length))
+        .ok_or_else(|| torch_error("data.pkl ZIP offset overflowed"))?;
+    if data_offset
+        .checked_add(member.compressed_size)
+        .is_none_or(|end| end > metadata.size)
+    {
+        return Err(torch_error(
+            "data.pkl ZIP payload is outside the checkpoint",
+        ));
+    }
+    let compressed = read_range_chunked(
+        sftp,
+        path,
+        data_offset,
+        member.compressed_size,
+        metadata,
+        max_file_bytes,
+    )
+    .await?;
+    let data = match member.compression_method {
+        0 => compressed,
+        8 => {
+            let mut decoder = DeflateDecoder::new(compressed.as_slice());
+            let mut data = Vec::with_capacity(
+                usize::try_from(member.uncompressed_size)
+                    .map_err(|_| torch_error("data.pkl is too large"))?,
+            );
+            decoder
+                .by_ref()
+                .take(MAX_PICKLE_BYTES + 1)
+                .read_to_end(&mut data)
+                .map_err(|error| torch_error(format!("could not decompress data.pkl: {error}")))?;
+            data
+        }
+        method => {
+            return Err(torch_error(format!(
+                "data.pkl ZIP compression method {method} is not supported"
+            )));
+        }
+    };
+    if data.len() as u64 != member.uncompressed_size {
+        return Err(torch_error(
+            "data.pkl expanded size does not match its ZIP metadata",
+        ));
+    }
+    Ok(data)
 }
 
 async fn read_range(

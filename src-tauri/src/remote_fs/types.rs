@@ -196,12 +196,20 @@ pub struct RemoteTorchPreviewRequest {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RemoteTorchArchiveEntry {
-    pub name: String,
+pub struct RemoteTorchValueNode {
+    pub id: u32,
+    pub parent_id: Option<u32>,
+    pub key: String,
     pub kind: String,
-    pub compression_method: u16,
-    pub compressed_size: u64,
-    pub uncompressed_size: u64,
+    pub type_name: String,
+    pub summary: String,
+    pub child_count: u64,
+    pub dtype: Option<String>,
+    pub shape: Vec<u64>,
+    pub stride: Vec<u64>,
+    pub storage_key: Option<String>,
+    pub storage_offset: Option<u64>,
+    pub numel: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -210,10 +218,12 @@ pub struct RemoteTorchPreviewResult {
     pub format: String,
     pub file_size: u64,
     pub archive_root: Option<String>,
-    pub entries: Vec<RemoteTorchArchiveEntry>,
     pub storage_count: u64,
     pub storage_bytes: u64,
     pub has_data_pickle: bool,
+    pub value_nodes: Vec<RemoteTorchValueNode>,
+    pub value_truncated: bool,
+    pub value_error: Option<String>,
     pub truncated: bool,
     pub message: String,
 }
