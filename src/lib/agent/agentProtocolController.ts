@@ -8,6 +8,7 @@ import {
   beginAgentRemoteHistoryList,
   beginAgentRemoteHistoryTurnsList,
   beginAgentTurn,
+  beginAgentTurnInterrupt,
   markAgentProtocolThreadStarting,
   openAgentLiveConversation,
   reserveAgentProtocolRequestId,
@@ -24,6 +25,7 @@ import {
   createCodexThreadListRequest,
   createCodexThreadResumeRequest,
   createCodexThreadStartRequest,
+  createCodexTurnInterruptRequest,
   createCodexThreadTurnsListRequest,
   createCodexTurnStartRequest,
   encodeCodexRpcMessage,
@@ -262,6 +264,44 @@ export function createAgentProtocolController(
     );
   }
 
+  async function interruptTurn(sessionId: string) {
+    const session = getWorkspace().sessionsById[sessionId];
+    if (
+      !session
+      || !session.backendAgentId
+      || !session.protocol.threadId
+      || !session.protocol.activeTurnId
+      || (
+        session.protocol.status !== "turnRunning"
+        && session.protocol.status !== "turnStopping"
+      )
+    ) {
+      options.setStatus("No active Codex turn to stop");
+      return false;
+    }
+
+    if (session.protocol.status === "turnStopping") {
+      return true;
+    }
+
+    const requestId = reserveRequestId(sessionId);
+    if (!requestId) {
+      return false;
+    }
+
+    setWorkspace(beginAgentTurnInterrupt(getWorkspace(), sessionId, requestId));
+    options.setStatus("Stopping Codex");
+    return sendRpc(
+      sessionId,
+      session.backendAgentId,
+      createCodexTurnInterruptRequest(
+        requestId,
+        session.protocol.threadId,
+        session.protocol.activeTurnId,
+      ),
+    );
+  }
+
   async function refreshHistory(sessionId: string) {
     const session = getWorkspace().sessionsById[sessionId];
     if (!session || !session.backendAgentId) {
@@ -436,6 +476,7 @@ export function createAgentProtocolController(
     if (
       session?.protocol.status === "threadReady"
       || session?.protocol.status === "turnRunning"
+      || session?.protocol.status === "turnStopping"
       || session?.protocol.status === "failed"
     ) {
       options.setStatus(session.protocol.message);
@@ -467,6 +508,7 @@ export function createAgentProtocolController(
     sendRpc,
     sendPrompt,
     sendReadyResumePrompt,
+    interruptTurn,
     refreshHistory,
     refreshHistoryIfIdle,
     refreshModels,

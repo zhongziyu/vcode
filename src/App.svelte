@@ -1189,6 +1189,7 @@
         onHide={agentPanelController.hide}
         onDetect={() => agentPanelController.detect(true)}
         onSend={agentProtocolController.sendPrompt}
+        onStop={agentProtocolController.interruptTurn}
         approvalProfile={agentPanelState.approvalProfile}
         reasoningEffort={agentPanelState.reasoningEffort}
         model={agentPanelState.model}

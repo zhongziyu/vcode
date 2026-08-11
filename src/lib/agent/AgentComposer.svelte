@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowUp, Check, ChevronDown, ChevronRight, Hand } from "lucide-svelte";
+  import { ArrowUp, Check, ChevronDown, ChevronRight, Hand, Square } from "lucide-svelte";
   import type {
     CodexApprovalProfile,
     CodexModelSummary,
@@ -19,6 +19,8 @@
 
   export let value = "";
   export let disabled = true;
+  export let running = false;
+  export let stopping = false;
   export let approvalProfile: CodexApprovalProfile = "approve";
   export let reasoningEffort: CodexReasoningEffort = "high";
   export let model = "gpt-5.5";
@@ -29,6 +31,7 @@
   export let effectiveSettings: CodexThreadRuntimeSettings | null = null;
   export let onChange: (value: string) => void = () => {};
   export let onSubmit: () => void | Promise<void> = () => {};
+  export let onStop: () => void | Promise<void> = () => {};
   export let onApprovalProfileChange: (profile: CodexApprovalProfile) => void = () => {};
   export let onReasoningEffortChange: (effort: CodexReasoningEffort) => void = () => {};
   export let onModelChange: (model: string) => void = () => {};
@@ -369,14 +372,27 @@
           {/if}
         </div>
 
-        <button
-          class="agent-send-button"
-          type="submit"
-          title="Send"
-          disabled={disabled || !value.trim()}
-        >
-          <ArrowUp size={19} />
-        </button>
+        {#if running}
+          <button
+            class="agent-send-button agent-stop-button"
+            type="button"
+            title={stopping ? "Stopping Codex" : "Stop Codex"}
+            aria-label={stopping ? "Stopping Codex" : "Stop Codex"}
+            disabled={stopping}
+            onclick={() => void onStop()}
+          >
+            <Square size={14} fill="currentColor" />
+          </button>
+        {:else}
+          <button
+            class="agent-send-button"
+            type="submit"
+            title="Send"
+            disabled={disabled || !value.trim()}
+          >
+            <ArrowUp size={19} />
+          </button>
+        {/if}
       </div>
     </div>
   </div>

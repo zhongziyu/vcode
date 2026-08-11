@@ -201,6 +201,28 @@ describe("agentProtocolController", () => {
     expect(protocol.chatMessages.at(-1)).toMatchObject({ role: "user", text: "hello" });
   });
 
+  it("interrupts the active remote turn instead of only changing the UI", async () => {
+    const app = harness();
+    app.workspace = withProtocol(app.workspace, {
+      status: "turnRunning",
+      threadId: "thread-1",
+      activeTurnId: "turn-1",
+      activeTurnRequestId: 3,
+      nextRequestId: 4,
+    });
+
+    expect(await app.controller.interruptTurn("agent-1")).toBe(true);
+    expect(parsedWrites(app)).toEqual([{
+      id: 4,
+      method: "turn/interrupt",
+      params: { threadId: "thread-1", turnId: "turn-1" },
+    }]);
+    expect(app.workspace.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "turnStopping",
+      interruptRequestId: 4,
+    });
+  });
+
   it("resumes a selected remote history thread before sending its prompt", async () => {
     const app = harness();
     const session = app.workspace.sessionsById["agent-1"];

@@ -1220,6 +1220,66 @@ textarea {
   border-color: #6f3a32;
 }
 
+.agent-reasoning-block {
+  min-width: 0;
+  border-top: 1px solid #333333;
+  border-bottom: 1px solid #333333;
+  background: #202020;
+}
+
+.agent-reasoning-block.running {
+  background: #232323;
+}
+
+.agent-reasoning-block.failed {
+  border-color: #6f3a32;
+}
+
+.agent-reasoning-trigger {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: #a8a8a8;
+  font-size: 12px;
+  text-align: left;
+}
+
+.agent-reasoning-trigger:hover,
+.agent-reasoning-trigger:focus-visible {
+  background: #2a2a2a;
+  color: #d4d4d4;
+  outline: none;
+}
+
+.agent-reasoning-trigger svg:nth-child(2) {
+  color: #b7b7b7;
+}
+
+.agent-reasoning-spinner {
+  margin-left: auto;
+  animation: agent-reasoning-spin 1s linear infinite;
+}
+
+@keyframes agent-reasoning-spin {
+  to { transform: rotate(360deg); }
+}
+
+.agent-reasoning-body {
+  max-height: 180px;
+  overflow: auto;
+  padding: 5px 30px 11px;
+  color: #969696;
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
 .agent-chat-message header {
   display: flex;
   align-items: center;
@@ -1496,9 +1556,19 @@ h3.agent-message-heading {
   border-color: #6f3a32;
 }
 
+.agent-tool-message.context-compaction {
+  border-color: #3a3a3a;
+  background: #202020;
+}
+
+.agent-tool-message.context-compaction .agent-tool-header {
+  border-bottom: 0;
+  background: transparent;
+}
+
 .agent-tool-header {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) auto 24px;
+  grid-template-columns: 22px minmax(0, 1fr) auto 24px 24px;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -1573,6 +1643,26 @@ h3.agent-message-heading {
   border-radius: 4px;
   background: transparent;
   color: #a8a8a8;
+}
+
+.agent-tool-expand-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #a8a8a8;
+}
+
+.agent-tool-expand-button:hover,
+.agent-tool-expand-button:focus-visible {
+  background: #3a3a3a;
+  color: #ffffff;
+  outline: none;
 }
 
 .agent-tool-copy-button:hover:not(:disabled),
@@ -2707,6 +2797,17 @@ h3.agent-message-heading {
   background: transparent;
   color: #cccccc;
   font-size: 13px;
+}
+
+.agent-stop-button {
+  background: #c5c5c5;
+  color: #242424;
+}
+
+.agent-stop-button:hover:not(:disabled),
+.agent-stop-button:focus-visible {
+  background: #ffffff;
+  color: #161616;
 }
 
 .agent-compose-control {

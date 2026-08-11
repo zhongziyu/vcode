@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import AgentChangeGroup from "./AgentChangeGroup.svelte";
   import AgentMessageContent from "./AgentMessageContent.svelte";
+  import AgentReasoningBlock from "./AgentReasoningBlock.svelte";
   import AgentToolMessage from "./AgentToolMessage.svelte";
   import type { AgentChatMessageStatus, AgentWorkspaceSession } from "./agentWorkspaceModel";
   import { buildAgentTranscriptBlocks } from "./agentTranscriptBlocks";
@@ -37,7 +38,7 @@
   let detailView = false;
 
   $: chatScrollKey = session
-    ? `${session.sessionId}:${session.protocol.chatMessages.map((message) => `${message.messageId}:${message.text.length}:${message.tool?.body.length ?? 0}:${message.status}`).join("|")}`
+    ? `${session.sessionId}:${session.protocol.chatMessages.map((message) => `${message.messageId}:${message.text.length}:${message.tool?.body.length ?? 0}:${message.status}`).join("|")}:${session.protocol.reasoningBlocks.map((block) => `${block.itemId}:${block.text.length}:${block.status}`).join("|")}`
     : "";
   $: scheduleChatScroll(chatScrollKey);
   $: historyThreads = session?.protocol.remoteHistory.threads ?? [];
@@ -387,6 +388,9 @@
                   />
                 </article>
               {/if}
+            {/each}
+            {#each session.protocol.reasoningBlocks as reasoning (reasoning.itemId)}
+              <AgentReasoningBlock block={reasoning} />
             {/each}
           </div>
         {:else}

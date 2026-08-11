@@ -23,6 +23,7 @@
   export let onHide: () => void | Promise<void> = () => {};
   export let onDetect: () => void | Promise<void> = () => {};
   export let onSend: (sessionId: string, text: string) => void | Promise<void> = () => {};
+  export let onStop: (sessionId: string) => void | Promise<void> = () => {};
   export let onApprovalProfileChange: (profile: CodexApprovalProfile) => void = () => {};
   export let onReasoningEffortChange: (effort: CodexReasoningEffort) => void = () => {};
   export let onModelChange: (model: string) => void = () => {};
@@ -57,6 +58,13 @@
       activeSession.protocol.remoteHistory.selected.status === "idle"
       || activeSession.protocol.remoteHistory.selected.status === "ready"
     ),
+  );
+  $: turnRunning = Boolean(
+    activeSession
+      && (
+        activeSession.protocol.status === "turnRunning"
+        || activeSession.protocol.status === "turnStopping"
+      ),
   );
   $: canRefreshHistory = Boolean(
     activeSession
@@ -146,7 +154,9 @@
       />
       <AgentComposer
         value={composerText}
-        disabled={!canSend}
+        disabled={!canSend && !turnRunning}
+        running={turnRunning}
+        stopping={activeSession?.protocol.status === "turnStopping"}
         approvalProfile={approvalProfile}
         reasoningEffort={reasoningEffort}
         model={model}
@@ -162,6 +172,11 @@
           composerText = value;
         }}
         onSubmit={submitComposer}
+        onStop={() => {
+          if (activeSession) {
+            void onStop(activeSession.sessionId);
+          }
+        }}
       />
     </div>
   </div>

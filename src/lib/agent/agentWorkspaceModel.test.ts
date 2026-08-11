@@ -15,6 +15,7 @@ import {
   beginAgentRemoteHistoryTurnsList,
   beginAgentSessionStart,
   beginAgentTurn,
+  beginAgentTurnInterrupt,
   clearAgentRemoteHistorySelection,
   createAgentWorkspaceSession,
   createAgentWorkspaceState,
@@ -336,6 +337,8 @@ describe("agentWorkspaceModel", () => {
         "{\"id\":3,\"result\":{\"turn\":{\"id\":\"turn-1\"}}}",
         "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"turn-1\"}}}",
         "{\"method\":\"thread/status/changed\",\"params\":{\"threadId\":\"thread-1\",\"status\":{\"type\":\"active\",\"activeFlags\":[\"thinking\"]}}}",
+        "{\"method\":\"item/reasoning/summaryTextDelta\",\"params\":{\"itemId\":\"reason-1\",\"turnId\":\"turn-1\",\"delta\":\"checking\"}}",
+        "{\"method\":\"item/completed\",\"params\":{\"turnId\":\"turn-1\",\"item\":{\"id\":\"reason-1\",\"type\":\"reasoning\",\"summary\":[{\"text\":\"checking files\"}]}}}",
         "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"item-1\",\"delta\":\"he\"}}",
         "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"item-1\",\"delta\":\"llo\"}}",
         "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"tokenUsage\":{\"total\":{\"totalTokens\":123,\"inputTokens\":100,\"cachedInputTokens\":80,\"outputTokens\":23,\"reasoningOutputTokens\":5},\"modelContextWindow\":1000}}}",
@@ -377,6 +380,48 @@ describe("agentWorkspaceModel", () => {
         status: "complete",
       },
     ]);
+    expect(state.sessionsById["agent-1"].protocol.reasoningBlocks).toEqual([
+      {
+        itemId: "reason-1",
+        turnId: "turn-1",
+        text: "checking files",
+        status: "complete",
+      },
+    ]);
+  });
+
+  it("keeps the turn stopping until the server confirms completion", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = beginAgentTurn(state, "agent-1", "long task", 3);
+    state = {
+      ...state,
+      sessionsById: {
+        ...state.sessionsById,
+        "agent-1": {
+          ...state.sessionsById["agent-1"],
+          protocol: {
+            ...state.sessionsById["agent-1"].protocol,
+            threadId: "thread-1",
+            activeTurnId: "turn-1",
+          },
+        },
+      },
+    };
+    state = beginAgentTurnInterrupt(state, "agent-1", 4);
+
+    expect(state.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "turnStopping",
+      interruptRequestId: 4,
+      activeTurnId: "turn-1",
+    });
   });
 
   it("tracks Codex tool events as structured chat messages", () => {

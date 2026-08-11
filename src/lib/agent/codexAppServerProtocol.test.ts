@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   codexAgentFinalTextFromMessage,
   codexAgentTextDeltaFromMessage,
+  codexReasoningEventFromMessage,
   codexApprovalRequestFromMessage,
   codexErrorMessageFromMessage,
   codexModelListFromMessage,
@@ -15,6 +16,7 @@ import {
   codexToolEventFromMessage,
   codexToolEventsFromMessage,
   codexTurnIdFromMessage,
+  isCodexTurnInterruptedMessage,
   codexThreadStartSettingsForProfile,
   createCodexApprovalResponse,
   createCodexInitializedNotification,
@@ -26,6 +28,7 @@ import {
   createCodexThreadStartRequest,
   createCodexThreadTurnsListRequest,
   createCodexTurnStartRequest,
+  createCodexTurnInterruptRequest,
   encodeCodexRpcMessage,
   isCodexTurnCompletedMessage,
   parseCodexRpcStream,
@@ -315,6 +318,69 @@ describe("codexAppServerProtocol", () => {
       text: "hello",
     });
     expect(isCodexTurnCompletedMessage(messages[5])).toBe(true);
+  });
+
+  it("extracts reasoning deltas and completed reasoning items", () => {
+    const messages = parseCodexRpcStream(
+      "",
+      [
+        JSON.stringify({
+          method: "item/reasoning/summaryTextDelta",
+          params: { itemId: "reason-1", turnId: "turn-1", delta: "Inspecting files" },
+        }),
+        JSON.stringify({
+          method: "item/completed",
+          params: {
+            turnId: "turn-1",
+            item: { id: "reason-1", type: "reasoning", summary: [{ type: "summary_text", text: "Inspecting files carefully" }] },
+          },
+        }),
+        JSON.stringify({
+          method: "turn/completed",
+          params: { turn: { id: "turn-1", status: "interrupted" } },
+        }),
+      ].join("\n") + "\n",
+    ).messages;
+
+    expect(codexReasoningEventFromMessage(messages[0])).toEqual({
+      itemId: "reason-1",
+      turnId: "turn-1",
+      text: "Inspecting files",
+      status: "running",
+      mode: "append",
+    });
+    expect(codexReasoningEventFromMessage(messages[1])).toMatchObject({
+      itemId: "reason-1",
+      text: "Inspecting files carefully",
+      status: "complete",
+      mode: "replace",
+    });
+    expect(isCodexTurnInterruptedMessage(messages[2])).toBe(true);
+
+    const compaction = parseCodexRpcStream(
+      "",
+      JSON.stringify({
+        method: "item/completed",
+        params: {
+          turnId: "turn-1",
+          item: { id: "compact-1", type: "contextCompaction", status: "completed" },
+        },
+      }) + "\n",
+    ).messages[0];
+    expect(codexToolEventFromMessage(compaction)).toMatchObject({
+      itemId: "compact-1",
+      kind: "contextCompaction",
+      title: "Context automatically compacted",
+      status: "complete",
+    });
+  });
+
+  it("creates an interrupt request for the active turn", () => {
+    expect(createCodexTurnInterruptRequest(8, "thread-1", "turn-1")).toEqual({
+      id: 8,
+      method: "turn/interrupt",
+      params: { threadId: "thread-1", turnId: "turn-1" },
+    });
   });
 
   it("extracts structured command, file change, and diff events", () => {

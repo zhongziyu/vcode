@@ -420,6 +420,21 @@ export function createCodexTurnStartRequest(
   };
 }
 
+export function createCodexTurnInterruptRequest(
+  id: CodexRpcId,
+  threadId: string,
+  turnId: string,
+): CodexRpcRequest {
+  return {
+    id,
+    method: "turn/interrupt",
+    params: {
+      threadId,
+      turnId,
+    },
+  };
+}
+
 export function createCodexApprovalResponse(
   request: CodexApprovalRequest,
   decision: CodexApprovalDecision,
@@ -756,10 +771,84 @@ export function isCodexTurnFailedMessage(message: CodexRpcParsedMessage): boolea
     && (message.method === "turn/failed" || message.method === "turn/error");
 }
 
+export function codexTurnErrorFromMessage(message: CodexRpcParsedMessage): string {
+  if (message.kind !== "notification") {
+    return "";
+  }
+
+  const params = messageParams(message);
+  const turn = isRecord(params.turn) ? params.turn : params;
+  return firstStringField(turn, ["error", "message", "reason", "detail"])
+    || (isRecord(turn.error) ? stringField(turn.error, "message") : "")
+    || "Codex turn failed";
+}
+
+export function isCodexTurnInterruptedMessage(message: CodexRpcParsedMessage): boolean {
+  if (message.kind !== "notification" || message.method !== "turn/completed") {
+    return false;
+  }
+
+  const params = messageParams(message);
+  const turn = isRecord(params.turn) ? params.turn : params;
+  const status = firstStringField(turn, ["status", "state"]).toLowerCase();
+  return ["interrupted", "cancelled", "canceled", "aborted", "stopped"].includes(status);
+}
+
 export type CodexAgentTextDelta = {
   itemId: string;
   text: string;
 };
+
+export type CodexReasoningEventStatus = "running" | "complete";
+export type CodexReasoningEventMode = "start" | "append" | "replace";
+export type CodexReasoningEvent = {
+  itemId: string;
+  turnId: string;
+  text: string;
+  status: CodexReasoningEventStatus;
+  mode: CodexReasoningEventMode;
+};
+
+export function codexReasoningEventFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexReasoningEvent | null {
+  if (message.kind !== "notification") {
+    return null;
+  }
+
+  const params = messageParams(message);
+  const item = isRecord(params.item) ? params.item : null;
+  const itemType = item ? stringField(item, "type") : "";
+  const isReasoningItem = itemType === "reasoning";
+  const isDelta = [
+    "item/reasoning/summaryTextDelta",
+    "item/reasoning/textDelta",
+    "item/reasoning/delta",
+  ].includes(message.method);
+
+  if (!isDelta && message.method !== "item/started" && message.method !== "item/completed") {
+    return null;
+  }
+  if (!isDelta && !isReasoningItem) {
+    return null;
+  }
+
+  const source = item ?? params;
+  const text = isDelta
+    ? firstStringField(params, ["delta", "text", "content"])
+    : textFromReasoningItem(source);
+  const status: CodexReasoningEventStatus = message.method === "item/completed"
+    ? "complete"
+    : "running";
+
+  return {
+    itemId: agentItemIdFromContainer(params) || (item ? stringField(item, "id") : "") || "reasoning-current",
+    turnId: stringField(params, "turnId") || (item ? stringField(item, "turnId") : ""),
+    text,
+    status,
+    mode: message.method === "item/completed" ? "replace" : isDelta ? "append" : "start",
+  };
+}
 
 export function codexAgentTextDeltaFromMessage(
   message: CodexRpcParsedMessage,
@@ -791,7 +880,7 @@ export type CodexAgentFinalText = {
   text: string;
 };
 
-export type CodexToolEventKind = "command" | "fileChange" | "diff" | "tool";
+export type CodexToolEventKind = "command" | "fileChange" | "diff" | "tool" | "contextCompaction";
 export type CodexToolEventStatus = "running" | "complete" | "failed";
 export type CodexToolEventMode = "start" | "append" | "replace";
 
@@ -983,9 +1072,32 @@ function toolEventFromThreadItem(
       return mcpToolEventFromItem(item, method, turnId);
     case "dynamicToolCall":
       return dynamicToolEventFromItem(item, method, turnId);
+    case "contextCompaction":
+      return contextCompactionToolEventFromItem(item, method, turnId);
     default:
       return null;
   }
+}
+
+function contextCompactionToolEventFromItem(
+  item: Record<string, unknown>,
+  method: string,
+  turnId: string,
+): CodexToolEvent | null {
+  const itemId = stringField(item, "id") || `context-compaction:${turnId || "current"}`;
+  const status = toolStatusFromValue(item.status, method);
+  return {
+    itemId,
+    turnId,
+    kind: "contextCompaction",
+    title: "Context automatically compacted",
+    subtitle: statusLabel(status),
+    status,
+    body: "",
+    language: "text",
+    mode: method === "item/completed" ? "replace" : "start",
+    changes: [],
+  };
 }
 
 function commandToolEventFromItem(
@@ -2059,6 +2171,30 @@ function textFromMessageContainer(value: Record<string, unknown>): string {
     })
     .filter(Boolean)
     .join("");
+}
+
+function textFromReasoningItem(value: Record<string, unknown>): string {
+  const direct = firstStringField(value, ["text", "content", "summary"]);
+  if (direct) {
+    return direct;
+  }
+
+  const summary = value.summary;
+  if (Array.isArray(summary)) {
+    return summary
+      .map((part) => {
+        if (typeof part === "string") {
+          return part;
+        }
+        return isRecord(part)
+          ? firstStringField(part, ["text", "content"])
+          : "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  return "";
 }
 
 function stringArray(value: unknown): string[] {

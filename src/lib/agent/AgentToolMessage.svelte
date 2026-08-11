@@ -18,6 +18,8 @@
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
   let reviewOpen = false;
   let showingAllFiles = false;
+  let detailsOpen = status === "streaming";
+  let previousStatus = status;
 
   $: bodyLines = bodyText(tool.body).split("\n");
   $: statusLabel = status === "streaming" ? "running" : status;
@@ -27,6 +29,10 @@
   $: hiddenFileCount = Math.max(0, changes.length - 3);
   $: totalAdditions = changes.reduce((total, change) => total + change.additions, 0);
   $: totalDeletions = changes.reduce((total, change) => total + change.deletions, 0);
+  $: if (status !== previousStatus) {
+    detailsOpen = status === "streaming";
+    previousStatus = status;
+  }
 
   onDestroy(() => {
     if (copyResetTimer) {
@@ -254,6 +260,7 @@
 {:else}
   <section
     class="agent-tool-message"
+    class:context-compaction={tool.kind === "contextCompaction"}
     class:running={status === "streaming"}
     class:failed={status === "failed"}
     class:complete={status === "complete"}
@@ -275,6 +282,26 @@
         {/if}
       </div>
       <span class="agent-tool-status">{statusLabel}</span>
+      {#if tool.body}
+        <button
+          class="agent-tool-expand-button"
+          type="button"
+          title={detailsOpen ? "Collapse output" : "Expand output"}
+          aria-label={detailsOpen ? "Collapse output" : "Expand output"}
+          aria-expanded={detailsOpen}
+          onclick={() => {
+            detailsOpen = !detailsOpen;
+          }}
+        >
+          {#if detailsOpen}
+            <ChevronDown size={14} />
+          {:else}
+            <ChevronRight size={14} />
+          {/if}
+        </button>
+      {:else}
+        <span></span>
+      {/if}
       <button
         class="agent-tool-copy-button"
         type="button"
@@ -290,7 +317,7 @@
       </button>
     </header>
 
-    {#if tool.body}
+    {#if detailsOpen && tool.body}
       <pre class="agent-tool-body" class:diff={tool.language === "diff"}><code>{#each bodyLines as line}<span class={lineClass(line)}>{line || " "}</span>{/each}</code></pre>
     {/if}
   </section>

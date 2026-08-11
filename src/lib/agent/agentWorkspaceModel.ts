@@ -1,7 +1,9 @@
 import {
   codexAgentFinalTextFromMessage,
   codexAgentTextDeltaFromMessage,
+  codexReasoningEventFromMessage,
   codexApprovalRequestFromMessage,
+  codexTurnErrorFromMessage,
   codexErrorMessageFromMessage,
   codexModelListFromMessage,
   codexThreadActivityFromMessage,
@@ -16,6 +18,7 @@ import {
   codexTurnIdFromMessage,
   isCodexTurnCompletedMessage,
   isCodexTurnFailedMessage,
+  isCodexTurnInterruptedMessage,
   parseCodexRpcStream,
   summarizeCodexOutboundMessage,
   type CodexRpcOutboundMessage,
@@ -96,6 +99,7 @@ export type AgentProtocolStatus =
   | "startingThread"
   | "threadReady"
   | "turnRunning"
+  | "turnStopping"
   | "failed";
 
 export type AgentProtocolMessage = {
@@ -129,6 +133,13 @@ export type AgentChatMessage = {
   text: string;
   status: AgentChatMessageStatus;
   tool?: AgentChatTool;
+};
+
+export type AgentReasoningBlock = {
+  itemId: string;
+  turnId: string;
+  text: string;
+  status: "running" | "complete" | "failed" | "stopped";
 };
 
 export type AgentThreadActivity = {
@@ -191,6 +202,7 @@ export type AgentProtocolState = {
   effectiveThreadSettings: CodexThreadRuntimeSettings | null;
   activeTurnId: string;
   activeTurnRequestId: number;
+  interruptRequestId: number;
   completedTurnCount: number;
   initializeRequestId: number;
   threadStartRequestId: number;
@@ -201,6 +213,7 @@ export type AgentProtocolState = {
   stdoutBuffer: string;
   messages: AgentProtocolMessage[];
   chatMessages: AgentChatMessage[];
+  reasoningBlocks: AgentReasoningBlock[];
   assistantMessagesByItemId: Record<string, string>;
   pendingResumeTurn: AgentPendingResumeTurn | null;
   remoteHistory: AgentRemoteHistoryState;
@@ -308,6 +321,7 @@ export function createAgentProtocolState(
     effectiveThreadSettings: null,
     activeTurnId: "",
     activeTurnRequestId: 0,
+    interruptRequestId: 0,
     completedTurnCount: 0,
     initializeRequestId: 0,
     threadStartRequestId: 0,
@@ -318,6 +332,7 @@ export function createAgentProtocolState(
     stdoutBuffer: "",
     messages: [],
     chatMessages: [],
+    reasoningBlocks: [],
     assistantMessagesByItemId: {},
     pendingResumeTurn: null,
     remoteHistory: createAgentRemoteHistoryState(),
@@ -643,6 +658,8 @@ export function beginAgentTurn(
         },
         activeTurnId: "",
         activeTurnRequestId: turnRequestId,
+        interruptRequestId: 0,
+        reasoningBlocks: [],
       },
       "user",
       text,
@@ -719,6 +736,8 @@ export function beginAgentHistoryThreadTurn(
         },
         activeTurnId: "",
         activeTurnRequestId: turnRequestId,
+        interruptRequestId: 0,
+        reasoningBlocks: [],
         threadResumeRequestId: 0,
         pendingResumeTurn: null,
       },
@@ -752,11 +771,29 @@ export function beginAgentPendingResumeTurn(
         },
         activeTurnId: "",
         activeTurnRequestId: turnRequestId,
+        interruptRequestId: 0,
+        reasoningBlocks: [],
         threadResumeRequestId: 0,
         pendingResumeTurn: null,
       },
     };
   });
+}
+
+export function beginAgentTurnInterrupt(
+  state: AgentWorkspaceState,
+  sessionId: string,
+  interruptRequestId: number,
+): AgentWorkspaceState {
+  return updateAgentWorkspaceSession(state, sessionId, (session) => ({
+    ...session,
+    protocol: {
+      ...session.protocol,
+      status: "turnStopping",
+      message: "Stopping Codex",
+      interruptRequestId,
+    },
+  }));
 }
 
 export function openAgentLiveConversation(
@@ -1264,6 +1301,19 @@ function applyParsedProtocolMessage(
       };
     }
 
+    if (
+      message.kind === "response"
+      && protocol.interruptRequestId > 0
+      && String(message.id) === String(protocol.interruptRequestId)
+    ) {
+      return {
+        ...protocol,
+        status: "turnRunning",
+        message: `Could not stop Codex: ${errorMessage}`,
+        interruptRequestId: 0,
+      };
+    }
+
     return {
       ...protocol,
       status: "failed",
@@ -1416,15 +1466,20 @@ function applyParsedProtocolMessage(
     protocol,
   );
 
+  const reasoningEvent = codexReasoningEventFromMessage(message);
+  const withReasoning = reasoningEvent
+    ? applyReasoningEvent(nextProtocol, reasoningEvent)
+    : nextProtocol;
+
   const agentDelta = codexAgentTextDeltaFromMessage(message);
   if (agentDelta) {
-    return appendAssistantText(nextProtocol, agentDelta.itemId, agentDelta.text, "streaming");
+    return appendAssistantText(withReasoning, agentDelta.itemId, agentDelta.text, "streaming");
   }
 
   const agentFinalText = codexAgentFinalTextFromMessage(message);
   if (agentFinalText) {
     return replaceAssistantText(
-      nextProtocol,
+      withReasoning,
       agentFinalText.itemId,
       agentFinalText.text,
       "complete",
@@ -1432,29 +1487,39 @@ function applyParsedProtocolMessage(
   }
 
   if (isCodexTurnFailedMessage(message)) {
-    return {
-      ...completeStreamingAssistantMessages(nextProtocol, "failed"),
+    return appendAgentTurnError({
+      ...completeStreamingAssistantMessages(
+        finalizeReasoningBlocks(withReasoning, "failed"),
+        "failed",
+      ),
       status: "failed",
-      message: "Codex turn failed",
-      threadActivity: {
-        type: "idle",
-        activeFlags: [],
-      },
-      activeTurnId: "",
-    };
-  }
-
-  if (isCodexTurnCompletedMessage(message)) {
-    return {
-      ...completeStreamingAssistantMessages(nextProtocol, "complete"),
-      status: "threadReady",
-      message: "Codex thread ready",
+      message: codexTurnErrorFromMessage(message),
       threadActivity: {
         type: "idle",
         activeFlags: [],
       },
       activeTurnId: "",
       activeTurnRequestId: 0,
+      interruptRequestId: 0,
+    }, codexTurnErrorFromMessage(message));
+  }
+
+  if (isCodexTurnCompletedMessage(message)) {
+    const interrupted = isCodexTurnInterruptedMessage(message);
+    return {
+      ...completeStreamingAssistantMessages(
+        finalizeReasoningBlocks(withReasoning, interrupted ? "stopped" : "complete"),
+        "complete",
+      ),
+      status: "threadReady",
+      message: interrupted ? "Codex turn stopped" : "Codex thread ready",
+      threadActivity: {
+        type: "idle",
+        activeFlags: [],
+      },
+      activeTurnId: "",
+      activeTurnRequestId: 0,
+      interruptRequestId: 0,
       completedTurnCount: nextProtocol.completedTurnCount + 1,
     };
   }
@@ -1466,7 +1531,7 @@ function applyParsedProtocolMessage(
     const resumedPending = readyPendingResumeTurn(nextProtocol, message, threadId);
 
     return {
-      ...nextProtocol,
+      ...withReasoning,
       status: "threadReady",
       message: "Codex thread ready",
       threadId,
@@ -1480,15 +1545,15 @@ function applyParsedProtocolMessage(
 
   const threadActivity = codexThreadActivityFromMessage(message);
   if (threadActivity) {
-    return applyThreadActivity(nextProtocol, threadActivity);
+    return applyThreadActivity(withReasoning, threadActivity);
   }
 
   const turnId = codexTurnIdFromMessage(message);
   if (turnId && nextProtocol.activeTurnRequestId > 0) {
     return {
-      ...nextProtocol,
-      status: "turnRunning",
-      message: "Codex is responding",
+      ...withReasoning,
+      status: nextProtocol.status === "turnStopping" ? "turnStopping" : "turnRunning",
+      message: nextProtocol.status === "turnStopping" ? "Stopping Codex" : "Codex is responding",
       activeTurnId: turnId,
     };
   }
@@ -1532,8 +1597,10 @@ function applyThreadActivity(
   if (threadActivity.type === "active") {
     return {
       ...nextProtocol,
-      status: "turnRunning",
-      message: protocol.activeTurnRequestId > 0
+      status: protocol.status === "turnStopping" ? "turnStopping" : "turnRunning",
+      message: protocol.status === "turnStopping"
+        ? "Stopping Codex"
+        : protocol.activeTurnRequestId > 0
         ? "Codex is responding"
         : "Codex is active",
     };
@@ -1637,6 +1704,69 @@ function applyToolEvent(
       },
     };
   });
+}
+
+function applyReasoningEvent(
+  protocol: AgentProtocolState,
+  event: {
+    itemId: string;
+    turnId: string;
+    text: string;
+    status: "running" | "complete";
+    mode: "start" | "append" | "replace";
+  },
+): AgentProtocolState {
+  const itemId = event.itemId || "reasoning-current";
+  const existing = protocol.reasoningBlocks.find((block) => block.itemId === itemId);
+  if (!existing) {
+    return {
+      ...protocol,
+      reasoningBlocks: [
+        ...protocol.reasoningBlocks,
+        {
+          itemId,
+          turnId: event.turnId || protocol.activeTurnId,
+          text: event.text,
+          status: event.status,
+        },
+      ],
+    };
+  }
+
+  return {
+    ...protocol,
+    reasoningBlocks: protocol.reasoningBlocks.map((block) => (
+      block.itemId !== itemId
+        ? block
+        : {
+          ...block,
+          turnId: event.turnId || block.turnId,
+          text: event.mode === "append"
+            ? `${block.text}${event.text}`
+            : event.text || block.text,
+          status: event.status,
+        }
+    )),
+  };
+}
+
+function finalizeReasoningBlocks(
+  protocol: AgentProtocolState,
+  status: AgentReasoningBlock["status"],
+): AgentProtocolState {
+  return {
+    ...protocol,
+    reasoningBlocks: protocol.reasoningBlocks.map((block) => (
+      block.status === "running" ? { ...block, status } : block
+    )),
+  };
+}
+
+function appendAgentTurnError(
+  protocol: AgentProtocolState,
+  text: string,
+): AgentProtocolState {
+  return appendChatMessage(protocol, "system", text, "failed");
 }
 
 function chatStatusFromToolStatus(status: CodexToolEvent["status"]): AgentChatMessageStatus {
