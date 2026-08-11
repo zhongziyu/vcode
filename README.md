@@ -58,6 +58,12 @@ platform.
   downloads the complete array solely to render a page. Object/pickle and
   structured dtypes are rejected, retained rows are capped at 20,000, and
   both C-order and Fortran-order numeric arrays are supported.
+- Opens `.pt`, `.pth`, and `.bin` candidates in a readonly PyTorch checkpoint
+  inspector. ZIP-based checkpoints are recognized from their contents, and
+  the inspector lists archive entries, `data.pkl`, storage counts, and storage
+  bytes without deserializing pickle or downloading tensor payloads. Legacy
+  pickle files and unrecognized `.bin` content remain protected from execution
+  and are reported as unsupported.
 
 ### Large files and logs
 

@@ -48,6 +48,12 @@ describe("documentRouter", () => {
     expect(previewKindForEntry(entry("/work/data.npy"))).toBe("array");
   });
 
+  it("routes PyTorch checkpoint candidates to the safe checkpoint preview", () => {
+    for (const path of ["/work/model.pt", "/work/model.PTH", "/work/model.bin"]) {
+      expect(previewKindForEntry(entry(path))).toBe("torch");
+    }
+  });
+
   it("keeps unsupported files and non-files out of Preview", () => {
     expect(previewKindForEntry(entry("/work/a.svg"))).toBeNull();
     expect(previewKindForEntry(entry("/work/a.py"))).toBeNull();

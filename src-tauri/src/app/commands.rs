@@ -15,8 +15,9 @@ use crate::remote_fs::download_task::{DownloadTaskCancelToken, DownloadTaskSnaps
 use crate::remote_fs::types::{
     DownloadEntryResult, FileWindowRequest, FileWindowResult, OpenFileResult,
     RemoteByteRangeRequest, RemoteEntry, RemoteMetadata, RemoteNpyPreviewRequest,
-    RemoteNpyPreviewResult, RemoteSnapshotRequest, RemoteWorkbookPreviewRequest,
-    RemoteWorkbookPreviewResult, SaveRequest, SaveResult,
+    RemoteNpyPreviewResult, RemoteSnapshotRequest, RemoteTorchPreviewRequest,
+    RemoteTorchPreviewResult, RemoteWorkbookPreviewRequest, RemoteWorkbookPreviewResult,
+    SaveRequest, SaveResult,
 };
 use crate::ssh::config::{read_ssh_hosts, SshHost};
 use crate::ssh::session::connect_sftp;
@@ -824,6 +825,23 @@ pub async fn read_npy_preview(
         .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
     let sftp = connection.resource();
     let result = crate::remote_fs::npy_ops::read_npy_preview(&sftp, request).await;
+    drop(sftp);
+    drop(connection);
+    result
+}
+
+#[tauri::command]
+pub async fn read_torch_preview(
+    connection_id: String,
+    request: RemoteTorchPreviewRequest,
+    state: State<'_, AppState>,
+) -> Result<RemoteTorchPreviewResult, CommandError> {
+    let connection = state
+        .sftp_guard(&connection_id)
+        .await
+        .ok_or_else(|| CommandError::MissingConnection(connection_id.clone()))?;
+    let sftp = connection.resource();
+    let result = crate::remote_fs::torch_ops::read_torch_preview(&sftp, request).await;
     drop(sftp);
     drop(connection);
     result

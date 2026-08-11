@@ -187,6 +187,39 @@ pub struct RemoteNpyPreviewResult {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RemoteTorchPreviewRequest {
+    pub path: RemotePath,
+    pub expected_size: u64,
+    pub expected_mtime_ms: Option<i64>,
+    pub max_file_bytes: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteTorchArchiveEntry {
+    pub name: String,
+    pub kind: String,
+    pub compression_method: u16,
+    pub compressed_size: u64,
+    pub uncompressed_size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteTorchPreviewResult {
+    pub format: String,
+    pub file_size: u64,
+    pub archive_root: Option<String>,
+    pub entries: Vec<RemoteTorchArchiveEntry>,
+    pub storage_count: u64,
+    pub storage_bytes: u64,
+    pub has_data_pickle: bool,
+    pub truncated: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub enum FileWindowEncoding {
     Utf8,

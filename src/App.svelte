@@ -52,6 +52,7 @@
     readFileWindow,
     readRemoteSnapshot,
     readNpyPreview,
+    readTorchPreview,
     readWorkbookPreview,
     renameEntry,
     resizeTerminal,
@@ -437,6 +438,7 @@
     readRemoteSnapshot,
     readRemoteByteRange,
     readNpyPreview,
+    readTorchPreview,
     readWorkbookPreview,
     createObjectUrl: (bytes, mimeType) => {
       const buffer = bytes.buffer.slice(
@@ -505,9 +507,11 @@
       ? previewController.openImage(entry)
       : previewKind === "array"
         ? previewController.openArray(entry)
-        : isWorkbookEntry(entry)
-          ? previewController.openWorkbook(entry)
-          : previewController.openTable(entry),
+        : previewKind === "torch"
+          ? previewController.openTorch(entry)
+          : isWorkbookEntry(entry)
+            ? previewController.openWorkbook(entry)
+            : previewController.openTable(entry),
     resetLargeFile: () => largeFileController.reset(null),
     resolveDirtyBefore: (reason) => dirtyFileController.resolveBefore(reason),
     setStatus: (message) => {

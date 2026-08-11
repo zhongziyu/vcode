@@ -484,6 +484,22 @@ rejects structured dtypes, and does not execute Python. Every page read
 validates the expected size and available mtime before and after SFTP I/O, so
 changed files cannot be combined into one preview.
 
+`.pt`, `.pth`, and `.bin` are routed to the read-only checkpoint inspector as
+candidate extensions. The Rust command first validates a fixed remote snapshot,
+then reads only a bounded prefix and ZIP tail/central directory. ZIP entries
+are classified as metadata, storage, or other; the result contains names and
+sizes, plus the presence of `data.pkl` and aggregate storage bytes. A `.bin`
+file is not trusted from its extension alone: its content must have a ZIP or
+legacy pickle signature. `data.pkl` is deliberately not deserialized, and no
+remote Python process is started, so this MVP cannot execute checkpoint code or
+reconstruct arbitrary Python objects. Legacy pickle checkpoints are identified
+and shown as unsupported. The entry list is capped at 10,000 records and the
+central directory at 16 MiB; only the visible rows are rendered in the
+frontend. Checkpoint source size is capped at 1 TiB, but each SFTP range remains
+capped at 1 MiB and tensor storage payloads are not read. Tensor dtype/shape and
+selected tensor values are a separate future capability requiring a restricted
+pickle opcode parser and additional storage range reads.
+
 ## Delete and Download Tasks
 
 Recursive delete uses SFTP and never invokes `rm -rf`. The UI first requests a
@@ -586,7 +602,7 @@ Changes must preserve these rules:
 
 ## Current Boundaries
 
-There is no `.xlsb` or `.ods` workbook viewer, PyTorch checkpoint decoder,
+There is no `.xlsb` or `.ods` workbook viewer or PyTorch tensor decoder,
 LSP, notebook runtime, Python runner, debugger, extension host, workspace
 search, file watcher, automatic recovery persistence, or Git UI.
 Monaco contributes local editing and syntax services only. A future remote

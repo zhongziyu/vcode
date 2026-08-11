@@ -85,6 +85,32 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     hasNext: false,
     truncated: false,
   }));
+  const readTorchPreview = vi.fn(async () => ({
+    format: "torchZip" as const,
+    fileSize: 128,
+    archiveRoot: "archive",
+    entries: [
+      {
+        name: "archive/data.pkl",
+        kind: "metadata",
+        compressionMethod: 0,
+        compressedSize: 20,
+        uncompressedSize: 20,
+      },
+      {
+        name: "archive/data/0",
+        kind: "storage",
+        compressionMethod: 0,
+        compressedSize: 64,
+        uncompressedSize: 64,
+      },
+    ],
+    storageCount: 1,
+    storageBytes: 64,
+    hasDataPickle: true,
+    truncated: false,
+    message: "Read-only PyTorch ZIP metadata. data.pkl is intentionally not deserialized",
+  }));
   const createObjectUrl = vi.fn(() => "blob:image-1");
   const revokeObjectUrl = vi.fn();
   const options: PreviewWorkspaceControllerOptions = {
@@ -101,6 +127,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     readRemoteByteRange,
     readWorkbookPreview,
     readNpyPreview,
+    readTorchPreview,
     createObjectUrl,
     revokeObjectUrl,
     setStatus: (message) => statuses.push(message),
@@ -117,6 +144,7 @@ function harness(overrides: Partial<PreviewWorkspaceControllerOptions> = {}) {
     readRemoteByteRange,
     readWorkbookPreview,
     readNpyPreview,
+    readTorchPreview,
     createObjectUrl,
     revokeObjectUrl,
     get fileWorkspace(): FileWorkspaceState {
@@ -330,6 +358,44 @@ describe("previewWorkspaceController", () => {
       maxColumns: 256,
     }));
     expect(app.previewWorkspace).not.toHaveProperty("bytes");
+  });
+
+  it("opens a PyTorch checkpoint as metadata without retaining archive bytes", async () => {
+    const app = harness();
+
+    expect(await app.controller.openTorch(entry("/work/model.pt"))).toBe(true);
+
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      kind: "torch",
+      phase: "ready",
+      format: "torchZip",
+      archiveRoot: "archive",
+      storageCount: 1,
+      hasDataPickle: true,
+    });
+    expect(app.readTorchPreview).toHaveBeenCalledWith("conn-1", expect.objectContaining({
+      path: { raw: "/work/model.pt" },
+      expectedSize: 8,
+    }));
+    expect(app.previewWorkspace).not.toHaveProperty("bytes");
+  });
+
+  it("keeps an inspector error when a checkpoint candidate is not a supported archive", async () => {
+    const app = harness({
+      readTorchPreview: vi.fn(async () => {
+        throw new Error("PyTorch preview failed: legacy pickle cannot be decoded");
+      }),
+    });
+
+    expect(await app.controller.openTorch(entry("/work/model.bin"))).toBe(false);
+
+    const sessionId = app.fileWorkspace.registry.activeSessionId;
+    expect(activePreviewRecord(app.previewWorkspace, sessionId)).toMatchObject({
+      kind: "torch",
+      phase: "failed",
+      error: "PyTorch preview failed: legacy pickle cannot be decoded",
+    });
   });
 
   it("drops late snapshot results after the preview session is removed", async () => {

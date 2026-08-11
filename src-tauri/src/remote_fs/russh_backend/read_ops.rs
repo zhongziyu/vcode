@@ -17,7 +17,7 @@ const BINARY_SAMPLE_BYTES: usize = 8 * 1024;
 const MAX_FILE_WINDOW_BYTES: u64 = 512 * 1024;
 const MAX_REMOTE_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_REMOTE_RANGE_BYTES: u64 = 1024 * 1024;
-const MAX_REMOTE_RANGE_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_REMOTE_RANGE_FILE_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 
 pub async fn open_file(
     sftp: &Arc<SftpSession>,

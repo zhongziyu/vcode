@@ -5,6 +5,8 @@ import type {
   RemoteNpyPreviewRequest,
   RemoteNpyPreviewResult,
   RemoteSnapshotRequest,
+  RemoteTorchPreviewRequest,
+  RemoteTorchPreviewResult,
   RemoteWorkbookPreviewRequest,
   RemoteWorkbookPreviewResult,
 } from "../api/api";
@@ -25,6 +27,7 @@ import type {
   TableDelimiter,
   TablePreviewRecord,
   TableSource,
+  TorchPreviewRecord,
   PreviewWorkspaceState,
 } from "./previewTypes";
 
@@ -35,6 +38,7 @@ export const TABLE_PREVIEW_CHUNK_BYTES = 256 * 1024;
 export const MAX_TABLE_ROWS = 20_000;
 export const MAX_TABLE_COLUMNS = 128;
 export const MAX_NPY_PREVIEW_BYTES = 4 * 1024 * 1024 * 1024;
+export const MAX_TORCH_PREVIEW_BYTES = 1024 * 1024 * 1024 * 1024;
 export const NPY_PREVIEW_ROWS = 512;
 export const NPY_PREVIEW_COLUMNS = 256;
 export const MAX_NPY_RETAINED_ROWS = 20_000;
@@ -74,6 +78,10 @@ export type PreviewWorkspaceControllerOptions = {
     connectionId: string,
     request: RemoteNpyPreviewRequest,
   ) => Promise<RemoteNpyPreviewResult>;
+  readTorchPreview: (
+    connectionId: string,
+    request: RemoteTorchPreviewRequest,
+  ) => Promise<RemoteTorchPreviewResult>;
   createObjectUrl: (bytes: Uint8Array, mimeType: ImageMimeType) => string;
   revokeObjectUrl: (objectUrl: string) => void;
   setStatus: (message: string) => void;
@@ -189,6 +197,25 @@ export function createPreviewWorkspaceController(
     return loadArray(opened.sessionId, connection.connectionId, entry.path, entry.metadata);
   }
 
+  async function openTorch(entry: RemoteEntry) {
+    const connection = options.getConnection();
+    if (!connection.connectionId || connection.busy) {
+      options.setStatus(connection.connectionId ? "Busy" : "Not connected");
+      return false;
+    }
+
+    const opened = options.fileController.openPreviewEntry(entry);
+    const existing = getWorkspace().recordsBySessionId[opened.sessionId];
+    if (existing?.kind === "torch" && existing.path === entry.path && existing.phase !== "failed") {
+      options.setStatus(existing.phase === "ready"
+        ? `Previewing ${entry.name}`
+        : `Loading ${entry.name}`);
+      return true;
+    }
+
+    return loadTorch(opened.sessionId, connection.connectionId, entry.path, entry.metadata);
+  }
+
   async function reload(sessionId = options.getActiveSessionId()) {
     const session = options.getSession(sessionId);
     const connection = options.getConnection();
@@ -226,6 +253,9 @@ export function createPreviewWorkspaceController(
     }
     if (record?.kind === "array") {
       return loadArray(sessionId, connection.connectionId, session.path, session.metadata);
+    }
+    if (record?.kind === "torch") {
+      return loadTorch(sessionId, connection.connectionId, session.path, session.metadata);
     }
     return loadImage(sessionId, connection.connectionId, session.path, session.metadata);
   }
@@ -496,6 +526,68 @@ export function createPreviewWorkspaceController(
       return readArrayPage(sessionId, connectionId, path, metadata, generation, 0, false);
     } catch (error) {
       return failArrayLoad(sessionId, connectionId, path, generation, error);
+    }
+  }
+
+  async function loadTorch(
+    sessionId: FileSessionId,
+    connectionId: string,
+    path: string,
+    initialMetadata: RemoteMetadata,
+  ) {
+    const generation = getWorkspace().generation + 1;
+    replaceRecord(sessionId, {
+      kind: "torch",
+      sessionId,
+      path,
+      metadata: initialMetadata,
+      phase: "loading",
+      requestGeneration: generation,
+      format: "unknown",
+      archiveRoot: null,
+      entries: [],
+      storageCount: 0,
+      storageBytes: 0,
+      hasDataPickle: false,
+      truncated: false,
+      message: "Reading checkpoint metadata...",
+      error: "",
+    }, generation);
+    setActiveStatus(sessionId, `Loading ${path}`);
+
+    try {
+      const metadata = await options.statPath(connectionId, path);
+      if (!isRequestCurrent(sessionId, connectionId, path, generation)) {
+        return false;
+      }
+      options.fileController.updateSession(sessionId, (session) =>
+        updateFileSessionMetadata(session, metadata));
+      updateRecord(sessionId, generation, (record) => ({ ...record, metadata }));
+
+      const result = await options.readTorchPreview(connectionId, {
+        path: { raw: path },
+        expectedSize: metadata.size,
+        expectedMtimeMs: metadata.mtimeMs,
+        maxFileBytes: MAX_TORCH_PREVIEW_BYTES,
+      });
+      if (!isRequestCurrent(sessionId, connectionId, path, generation)) {
+        return false;
+      }
+      updateRecord(sessionId, generation, (record) => applyTorchResult(record, result));
+      setActiveStatus(sessionId, `Previewing ${path}`);
+      return true;
+    } catch (error) {
+      if (!isRequestCurrent(sessionId, connectionId, path, generation)) {
+        return false;
+      }
+      const message = (options.errorMessage ?? commandErrorMessage)(error);
+      updateRecord(sessionId, generation, (record) => ({
+        ...record,
+        phase: "failed",
+        error: message,
+      }));
+      setActiveStatus(sessionId, message);
+      return false;
     }
   }
 
@@ -950,6 +1042,7 @@ export function createPreviewWorkspaceController(
     openTable,
     openWorkbook,
     openArray,
+    openTorch,
     selectArrayAxes,
     reload,
     loadMore,
@@ -995,6 +1088,28 @@ function applyArrayPage(
     totalColumns: result.totalColumns,
     hasMore: result.hasNext && !reachedRowLimit,
     truncated: result.truncated || reachedRowLimit,
+    error: "",
+  };
+}
+
+function applyTorchResult(
+  record: PreviewRecord,
+  result: RemoteTorchPreviewResult,
+): TorchPreviewRecord {
+  if (record.kind !== "torch") {
+    throw new Error("Checkpoint preview returned for a non-checkpoint session");
+  }
+  return {
+    ...record,
+    phase: "ready",
+    format: result.format,
+    archiveRoot: result.archiveRoot,
+    entries: result.entries,
+    storageCount: result.storageCount,
+    storageBytes: result.storageBytes,
+    hasDataPickle: result.hasDataPickle,
+    truncated: result.truncated,
+    message: result.message,
     error: "",
   };
 }

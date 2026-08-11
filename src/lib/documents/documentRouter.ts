@@ -5,6 +5,7 @@ const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
 const TABLE_EXTENSIONS = new Set(["csv", "tsv"]);
 const WORKBOOK_EXTENSIONS = new Set(["xls", "xlsx"]);
 const ARRAY_EXTENSIONS = new Set(["npy"]);
+const TORCH_EXTENSIONS = new Set(["pt", "pth", "bin"]);
 
 export function previewKindForEntry(entry: RemoteEntry): PreviewKind | null {
   if (entry.metadata.kind !== "file") {
@@ -17,6 +18,9 @@ export function previewKindForEntry(entry: RemoteEntry): PreviewKind | null {
   }
   if (ARRAY_EXTENSIONS.has(extension)) {
     return "array";
+  }
+  if (TORCH_EXTENSIONS.has(extension)) {
+    return "torch";
   }
   return TABLE_EXTENSIONS.has(extension) || WORKBOOK_EXTENSIONS.has(extension)
     ? "table"

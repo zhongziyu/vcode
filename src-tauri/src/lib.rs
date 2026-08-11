@@ -59,6 +59,7 @@ pub fn run() {
             app::commands::read_remote_snapshot,
             app::commands::read_workbook_preview,
             app::commands::read_npy_preview,
+            app::commands::read_torch_preview,
             app::commands::stat_path,
             app::commands::save_file,
             app::commands::start_terminal,

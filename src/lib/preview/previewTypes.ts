@@ -1,7 +1,7 @@
-import type { RemoteMetadata } from "../api/api";
+import type { RemoteMetadata, RemoteTorchArchiveEntry } from "../api/api";
 import type { DelimitedParserState } from "./table/delimitedParser";
 
-export type PreviewKind = "image" | "table" | "array";
+export type PreviewKind = "image" | "table" | "array" | "torch";
 
 export type ImageMimeType =
   | "image/png"
@@ -73,7 +73,25 @@ export type ArrayPreviewRecord = {
   error: string;
 };
 
-export type PreviewRecord = ImagePreviewRecord | TablePreviewRecord | ArrayPreviewRecord;
+export type TorchPreviewRecord = {
+  kind: "torch";
+  sessionId: string;
+  path: string;
+  metadata: RemoteMetadata;
+  phase: "loading" | "ready" | "failed";
+  requestGeneration: number;
+  format: "torchZip" | "legacyPickle" | "zip" | "unknown";
+  archiveRoot: string | null;
+  entries: RemoteTorchArchiveEntry[];
+  storageCount: number;
+  storageBytes: number;
+  hasDataPickle: boolean;
+  truncated: boolean;
+  message: string;
+  error: string;
+};
+
+export type PreviewRecord = ImagePreviewRecord | TablePreviewRecord | ArrayPreviewRecord | TorchPreviewRecord;
 
 export type PreviewWorkspaceState = {
   generation: number;

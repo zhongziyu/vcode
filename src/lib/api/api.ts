@@ -335,6 +335,33 @@ export type RemoteNpyPreviewResult = {
   truncated: boolean;
 };
 
+export type RemoteTorchPreviewRequest = {
+  path: { raw: string };
+  expectedSize: number;
+  expectedMtimeMs: number | null;
+  maxFileBytes: number;
+};
+
+export type RemoteTorchArchiveEntry = {
+  name: string;
+  kind: string;
+  compressionMethod: number;
+  compressedSize: number;
+  uncompressedSize: number;
+};
+
+export type RemoteTorchPreviewResult = {
+  format: "torchZip" | "legacyPickle" | "zip" | "unknown";
+  fileSize: number;
+  archiveRoot: string | null;
+  entries: RemoteTorchArchiveEntry[];
+  storageCount: number;
+  storageBytes: number;
+  hasDataPickle: boolean;
+  truncated: boolean;
+  message: string;
+};
+
 export type SaveRequest = {
   path: { raw: string };
   text: string;
@@ -534,6 +561,13 @@ export async function readNpyPreview(
   request: RemoteNpyPreviewRequest,
 ): Promise<RemoteNpyPreviewResult> {
   return invoke<RemoteNpyPreviewResult>("read_npy_preview", { connectionId, request });
+}
+
+export async function readTorchPreview(
+  connectionId: string,
+  request: RemoteTorchPreviewRequest,
+): Promise<RemoteTorchPreviewResult> {
+  return invoke<RemoteTorchPreviewResult>("read_torch_preview", { connectionId, request });
 }
 
 export async function statPath(connectionId: string, path: string): Promise<RemoteMetadata> {
