@@ -413,6 +413,21 @@ export function createCodexThreadForkRequest(
   };
 }
 
+export function createCodexThreadRollbackRequest(
+  id: CodexRpcId,
+  threadId: string,
+  numTurns = 1,
+): CodexRpcRequest {
+  return {
+    id,
+    method: "thread/rollback",
+    params: {
+      threadId,
+      numTurns,
+    },
+  };
+}
+
 export function createCodexModelListRequest(
   id: CodexRpcId,
   options: CodexModelListRequestOptions = {},

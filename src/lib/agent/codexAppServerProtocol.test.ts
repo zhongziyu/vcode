@@ -24,6 +24,7 @@ import {
   createCodexModelListRequest,
   createCodexThreadListRequest,
   createCodexThreadForkRequest,
+  createCodexThreadRollbackRequest,
   createCodexThreadReadRequest,
   createCodexThreadResumeRequest,
   createCodexThreadStartRequest,
@@ -152,6 +153,17 @@ describe("codexAppServerProtocol", () => {
         config: {
           model_reasoning_effort: "medium",
         },
+      },
+    });
+  });
+
+  it("rolls back one completed turn on the same thread", () => {
+    expect(createCodexThreadRollbackRequest(9, "thread-current")).toEqual({
+      id: 9,
+      method: "thread/rollback",
+      params: {
+        threadId: "thread-current",
+        numTurns: 1,
       },
     });
   });

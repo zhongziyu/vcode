@@ -26,6 +26,7 @@ import {
   createCodexModelListRequest,
   createCodexThreadListRequest,
   createCodexThreadForkRequest,
+  createCodexThreadRollbackRequest,
   createCodexThreadResumeRequest,
   createCodexThreadStartRequest,
   createCodexTurnInterruptRequest,
@@ -315,8 +316,14 @@ export function createAgentProtocolController(
       return false;
     }
 
-    const forkRequestId = reserveRequestId(sessionId);
-    if (!forkRequestId) {
+    const lastUserMessageId = lastUserMessageIdIn(
+      liveTargetMessage
+        ? session.protocol.chatMessages
+        : selectedHistory.messages,
+    );
+    const strategy = messageId === lastUserMessageId ? "rollback" : "fork";
+    const requestId = reserveRequestId(sessionId);
+    if (!requestId) {
       return false;
     }
     setWorkspace(beginAgentEdit(
@@ -326,19 +333,36 @@ export function createAgentProtocolController(
       messageId,
       turnId,
       editedText,
-      forkRequestId,
+      requestId,
+      strategy,
     ));
-    options.setStatus("Forking Codex conversation");
+    options.setStatus(strategy === "rollback"
+      ? "Rolling back last Codex turn"
+      : "Forking Codex conversation");
     return sendRpc(
       sessionId,
       session.backendAgentId,
-      createCodexThreadForkRequest(
-        forkRequestId,
-        sourceThreadId,
-        options.getThreadSettings(),
-        { beforeTurnId: turnId },
-      ),
+      strategy === "rollback"
+        ? createCodexThreadRollbackRequest(requestId, sourceThreadId, 1)
+        : createCodexThreadForkRequest(
+          requestId,
+          sourceThreadId,
+          options.getThreadSettings(),
+          { beforeTurnId: turnId },
+        ),
     );
+  }
+
+  function lastUserMessageIdIn(
+    messages: Array<{ messageId: string; role: string }>,
+  ) {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index].role === "user") {
+        return messages[index].messageId;
+      }
+    }
+
+    return "";
   }
 
   async function sendReadyEditedPrompt(sessionId: string) {
@@ -349,7 +373,7 @@ export function createAgentProtocolController(
       || !session.backendAgentId
       || !pending
       || pending.status !== "readyToSend"
-      || !pending.forkedThreadId
+      || !pending.targetThreadId
     ) {
       return false;
     }
@@ -365,7 +389,7 @@ export function createAgentProtocolController(
       session.backendAgentId,
       createCodexTurnStartRequest(
         turnStartId,
-        pending.forkedThreadId,
+        pending.targetThreadId,
         pending.text,
         options.getThreadSettings(),
       ),

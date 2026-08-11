@@ -324,6 +324,19 @@ describe("agentProtocolController", () => {
           text: "old answer",
           status: "complete",
         },
+        {
+          messageId: "chat-3",
+          role: "user",
+          text: "later prompt",
+          status: "complete",
+          turnId: "turn-later",
+        },
+        {
+          messageId: "chat-4",
+          role: "assistant",
+          text: "later answer",
+          status: "complete",
+        },
       ],
     });
 
@@ -378,7 +391,7 @@ describe("agentProtocolController", () => {
     });
   });
 
-  it("forks the selected history thread when its last user message is edited", async () => {
+  it("rolls back the selected history thread when its last user message is edited", async () => {
     const app = harness();
     const session = app.workspace.sessionsById["agent-1"];
     app.workspace = withProtocol(app.workspace, {
@@ -431,15 +444,16 @@ describe("agentProtocolController", () => {
       "edited last prompt",
     )).toBe(true);
     expect(parsedWrites(app)[0]).toMatchObject({
-      method: "thread/fork",
+      method: "thread/rollback",
       params: {
         threadId: "thread-history",
-        beforeTurnId: "turn-2",
+        numTurns: 1,
       },
     });
     expect(app.workspace.sessionsById["agent-1"].protocol).toMatchObject({
       threadId: "thread-history",
       pendingEdit: {
+        strategy: "rollback",
         targetMessageId: "history:3:history-user-2",
       },
       remoteHistory: {
@@ -456,7 +470,7 @@ describe("agentProtocolController", () => {
       stream: "stdout",
       data: JSON.stringify({
         id: 1,
-        result: { thread: { id: "thread-history-edit" } },
+        result: { thread: { id: "thread-history" } },
       }) + "\n",
     });
     app.controller.handleOutputApplied("agent-1", 0);
@@ -465,13 +479,13 @@ describe("agentProtocolController", () => {
     expect(parsedWrites(app)[1]).toMatchObject({
       method: "turn/start",
       params: {
-        threadId: "thread-history-edit",
+        threadId: "thread-history",
         input: [{ type: "text", text: "edited last prompt" }],
       },
     });
     expect(app.workspace.sessionsById["agent-1"].protocol).toMatchObject({
       status: "turnRunning",
-      threadId: "thread-history-edit",
+      threadId: "thread-history",
       remoteHistory: {
         selected: { status: "idle" },
       },
@@ -516,13 +530,13 @@ describe("agentProtocolController", () => {
       stream: "stdout",
       data: JSON.stringify({
         id: 1,
-        error: { code: -32602, message: "fork refused" },
+        error: { code: -32602, message: "rollback refused" },
       }) + "\n",
     });
 
     expect(app.workspace.sessionsById["agent-1"].protocol).toMatchObject({
       status: "threadReady",
-      message: "Could not edit Codex message: fork refused",
+      message: "Could not edit Codex message: rollback refused",
       pendingEdit: null,
     });
   });

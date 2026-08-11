@@ -157,16 +157,18 @@ export type AgentPendingResumeTurn = {
   resumeRequestId: number;
 };
 
-export type AgentPendingEditStatus = "forking" | "readyToSend";
+export type AgentPendingEditStrategy = "fork" | "rollback";
+export type AgentPendingEditStatus = "forking" | "rollingBack" | "readyToSend";
 
 export type AgentPendingEdit = {
+  strategy: AgentPendingEditStrategy;
   status: AgentPendingEditStatus;
   sourceThreadId: string;
   targetMessageId: string;
   targetTurnId: string;
   text: string;
-  forkRequestId: number;
-  forkedThreadId: string;
+  requestId: number;
+  targetThreadId: string;
 };
 
 export type AgentRemoteHistoryStatus = "idle" | "loading" | "ready" | "failed";
@@ -820,7 +822,8 @@ export function beginAgentEdit(
   targetMessageId: string,
   targetTurnId: string,
   text: string,
-  forkRequestId: number,
+  requestId: number,
+  strategy: AgentPendingEditStrategy = "fork",
 ): AgentWorkspaceState {
   return updateAgentWorkspaceSession(state, sessionId, (session) => {
     const prepared = prepareProtocolForEdit(
@@ -837,19 +840,22 @@ export function beginAgentEdit(
       protocol: {
         ...prepared.protocol,
         status: "startingThread",
-        message: "Forking Codex conversation",
+        message: strategy === "rollback"
+          ? "Rolling back last Codex turn"
+          : "Forking Codex conversation",
         threadId: sourceThreadId,
         activeTurnId: "",
         activeTurnRequestId: 0,
         threadResumeRequestId: 0,
         pendingEdit: {
-          status: "forking",
+          strategy,
+          status: strategy === "rollback" ? "rollingBack" : "forking",
           sourceThreadId,
           targetMessageId: prepared.targetMessageId,
           targetTurnId,
           text,
-          forkRequestId,
-          forkedThreadId: "",
+          requestId,
+          targetThreadId: "",
         },
       },
     };
@@ -873,7 +879,7 @@ export function beginAgentPendingEditTurn(
         ...session.protocol,
         status: "turnRunning",
         message: "Codex is responding",
-        threadId: pending.forkedThreadId,
+        threadId: pending.targetThreadId,
         activeTurnId: "",
         activeTurnRequestId: turnRequestId,
         interruptRequestId: 0,
@@ -1389,7 +1395,7 @@ function applyParsedProtocolMessage(
       };
     }
 
-    if (isThreadForkResponse(protocol, message)) {
+    if (isThreadEditErrorResponse(protocol, message)) {
       return {
         ...protocol,
         status: "threadReady",
@@ -1623,7 +1629,7 @@ function applyParsedProtocolMessage(
   }
 
   const threadId = codexThreadIdFromMessage(message);
-  if (threadId && isThreadForkResponse(withReasoning, message)) {
+    if (threadId && isThreadEditResponse(withReasoning, message)) {
     return readyAgentPendingEdit(withReasoning, threadId);
   }
 
@@ -1919,7 +1925,7 @@ function promoteHistoryThreadToLiveProtocol(
 
 function readyAgentPendingEdit(
   protocol: AgentProtocolState,
-  forkedThreadId: string,
+  targetThreadId: string,
 ): AgentProtocolState {
   const pending = protocol.pendingEdit;
   if (!pending) {
@@ -1943,7 +1949,7 @@ function readyAgentPendingEdit(
     ...protocol,
     status: "threadReady",
     message: "Codex thread ready",
-    threadId: forkedThreadId,
+    threadId: targetThreadId,
     activeTurnId: "",
     activeTurnRequestId: 0,
     interruptRequestId: 0,
@@ -1955,7 +1961,7 @@ function readyAgentPendingEdit(
     pendingEdit: {
       ...pending,
       status: "readyToSend",
-      forkedThreadId,
+      targetThreadId,
     },
     remoteHistory: {
       ...protocol.remoteHistory,
@@ -2195,9 +2201,43 @@ function isThreadForkResponse(
 ): boolean {
   return (
     message.kind === "response"
-    && protocol.pendingEdit?.status === "forking"
-    && protocol.pendingEdit.forkRequestId > 0
-    && String(message.id) === String(protocol.pendingEdit.forkRequestId)
+    && protocol.pendingEdit?.strategy === "fork"
+    && protocol.pendingEdit.status === "forking"
+    && protocol.pendingEdit.requestId > 0
+    && String(message.id) === String(protocol.pendingEdit.requestId)
+  );
+}
+
+function isThreadRollbackResponse(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+): boolean {
+  return (
+    message.kind === "response"
+    && protocol.pendingEdit?.strategy === "rollback"
+    && protocol.pendingEdit.status === "rollingBack"
+    && protocol.pendingEdit.requestId > 0
+    && String(message.id) === String(protocol.pendingEdit.requestId)
+  );
+}
+
+function isThreadEditResponse(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+): boolean {
+  return isThreadForkResponse(protocol, message) || isThreadRollbackResponse(protocol, message);
+}
+
+function isThreadEditErrorResponse(
+  protocol: AgentProtocolState,
+  message: CodexRpcParsedMessage,
+): boolean {
+  return (
+    message.kind === "response"
+    && Boolean(protocol.pendingEdit)
+    && (protocol.pendingEdit?.status === "forking" || protocol.pendingEdit?.status === "rollingBack")
+    && protocol.pendingEdit.requestId > 0
+    && String(message.id) === String(protocol.pendingEdit.requestId)
   );
 }
 
