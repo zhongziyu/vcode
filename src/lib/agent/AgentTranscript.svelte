@@ -47,6 +47,7 @@
   let editingText = "";
   let editingSubmitting = false;
   let editingTextarea: HTMLTextAreaElement | null = null;
+  let lastHistoryUserMessageId = "";
 
   $: chatScrollKey = session
     ? `${session.sessionId}:${session.protocol.chatMessages.map((message) => `${message.messageId}:${message.text.length}:${message.tool?.body.length ?? 0}:${message.status}`).join("|")}:${session.protocol.reasoningBlocks.map((block) => `${block.itemId}:${block.text.length}:${block.status}`).join("|")}`
@@ -64,6 +65,9 @@
       getToolStatus: historyToolStatus,
       getTurnId: (message) => message.turnId,
     },
+  );
+  $: lastHistoryUserMessageId = findLastHistoryUserMessageId(
+    session?.protocol.remoteHistory.selected.messages ?? [],
   );
   $: liveChatBlocks = buildAgentTranscriptBlocks(session?.protocol.chatMessages ?? []);
   $: detailView = Boolean(
@@ -169,11 +173,19 @@
     return "complete";
   }
 
-  function canEditUserMessage(message: LiveMessage) {
+  function findLastHistoryUserMessageId(messages: HistoryMessage[]) {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index].role === "user") {
+        return messages[index].messageId;
+      }
+    }
+
+    return "";
+  }
+
+  function editAvailable() {
     return Boolean(
       session
-      && message.role === "user"
-      && message.turnId
       && session.status === "running"
       && session.protocol.status === "threadReady"
       && !session.protocol.pendingEdit
@@ -182,8 +194,21 @@
     );
   }
 
-  async function startEditing(message: LiveMessage) {
-    if (!canEditUserMessage(message)) {
+  function canEditMessage(message: HistoryMessage | LiveMessage) {
+    if (!editAvailable() || message.role !== "user" || !message.turnId) {
+      return false;
+    }
+
+    const selected = session?.protocol.remoteHistory.selected;
+    if (selected?.status === "ready") {
+      return message.messageId === lastHistoryUserMessageId;
+    }
+
+    return true;
+  }
+
+  async function startEditing(message: HistoryMessage | LiveMessage) {
+    if (!canEditMessage(message)) {
       return;
     }
 
@@ -204,12 +229,12 @@
     editingText = "";
   }
 
-  async function submitEditing(message: LiveMessage) {
+  async function submitEditing(message: HistoryMessage | LiveMessage) {
     if (
       editingSubmitting
       || !session
       || editingMessageId !== message.messageId
-      || !canEditUserMessage(message)
+      || !canEditMessage(message)
       || !editingText.trim()
     ) {
       return;
@@ -229,7 +254,7 @@
     }
   }
 
-  function handleEditKeydown(event: KeyboardEvent, message: LiveMessage) {
+  function handleEditKeydown(event: KeyboardEvent, message: HistoryMessage | LiveMessage) {
     if (event.key === "Escape") {
       event.preventDefault();
       cancelEditing();
@@ -415,13 +440,61 @@
                 />
               {:else}
                 <article class="agent-chat-message" class:user={block.message.role === "user"} class:assistant={block.message.role === "assistant"}>
-                  <header>
-                    <span>{historyMessageAuthor(block.message)}</span>
-                  </header>
-                  <AgentMessageContent
-                    text={block.message.text}
-                    onOpenFileLink={onOpenFileLink}
-                  />
+                  {#if editingMessageId === block.message.messageId}
+                    <div class="agent-user-edit">
+                      <textarea
+                        bind:this={editingTextarea}
+                        bind:value={editingText}
+                        rows="4"
+                        aria-label="Edit Codex prompt"
+                        disabled={editingSubmitting}
+                        onkeydown={(event) => handleEditKeydown(event, block.message)}
+                      ></textarea>
+                      <div class="agent-user-edit-actions">
+                        <button
+                          class="agent-user-edit-cancel"
+                          type="button"
+                          title="Cancel edit"
+                          disabled={editingSubmitting}
+                          onclick={cancelEditing}
+                        >
+                          <X size={14} />
+                          <span>Cancel</span>
+                        </button>
+                        <button
+                          class="agent-user-edit-submit"
+                          type="button"
+                          title="Run edited prompt"
+                          disabled={editingSubmitting || !editingText.trim()}
+                          onclick={() => void submitEditing(block.message)}
+                        >
+                          <ArrowUp size={14} />
+                          <span>{editingSubmitting ? "Running" : "Run"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  {:else}
+                    <header>
+                      <span>{historyMessageAuthor(block.message)}</span>
+                    </header>
+                    <AgentMessageContent
+                      text={block.message.text}
+                      onOpenFileLink={onOpenFileLink}
+                    />
+                    {#if canEditMessage(block.message)}
+                      <div class="agent-user-message-footer">
+                        <button
+                          class="agent-user-edit-button"
+                          type="button"
+                          title="Edit message"
+                          aria-label="Edit message"
+                          onclick={() => void startEditing(block.message)}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      </div>
+                    {/if}
+                  {/if}
                 </article>
               {/if}
             {/each}
@@ -504,7 +577,7 @@
                       text={block.message.text}
                       onOpenFileLink={onOpenFileLink}
                     />
-                    {#if canEditUserMessage(block.message)}
+                    {#if canEditMessage(block.message)}
                       <div class="agent-user-message-footer">
                         <button
                           class="agent-user-edit-button"

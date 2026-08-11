@@ -287,9 +287,14 @@ export function createAgentProtocolController(
       options.setStatus("A non-empty Codex message and turn are required");
       return false;
     }
-    const targetMessage = session.protocol.chatMessages.find(
+    const liveTargetMessage = session.protocol.chatMessages.find(
       (message) => message.messageId === messageId,
     );
+    const selectedHistory = session.protocol.remoteHistory.selected;
+    const historyTargetMessage = selectedHistory.status === "ready"
+      ? selectedHistory.messages.find((message) => message.messageId === messageId)
+      : undefined;
+    const targetMessage = liveTargetMessage ?? historyTargetMessage;
     if (
       !targetMessage
       || targetMessage.role !== "user"
@@ -302,6 +307,13 @@ export function createAgentProtocolController(
       options.setStatus("Codex is already changing this conversation");
       return false;
     }
+    const sourceThreadId = liveTargetMessage
+      ? session.protocol.threadId
+      : selectedHistory.threadId;
+    if (!sourceThreadId) {
+      options.setStatus("The Codex conversation is no longer available for editing");
+      return false;
+    }
 
     const forkRequestId = reserveRequestId(sessionId);
     if (!forkRequestId) {
@@ -310,7 +322,7 @@ export function createAgentProtocolController(
     setWorkspace(beginAgentEdit(
       getWorkspace(),
       sessionId,
-      session.protocol.threadId,
+      sourceThreadId,
       messageId,
       turnId,
       editedText,
@@ -322,7 +334,7 @@ export function createAgentProtocolController(
       session.backendAgentId,
       createCodexThreadForkRequest(
         forkRequestId,
-        session.protocol.threadId,
+        sourceThreadId,
         options.getThreadSettings(),
         { beforeTurnId: turnId },
       ),

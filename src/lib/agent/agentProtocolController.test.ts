@@ -378,6 +378,111 @@ describe("agentProtocolController", () => {
     });
   });
 
+  it("forks the selected history thread when its last user message is edited", async () => {
+    const app = harness();
+    const session = app.workspace.sessionsById["agent-1"];
+    app.workspace = withProtocol(app.workspace, {
+      status: "threadReady",
+      threadId: "thread-live",
+      remoteHistory: {
+        ...session.protocol.remoteHistory,
+        selected: {
+          ...session.protocol.remoteHistory.selected,
+          status: "ready",
+          threadId: "thread-history",
+          messages: [
+            {
+              messageId: "history-user-1",
+              role: "user",
+              text: "first prompt",
+              turnId: "turn-1",
+              itemId: "item-user-1",
+            },
+            {
+              messageId: "history-assistant-1",
+              role: "assistant",
+              text: "first answer",
+              turnId: "turn-1",
+              itemId: "item-assistant-1",
+            },
+            {
+              messageId: "history-user-2",
+              role: "user",
+              text: "last prompt",
+              turnId: "turn-2",
+              itemId: "item-user-2",
+            },
+            {
+              messageId: "history-assistant-2",
+              role: "assistant",
+              text: "last answer",
+              turnId: "turn-2",
+              itemId: "item-assistant-2",
+            },
+          ],
+        },
+      },
+    });
+
+    expect(await app.controller.editUserMessage(
+      "agent-1",
+      "history-user-2",
+      "turn-2",
+      "edited last prompt",
+    )).toBe(true);
+    expect(parsedWrites(app)[0]).toMatchObject({
+      method: "thread/fork",
+      params: {
+        threadId: "thread-history",
+        beforeTurnId: "turn-2",
+      },
+    });
+    expect(app.workspace.sessionsById["agent-1"].protocol).toMatchObject({
+      threadId: "thread-history",
+      pendingEdit: {
+        targetMessageId: "history:3:history-user-2",
+      },
+      remoteHistory: {
+        selected: {
+          status: "ready",
+          threadId: "thread-history",
+        },
+      },
+    });
+
+    app.workspace = appendAgentSessionOutput(app.workspace, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: JSON.stringify({
+        id: 1,
+        result: { thread: { id: "thread-history-edit" } },
+      }) + "\n",
+    });
+    app.controller.handleOutputApplied("agent-1", 0);
+    await flushPromises();
+
+    expect(parsedWrites(app)[1]).toMatchObject({
+      method: "turn/start",
+      params: {
+        threadId: "thread-history-edit",
+        input: [{ type: "text", text: "edited last prompt" }],
+      },
+    });
+    expect(app.workspace.sessionsById["agent-1"].protocol).toMatchObject({
+      status: "turnRunning",
+      threadId: "thread-history-edit",
+      remoteHistory: {
+        selected: { status: "idle" },
+      },
+      chatMessages: [
+        { role: "user", text: "first prompt", turnId: "turn-1" },
+        { role: "assistant", text: "first answer", turnId: "turn-1" },
+        { role: "user", text: "edited last prompt" },
+      ],
+    });
+  });
+
   it("rejects editing without a turn id or non-empty text", async () => {
     const app = harness();
     app.workspace = withProtocol(app.workspace, {
@@ -416,7 +521,7 @@ describe("agentProtocolController", () => {
     });
 
     expect(app.workspace.sessionsById["agent-1"].protocol).toMatchObject({
-      status: "failed",
+      status: "threadReady",
       message: "Could not edit Codex message: fork refused",
       pendingEdit: null,
     });
