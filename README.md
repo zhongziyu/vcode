@@ -2,11 +2,11 @@
 
 <h1>vcode</h1>
 
-<h3>Remote Linux work, without the remote IDE tax.</h3>
+<h3>A lightweight SSH workbench for remote development.</h3>
 
 <p>
   Edit code. Navigate servers. Inspect data. Follow logs. Run terminals and Codex.<br>
-  All through SSH, with no mandatory vcode daemon, extension host, or project indexer on the remote machine.
+  One focused desktop app, with no mandatory vcode daemon, extension host, or project indexer on the remote machine.
 </p>
 
 <p>
@@ -17,7 +17,7 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square"></a>
 </p>
 
-<p><strong>Linux-first. SSH-native. Built for large files and real remote workloads.</strong></p>
+<p><strong>Cross-platform by design. SSH-native. A practical Swiss Army knife for remote work.</strong></p>
 
 </div>
 
@@ -222,8 +222,8 @@ flows, cache boundaries, and security invariants.
 
 ## Quick Start
 
-vcode is currently run from source. Linux is the primary development and test
-platform.
+vcode is currently run from source. The client is designed for Windows, macOS,
+and Linux; Linux is currently the primary development and verification platform.
 
 ### Requirements
 
@@ -249,9 +249,8 @@ you to copy private keys into the project.
 ## Project Status
 
 vcode is usable alpha software under active development. Its strongest path is
-already the one it was created for: connect to a Linux server, navigate remote
-files, edit safely, inspect large or structured data, and keep a shell close at
-hand.
+already the one it was created for: connect to a remote server, navigate files,
+edit safely, inspect structured data, and keep a shell close at hand.
 
 The following are deliberate current boundaries, not hidden background work:
 
