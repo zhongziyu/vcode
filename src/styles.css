@@ -1327,17 +1327,11 @@ textarea {
 
 .agent-reasoning-block {
   min-width: 0;
-  border-top: 1px solid #333333;
-  border-bottom: 1px solid #333333;
-  background: #202020;
-}
-
-.agent-reasoning-block.running {
-  background: #232323;
+  background: transparent;
 }
 
 .agent-reasoning-block.failed {
-  border-color: #6f3a32;
+  color: #f48771;
 }
 
 .agent-reasoning-trigger {
@@ -1345,8 +1339,8 @@ textarea {
   align-items: center;
   gap: 7px;
   width: 100%;
-  min-height: 34px;
-  padding: 6px 8px;
+  min-height: 30px;
+  padding: 6px 0;
   border: 0;
   background: transparent;
   color: #a8a8a8;
@@ -1356,12 +1350,15 @@ textarea {
 
 .agent-reasoning-trigger:hover,
 .agent-reasoning-trigger:focus-visible {
-  background: #2a2a2a;
   color: #d4d4d4;
   outline: none;
 }
 
-.agent-reasoning-trigger svg:nth-child(2) {
+.agent-reasoning-block.expanded .agent-reasoning-trigger {
+  border-bottom: 1px solid #2d2d30;
+}
+
+.agent-reasoning-trigger > svg {
   color: #b7b7b7;
 }
 
@@ -1376,15 +1373,15 @@ textarea {
 
 .agent-reasoning-body {
   overflow: visible;
-  padding: 4px 8px 10px 31px;
+  padding: 10px 0 6px;
   color: #d4d4d4;
-  font-size: 12px;
-  line-height: 1.48;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .agent-reasoning-body .agent-message-content {
   color: #d4d4d4;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .agent-reasoning-body .agent-message-paragraph {

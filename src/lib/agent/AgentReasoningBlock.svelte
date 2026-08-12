@@ -52,19 +52,24 @@
   }
 </script>
 
-<section class="agent-reasoning-block" class:running={turnRunning} class:failed={block.status === "failed"}>
+<section
+  class="agent-reasoning-block"
+  class:running={turnRunning}
+  class:failed={block.status === "failed"}
+  class:expanded
+>
   <button
     class="agent-reasoning-trigger"
     type="button"
     aria-expanded={expanded}
     onclick={toggle}
   >
+    <span>{statusLabel}</span>
     {#if expanded}
       <ChevronDown size={14} />
     {:else}
       <ChevronRight size={14} />
     {/if}
-    <span>{statusLabel}</span>
     {#if block.status === "failed" && (turnError || block.error)}
       <small class="agent-reasoning-error-label">failed</small>
     {:else if block.status === "stopped"}
