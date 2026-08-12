@@ -10,7 +10,12 @@
     AgentReasoningBlock as ReasoningBlock,
     AgentWorkspaceSession,
   } from "./agentWorkspaceModel";
-  import { buildAgentTranscriptBlocks } from "./agentTranscriptBlocks";
+  import {
+    agentTranscriptActivitiesByTurn,
+    agentTranscriptConversationBlocks,
+    buildAgentTranscriptBlocks,
+    type AgentTranscriptActivityBlock,
+  } from "./agentTranscriptBlocks";
 
   export let session: AgentWorkspaceSession | null = null;
   export let onReadHistoryThread: (
@@ -44,8 +49,12 @@
   let conversationItems: ConversationListItem[] = [];
   let visibleConversationItems: ConversationListItem[] = [];
   let selectedHistoryBlocks = buildAgentTranscriptBlocks<HistoryMessage>([]);
+  let selectedHistoryConversationBlocks = agentTranscriptConversationBlocks(selectedHistoryBlocks);
+  let selectedHistoryActivitiesByTurn: Record<string, AgentTranscriptActivityBlock[]> = {};
   let selectedHistoryReasoningByUserMessageId: Record<string, ReasoningBlock[]> = {};
   let liveChatBlocks = buildAgentTranscriptBlocks<LiveMessage>([]);
+  let liveConversationBlocks = agentTranscriptConversationBlocks(liveChatBlocks);
+  let liveActivitiesByTurn: Record<string, AgentTranscriptActivityBlock[]> = {};
   let historyDropdownOpen = false;
   let detailView = false;
   let editingMessageId = "";
@@ -72,6 +81,8 @@
       getTurnId: (message) => message.turnId,
     },
   );
+  $: selectedHistoryConversationBlocks = agentTranscriptConversationBlocks(selectedHistoryBlocks);
+  $: selectedHistoryActivitiesByTurn = agentTranscriptActivitiesByTurn(selectedHistoryBlocks);
   $: selectedHistoryReasoningByUserMessageId = buildHistoryReasoningByUserMessageId(
     session?.protocol.remoteHistory.selected.messages ?? [],
   );
@@ -79,6 +90,8 @@
     session?.protocol.remoteHistory.selected.messages ?? [],
   );
   $: liveChatBlocks = buildAgentTranscriptBlocks(session?.protocol.chatMessages ?? []);
+  $: liveConversationBlocks = agentTranscriptConversationBlocks(liveChatBlocks);
+  $: liveActivitiesByTurn = agentTranscriptActivitiesByTurn(liveChatBlocks);
   $: detailView = Boolean(
     session
       && (
@@ -425,6 +438,29 @@
       : [];
   }
 
+  function turnWorkBlocks(
+    reasoning: ReasoningBlock[],
+    activities: AgentTranscriptActivityBlock[],
+    turnId: string,
+    running: boolean,
+  ) {
+    if (reasoning.length > 0) {
+      return reasoning;
+    }
+    if (activities.length === 0 || !turnId) {
+      return [];
+    }
+
+    return [{
+      itemId: `turn-work:${turnId}`,
+      turnId,
+      text: "",
+      status: running ? "running" : "complete",
+      startedAt: null,
+      endedAt: null,
+    } satisfies ReasoningBlock];
+  }
+
   function buildHistoryReasoningByUserMessageId(messages: HistoryMessage[]) {
     const result: Record<string, ReasoningBlock[]> = {};
     const commentaryByTurn = new Map<string, HistoryMessage[]>();
@@ -481,7 +517,7 @@
           <div class="agent-empty-messages">{session.protocol.remoteHistory.selected.message}</div>
         {:else if session.protocol.remoteHistory.selected.messages.length > 0}
           <div class="agent-history-chat-log">
-            {#each selectedHistoryBlocks as block (block.blockId)}
+            {#each selectedHistoryConversationBlocks as block (block.blockId)}
               {#if block.kind === "changeGroup"}
                 <AgentChangeGroup
                   tools={block.tools}
@@ -530,9 +566,11 @@
                       </div>
                     </div>
                   {:else}
-                    <header>
-                      <span>{historyMessageAuthor(block.message)}</span>
-                    </header>
+                    {#if block.message.role !== "user" && block.message.role !== "assistant"}
+                      <header>
+                        <span>{historyMessageAuthor(block.message)}</span>
+                      </header>
+                    {/if}
                     <AgentMessageContent
                       text={block.message.text}
                       onOpenFileLink={onOpenFileLink}
@@ -553,7 +591,12 @@
                   {/if}
                 </article>
                 {#if block.message.role === "user"}
-                  {#each (selectedHistoryReasoningByUserMessageId[block.message.messageId] ?? []) as reasoning (reasoning.itemId)}
+                  {#each turnWorkBlocks(
+                    selectedHistoryReasoningByUserMessageId[block.message.messageId] ?? [],
+                    selectedHistoryActivitiesByTurn[block.message.turnId] ?? [],
+                    block.message.turnId,
+                    false,
+                  ) as reasoning (reasoning.itemId)}
                     <AgentReasoningBlock
                       block={reasoning}
                       turnStartedAt={reasoning.startedAt ?? null}
@@ -561,6 +604,7 @@
                       turnError={reasoning.error ?? ""}
                       turnRunning={session.protocol.activeTurnRequestId > 0 && reasoning.turnId === session.protocol.activeTurnId}
                       onOpenFileLink={onOpenFileLink}
+                      activities={selectedHistoryActivitiesByTurn[reasoning.turnId] ?? []}
                     />
                   {/each}
                 {/if}
@@ -584,7 +628,7 @@
         </header>
         {#if session.protocol.chatMessages.length > 0}
           <div class="agent-history-chat-log">
-            {#each liveChatBlocks as block (block.blockId)}
+            {#each liveConversationBlocks as block (block.blockId)}
               {#if block.kind === "changeGroup"}
                 <AgentChangeGroup
                   tools={block.tools}
@@ -633,14 +677,16 @@
                       </div>
                     </div>
                   {:else}
-                    <header>
-                      <span>{block.message.role === "user" ? "You" : block.message.role === "assistant" ? "Codex" : "System"}</span>
-                      {#if block.message.status === "streaming"}
-                        <small>running</small>
-                      {:else if block.message.status === "failed"}
-                        <small>failed</small>
-                      {/if}
-                    </header>
+                    {#if block.message.role !== "user" && block.message.role !== "assistant"}
+                      <header>
+                        <span>System</span>
+                        {#if block.message.status === "streaming"}
+                          <small>running</small>
+                        {:else if block.message.status === "failed"}
+                          <small>failed</small>
+                        {/if}
+                      </header>
+                    {/if}
                     <AgentMessageContent
                       text={block.message.text}
                       onOpenFileLink={onOpenFileLink}
@@ -661,7 +707,12 @@
                   {/if}
                 </article>
                 {#if block.message.role === "user"}
-                  {#each reasoningAfterMessage(block.message.messageId, block.message.turnId) as reasoning (reasoning.itemId)}
+                  {#each turnWorkBlocks(
+                    reasoningAfterMessage(block.message.messageId, block.message.turnId),
+                    liveActivitiesByTurn[block.message.turnId] ?? [],
+                    block.message.turnId,
+                    session.protocol.activeTurnRequestId > 0 && block.message.turnId === session.protocol.activeTurnId,
+                  ) as reasoning (reasoning.itemId)}
                     <AgentReasoningBlock
                       block={reasoning}
                       turnStartedAt={reasoning.startedAt ?? null}
@@ -669,6 +720,7 @@
                       turnError={reasoning.error ?? ""}
                       turnRunning={session.protocol.activeTurnRequestId > 0 && reasoning.turnId === session.protocol.activeTurnId}
                       onOpenFileLink={onOpenFileLink}
+                      activities={liveActivitiesByTurn[reasoning.turnId] ?? []}
                     />
                   {/each}
                 {/if}

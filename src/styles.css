@@ -1200,24 +1200,34 @@ textarea {
 
 .agent-chat-message {
   min-width: 0;
-  padding: 8px;
-  border: 1px solid #2d2d30;
-  border-radius: 5px;
-  background: #1f1f1f;
   color: #d4d4d4;
 }
 
 .agent-chat-message.user {
+  align-self: flex-end;
+  width: fit-content;
+  max-width: min(82%, 640px);
+  padding: 8px 11px;
+  border: 1px solid #33424d;
+  border-radius: 8px;
   background: #252a30;
-  border-color: #33424d;
+  color: #d4d4d4;
 }
 
 .agent-chat-message.assistant {
-  background: #202020;
+  width: 100%;
+  padding: 0;
+  background: transparent;
 }
 
 .agent-chat-message.failed {
-  border-color: #6f3a32;
+  color: #f48771;
+}
+
+.agent-chat-message.assistant.failed {
+  padding: 4px 0;
+  border-top: 1px solid #6f3a32;
+  border-bottom: 1px solid #6f3a32;
 }
 
 .agent-user-message-footer {
@@ -1365,21 +1375,46 @@ textarea {
 }
 
 .agent-reasoning-body {
-  max-height: 180px;
-  overflow: auto;
-  padding: 5px 30px 11px;
-  color: #969696;
-  font-size: 11px;
-  line-height: 1.5;
+  overflow: visible;
+  padding: 4px 8px 10px 31px;
+  color: #d4d4d4;
+  font-size: 12px;
+  line-height: 1.48;
 }
 
 .agent-reasoning-body .agent-message-content {
-  color: #b8b8b8;
-  font-size: 11px;
+  color: #d4d4d4;
+  font-size: 12px;
 }
 
 .agent-reasoning-body .agent-message-paragraph {
-  color: #b8b8b8;
+  color: #d4d4d4;
+}
+
+.agent-reasoning-body > .agent-tool-message,
+.agent-reasoning-body > .agent-change-group {
+  margin: 7px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.agent-reasoning-body > .agent-tool-message:first-child,
+.agent-reasoning-body > .agent-change-group:first-child {
+  margin-top: 4px;
+}
+
+.agent-reasoning-body .agent-tool-header,
+.agent-reasoning-body .agent-change-group-trigger {
+  min-height: 30px;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.agent-reasoning-body .agent-tool-body,
+.agent-reasoning-body .agent-change-file-scroll,
+.agent-reasoning-body .agent-change-diff-panel {
+  margin-left: 0;
 }
 
 .agent-reasoning-error-label {
@@ -1408,6 +1443,15 @@ textarea {
   color: #9cdcfe;
   font-size: 11px;
   font-weight: 650;
+}
+
+.agent-chat-message.user header {
+  margin-bottom: 5px;
+  color: #9cdcfe;
+}
+
+.agent-chat-message.assistant > .agent-message-content {
+  padding: 0;
 }
 
 .agent-chat-message header span,
@@ -3676,4 +3720,30 @@ h3.agent-message-heading {
 
 .dialog-button.danger:hover:not(:disabled) {
   background: #f85149;
+}
+
+/* Turn activity shares the transcript surface; only its controls remain framed. */
+.agent-reasoning-body > .agent-tool-message,
+.agent-reasoning-body > .agent-tool-message.running,
+.agent-reasoning-body > .agent-tool-message.failed,
+.agent-reasoning-body > .agent-tool-message.context-compaction {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.agent-reasoning-body > .agent-tool-message .agent-tool-header {
+  border-bottom-color: #333333;
+  background: transparent;
+}
+
+.agent-reasoning-body > .agent-change-group {
+  border: 0;
+  background: transparent;
+}
+
+.agent-reasoning-body > .agent-change-group .agent-change-group-trigger {
+  border: 0;
+  border-bottom: 1px solid #333333;
+  background: transparent;
 }

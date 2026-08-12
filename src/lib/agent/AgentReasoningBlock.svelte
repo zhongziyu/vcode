@@ -1,7 +1,10 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { ChevronDown, ChevronRight, LoaderCircle } from "lucide-svelte";
+  import AgentChangeGroup from "./AgentChangeGroup.svelte";
   import AgentMessageContent from "./AgentMessageContent.svelte";
+  import AgentToolMessage from "./AgentToolMessage.svelte";
+  import type { AgentTranscriptActivityBlock } from "./agentTranscriptBlocks";
   import type { AgentReasoningBlock as ReasoningBlock } from "./agentWorkspaceModel";
 
   export let block: ReasoningBlock;
@@ -10,6 +13,7 @@
   export let turnError = block.error ?? "";
   export let turnRunning = block.status === "running";
   export let onOpenFileLink: (path: string) => void | Promise<void> = () => {};
+  export let activities: AgentTranscriptActivityBlock[] = [];
 
   let expanded = false;
   let now = Date.now();
@@ -71,7 +75,7 @@
     {/if}
   </button>
 
-  {#if expanded && (block.text || turnError || block.error)}
+  {#if expanded && (block.text || turnError || block.error || activities.length > 0)}
     <div class="agent-reasoning-body">
       {#if turnError || block.error}
         <div class="agent-reasoning-error">{turnError || block.error}</div>
@@ -79,6 +83,21 @@
       {#if block.text}
         <AgentMessageContent text={block.text} onOpenFileLink={onOpenFileLink} />
       {/if}
+      {#each activities as activity (activity.blockId)}
+        {#if activity.kind === "changeGroup"}
+          <AgentChangeGroup
+            tools={activity.tools}
+            status={activity.status}
+            onOpenFileLink={onOpenFileLink}
+          />
+        {:else}
+          <AgentToolMessage
+            tool={activity.tool}
+            status={activity.status}
+            onOpenFileLink={onOpenFileLink}
+          />
+        {/if}
+      {/each}
     </div>
   {/if}
 </section>

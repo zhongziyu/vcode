@@ -39,6 +39,69 @@ export type AgentTranscriptBlock<TMessage extends AgentTranscriptBlockMessage> =
     status: AgentChatMessageStatus;
   };
 
+export type AgentTranscriptActivityBlock = Exclude<
+  AgentTranscriptBlock<AgentTranscriptBlockMessage>,
+  { kind: "message" }
+>;
+
+export function agentTranscriptActivitiesByTurn<TMessage extends AgentTranscriptBlockMessage>(
+  blocks: AgentTranscriptBlock<TMessage>[],
+): Record<string, AgentTranscriptActivityBlock[]> {
+  const activitiesByTurn: Record<string, AgentTranscriptActivityBlock[]> = {};
+  const anchoredTurnIds = transcriptUserTurnIds(blocks);
+  for (const block of blocks) {
+    if (block.kind === "message") {
+      continue;
+    }
+
+    const turnId = transcriptActivityTurnId(block);
+    if (!turnId || !anchoredTurnIds.has(turnId) || isTurnResultSummary(block)) {
+      continue;
+    }
+
+    const activities = activitiesByTurn[turnId] ?? [];
+    activities.push(block as AgentTranscriptActivityBlock);
+    activitiesByTurn[turnId] = activities;
+  }
+
+  return activitiesByTurn;
+}
+
+export function agentTranscriptConversationBlocks<TMessage extends AgentTranscriptBlockMessage>(
+  blocks: AgentTranscriptBlock<TMessage>[],
+): AgentTranscriptBlock<TMessage>[] {
+  const anchoredTurnIds = transcriptUserTurnIds(blocks);
+  return blocks.filter((block) => (
+    block.kind === "message"
+    || !anchoredTurnIds.has(transcriptActivityTurnId(block))
+    || isTurnResultSummary(block)
+  ));
+}
+
+function transcriptUserTurnIds<TMessage extends AgentTranscriptBlockMessage>(
+  blocks: AgentTranscriptBlock<TMessage>[],
+) {
+  return new Set(blocks.flatMap((block) => (
+    block.kind === "message" && block.message.role === "user" && block.message.turnId
+      ? [block.message.turnId]
+      : []
+  )));
+}
+
+function transcriptActivityTurnId<TMessage extends AgentTranscriptBlockMessage>(
+  block: Exclude<AgentTranscriptBlock<TMessage>, { kind: "message" }>,
+) {
+  return block.kind === "changeGroup"
+    ? block.turnId
+    : block.message.turnId ?? block.tool.turnId;
+}
+
+function isTurnResultSummary<TMessage extends AgentTranscriptBlockMessage>(
+  block: Exclude<AgentTranscriptBlock<TMessage>, { kind: "message" }>,
+) {
+  return block.kind === "tool" && block.tool.kind === "diff";
+}
+
 export type AgentTranscriptBlockOptions<TMessage extends AgentTranscriptBlockMessage> = {
   getToolStatus?: (message: TMessage) => AgentChatMessageStatus;
   getTurnId?: (message: TMessage) => string;
