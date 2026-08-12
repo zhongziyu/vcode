@@ -379,16 +379,18 @@ describe("agentWorkspaceModel", () => {
         role: "assistant",
         text: "hello",
         status: "complete",
-      },
-    ]);
-    expect(state.sessionsById["agent-1"].protocol.reasoningBlocks).toEqual([
-      {
-        itemId: "reason-1",
         turnId: "turn-1",
-        text: "checking files",
-        status: "complete",
       },
     ]);
+    expect(state.sessionsById["agent-1"].protocol.reasoningBlocks).toHaveLength(1);
+    expect(state.sessionsById["agent-1"].protocol.reasoningBlocks[0]).toMatchObject({
+      itemId: "reason-1",
+      turnId: "turn-1",
+      text: "checking files",
+      status: "complete",
+    });
+    expect(state.sessionsById["agent-1"].protocol.reasoningBlocks[0].startedAt).toEqual(expect.any(Number));
+    expect(state.sessionsById["agent-1"].protocol.reasoningBlocks[0].endedAt).toEqual(expect.any(Number));
   });
 
   it("keeps the turn stopping until the server confirms completion", () => {
@@ -423,6 +425,58 @@ describe("agentWorkspaceModel", () => {
       interruptRequestId: 4,
       activeTurnId: "turn-1",
     });
+  });
+
+  it("keeps the remote failure reason on the failed turn reasoning block", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n",
+    });
+    state = beginAgentTurn(state, "agent-1", "fail please", 3);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: [
+        JSON.stringify({ id: 3, result: { turn: { id: "turn-failed" } } }),
+        JSON.stringify({
+          method: "turn/failed",
+          params: {
+            turn: {
+              id: "turn-failed",
+              error: { message: "Model context window exceeded" },
+            },
+          },
+        }),
+      ].join("\n") + "\n",
+    });
+
+    const protocol = state.sessionsById["agent-1"].protocol;
+    expect(protocol).toMatchObject({
+      status: "failed",
+      message: "Model context window exceeded",
+      turnError: "Model context window exceeded",
+      activeTurnRequestId: 0,
+    });
+    expect(protocol.reasoningBlocks).toHaveLength(1);
+    expect(protocol.reasoningBlocks[0]).toMatchObject({
+      turnId: "turn-failed",
+      status: "failed",
+      error: "Model context window exceeded",
+    });
+    expect(protocol.reasoningBlocks[0].endedAt).toEqual(expect.any(Number));
   });
 
   it("tracks Codex tool events as structured chat messages", () => {

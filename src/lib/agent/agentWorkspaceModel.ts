@@ -141,6 +141,9 @@ export type AgentReasoningBlock = {
   turnId: string;
   text: string;
   status: "running" | "complete" | "failed" | "stopped";
+  startedAt?: number | null;
+  endedAt?: number | null;
+  error?: string;
 };
 
 export type AgentThreadActivity = {
@@ -217,6 +220,9 @@ export type AgentProtocolState = {
   effectiveThreadSettings: CodexThreadRuntimeSettings | null;
   activeTurnId: string;
   activeTurnRequestId: number;
+  turnStartedAt: number | null;
+  turnEndedAt: number | null;
+  turnError: string;
   interruptRequestId: number;
   completedTurnCount: number;
   initializeRequestId: number;
@@ -337,6 +343,9 @@ export function createAgentProtocolState(
     effectiveThreadSettings: null,
     activeTurnId: "",
     activeTurnRequestId: 0,
+    turnStartedAt: null,
+    turnEndedAt: null,
+    turnError: "",
     interruptRequestId: 0,
     completedTurnCount: 0,
     initializeRequestId: 0,
@@ -677,8 +686,10 @@ export function beginAgentTurn(
         },
         activeTurnId: "",
         activeTurnRequestId: turnRequestId,
+        turnStartedAt: Date.now(),
+        turnEndedAt: null,
+        turnError: "",
         interruptRequestId: 0,
-        reasoningBlocks: [],
       },
       "user",
       text,
@@ -755,6 +766,9 @@ export function beginAgentHistoryThreadTurn(
         },
         activeTurnId: "",
         activeTurnRequestId: turnRequestId,
+        turnStartedAt: Date.now(),
+        turnEndedAt: null,
+        turnError: "",
         interruptRequestId: 0,
         reasoningBlocks: [],
         threadResumeRequestId: 0,
@@ -790,6 +804,9 @@ export function beginAgentPendingResumeTurn(
         },
         activeTurnId: "",
         activeTurnRequestId: turnRequestId,
+        turnStartedAt: Date.now(),
+        turnEndedAt: null,
+        turnError: "",
         interruptRequestId: 0,
         reasoningBlocks: [],
         threadResumeRequestId: 0,
@@ -847,6 +864,9 @@ export function beginAgentEdit(
         activeTurnId: "",
         activeTurnRequestId: 0,
         threadResumeRequestId: 0,
+        reasoningBlocks: [],
+        turnError: "",
+        turnEndedAt: null,
         pendingEdit: {
           strategy,
           status: strategy === "rollback" ? "rollingBack" : "forking",
@@ -882,6 +902,9 @@ export function beginAgentPendingEditTurn(
         threadId: pending.targetThreadId,
         activeTurnId: "",
         activeTurnRequestId: turnRequestId,
+        turnStartedAt: Date.now(),
+        turnEndedAt: null,
+        turnError: "",
         interruptRequestId: 0,
         reasoningBlocks: [],
         pendingEdit: null,
@@ -1422,6 +1445,8 @@ function applyParsedProtocolMessage(
       ...protocol,
       status: "failed",
       message: errorMessage,
+      turnEndedAt: protocol.activeTurnRequestId > 0 ? Date.now() : protocol.turnEndedAt,
+      turnError: protocol.activeTurnRequestId > 0 ? errorMessage : protocol.turnError,
     };
   }
 
@@ -1593,7 +1618,7 @@ function applyParsedProtocolMessage(
   if (isCodexTurnFailedMessage(message)) {
     return appendAgentTurnError({
       ...completeStreamingAssistantMessages(
-        finalizeReasoningBlocks(withReasoning, "failed"),
+        finalizeReasoningBlocks(withReasoning, "failed", codexTurnErrorFromMessage(message)),
         "failed",
       ),
       status: "failed",
@@ -1605,6 +1630,8 @@ function applyParsedProtocolMessage(
       activeTurnId: "",
       activeTurnRequestId: 0,
       interruptRequestId: 0,
+      turnEndedAt: Date.now(),
+      turnError: codexTurnErrorFromMessage(message),
     }, codexTurnErrorFromMessage(message));
   }
 
@@ -1625,6 +1652,8 @@ function applyParsedProtocolMessage(
       activeTurnRequestId: 0,
       interruptRequestId: 0,
       completedTurnCount: nextProtocol.completedTurnCount + 1,
+      turnEndedAt: Date.now(),
+      turnError: "",
     };
   }
 
@@ -1828,7 +1857,9 @@ function applyReasoningEvent(
   },
 ): AgentProtocolState {
   const itemId = event.itemId || "reasoning-current";
-  const existing = protocol.reasoningBlocks.find((block) => block.itemId === itemId);
+  const turnId = event.turnId || protocol.activeTurnId;
+  const existing = protocol.reasoningBlocks.find((block) => block.itemId === itemId)
+    ?? protocol.reasoningBlocks.find((block) => block.turnId === turnId);
   if (!existing) {
     return {
       ...protocol,
@@ -1836,9 +1867,11 @@ function applyReasoningEvent(
         ...protocol.reasoningBlocks,
         {
           itemId,
-          turnId: event.turnId || protocol.activeTurnId,
+          turnId,
           text: event.text,
           status: event.status,
+          startedAt: protocol.turnStartedAt ?? Date.now(),
+          endedAt: null,
         },
       ],
     };
@@ -1847,15 +1880,18 @@ function applyReasoningEvent(
   return {
     ...protocol,
     reasoningBlocks: protocol.reasoningBlocks.map((block) => (
-      block.itemId !== itemId
+      block.itemId !== existing.itemId
         ? block
         : {
           ...block,
-          turnId: event.turnId || block.turnId,
+          itemId,
+          turnId: turnId || block.turnId,
           text: event.mode === "append"
             ? `${block.text}${event.text}`
             : event.text || block.text,
           status: event.status,
+          startedAt: block.startedAt ?? protocol.turnStartedAt ?? Date.now(),
+          endedAt: block.endedAt ?? null,
         }
     )),
   };
@@ -1864,11 +1900,19 @@ function applyReasoningEvent(
 function finalizeReasoningBlocks(
   protocol: AgentProtocolState,
   status: AgentReasoningBlock["status"],
+  error = "",
 ): AgentProtocolState {
   return {
     ...protocol,
     reasoningBlocks: protocol.reasoningBlocks.map((block) => (
-      block.status === "running" ? { ...block, status } : block
+      block.turnId === protocol.activeTurnId
+        ? {
+          ...block,
+          status,
+          endedAt: Date.now(),
+          error: error || block.error || (status === "failed" ? "Codex turn failed" : ""),
+        }
+        : block
     )),
   };
 }
@@ -2027,11 +2071,24 @@ function attachActiveTurnId(
     return protocol;
   }
 
+  const chatMessages = protocol.chatMessages.map((message, index) => (
+    index === targetIndex ? { ...message, turnId } : message
+  ));
+  const hasReasoning = protocol.reasoningBlocks.some((block) => block.turnId === turnId);
+
   return {
     ...protocol,
-    chatMessages: protocol.chatMessages.map((message, index) => (
-      index === targetIndex ? { ...message, turnId } : message
-    )),
+    chatMessages,
+    reasoningBlocks: hasReasoning
+      ? protocol.reasoningBlocks
+      : [{
+        itemId: `reasoning:${turnId}`,
+        turnId,
+        text: "",
+        status: "running",
+        startedAt: protocol.turnStartedAt ?? Date.now(),
+        endedAt: null,
+      }],
   };
 }
 
@@ -2067,7 +2124,13 @@ function appendAssistantText(
 ): AgentProtocolState {
   const messageId = itemId ? protocol.assistantMessagesByItemId[itemId] : "";
   if (!messageId) {
-    const nextProtocol = appendChatMessage(protocol, "assistant", text, status);
+    const nextProtocol = appendChatMessage(
+      protocol,
+      "assistant",
+      text,
+      status,
+      protocol.activeTurnId,
+    );
     const createdMessage = nextProtocol.chatMessages[nextProtocol.chatMessages.length - 1];
     return itemId && createdMessage
       ? {

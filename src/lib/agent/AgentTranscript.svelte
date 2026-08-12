@@ -402,6 +402,19 @@
 
     await onCloseHistoryThread(session.sessionId);
   }
+
+  function reasoningAfterMessage(messageId: string, turnId = "") {
+    if (!session || !turnId) {
+      return [];
+    }
+
+    const hasTurnUserMessage = session.protocol.chatMessages.some(
+      (message) => message.messageId === messageId && message.role === "user",
+    );
+    return hasTurnUserMessage
+      ? session.protocol.reasoningBlocks.filter((block) => block.turnId === turnId)
+      : [];
+  }
 </script>
 
 <svelte:window onclick={handleWindowClick} />
@@ -496,6 +509,17 @@
                     {/if}
                   {/if}
                 </article>
+                {#if block.message.role === "user"}
+                  {#each reasoningAfterMessage(block.message.messageId, block.message.turnId) as reasoning (reasoning.itemId)}
+                    <AgentReasoningBlock
+                      block={reasoning}
+                      turnStartedAt={reasoning.startedAt ?? null}
+                      turnEndedAt={reasoning.endedAt ?? null}
+                      turnError={reasoning.error ?? ""}
+                      turnRunning={session.protocol.activeTurnRequestId > 0 && reasoning.turnId === session.protocol.activeTurnId}
+                    />
+                  {/each}
+                {/if}
               {/if}
             {/each}
           </div>
@@ -592,10 +616,18 @@
                     {/if}
                   {/if}
                 </article>
+                {#if block.message.role === "user"}
+                  {#each reasoningAfterMessage(block.message.messageId, block.message.turnId) as reasoning (reasoning.itemId)}
+                    <AgentReasoningBlock
+                      block={reasoning}
+                      turnStartedAt={reasoning.startedAt ?? null}
+                      turnEndedAt={reasoning.endedAt ?? null}
+                      turnError={reasoning.error ?? ""}
+                      turnRunning={session.protocol.activeTurnRequestId > 0 && reasoning.turnId === session.protocol.activeTurnId}
+                    />
+                  {/each}
+                {/if}
               {/if}
-            {/each}
-            {#each session.protocol.reasoningBlocks as reasoning (reasoning.itemId)}
-              <AgentReasoningBlock block={reasoning} />
             {/each}
           </div>
         {:else}

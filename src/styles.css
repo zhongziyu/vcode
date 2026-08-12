@@ -1375,6 +1375,22 @@ textarea {
   white-space: pre-wrap;
 }
 
+.agent-reasoning-error-label {
+  margin-left: 6px;
+  color: #f48771;
+  font-weight: 500;
+}
+
+.agent-reasoning-error {
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-left: 2px solid #f48771;
+  color: #f48771;
+  font-family: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .agent-chat-message header {
   display: flex;
   align-items: center;
