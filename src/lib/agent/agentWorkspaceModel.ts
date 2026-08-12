@@ -1,5 +1,6 @@
 import {
   codexAgentFinalTextFromMessage,
+  codexAgentMessagePhaseFromMessage,
   codexAgentTextDeltaFromMessage,
   codexReasoningEventFromMessage,
   codexApprovalRequestFromMessage,
@@ -24,6 +25,7 @@ import {
   type CodexRpcOutboundMessage,
   type CodexRpcParsedMessage,
   type CodexApprovalRequest,
+  type CodexAgentMessagePhase,
   type CodexModelSummary,
   type CodexThreadHistoryMessage,
   type CodexThreadRuntimeSettings,
@@ -140,10 +142,16 @@ export type AgentReasoningBlock = {
   itemId: string;
   turnId: string;
   text: string;
+  parts?: AgentReasoningPart[];
   status: "running" | "complete" | "failed" | "stopped";
   startedAt?: number | null;
   endedAt?: number | null;
   error?: string;
+};
+
+export type AgentReasoningPart = {
+  itemId: string;
+  text: string;
 };
 
 export type AgentThreadActivity = {
@@ -237,6 +245,7 @@ export type AgentProtocolState = {
   chatMessages: AgentChatMessage[];
   reasoningBlocks: AgentReasoningBlock[];
   assistantMessagesByItemId: Record<string, string>;
+  agentMessagePhasesByItemId: Record<string, CodexAgentMessagePhase>;
   pendingResumeTurn: AgentPendingResumeTurn | null;
   remoteHistory: AgentRemoteHistoryState;
   modelList: AgentModelListState;
@@ -360,6 +369,7 @@ export function createAgentProtocolState(
     chatMessages: [],
     reasoningBlocks: [],
     assistantMessagesByItemId: {},
+    agentMessagePhasesByItemId: {},
     pendingResumeTurn: null,
     remoteHistory: createAgentRemoteHistoryState(),
     modelList: createAgentModelListState(),
@@ -690,6 +700,7 @@ export function beginAgentTurn(
         turnEndedAt: null,
         turnError: "",
         interruptRequestId: 0,
+        agentMessagePhasesByItemId: {},
       },
       "user",
       text,
@@ -770,7 +781,7 @@ export function beginAgentHistoryThreadTurn(
         turnEndedAt: null,
         turnError: "",
         interruptRequestId: 0,
-        reasoningBlocks: [],
+        agentMessagePhasesByItemId: {},
         threadResumeRequestId: 0,
         pendingResumeTurn: null,
       },
@@ -808,7 +819,7 @@ export function beginAgentPendingResumeTurn(
         turnEndedAt: null,
         turnError: "",
         interruptRequestId: 0,
-        reasoningBlocks: [],
+        agentMessagePhasesByItemId: {},
         threadResumeRequestId: 0,
         pendingResumeTurn: null,
       },
@@ -865,6 +876,7 @@ export function beginAgentEdit(
         activeTurnRequestId: 0,
         threadResumeRequestId: 0,
         reasoningBlocks: [],
+        agentMessagePhasesByItemId: {},
         turnError: "",
         turnEndedAt: null,
         pendingEdit: {
@@ -907,6 +919,7 @@ export function beginAgentPendingEditTurn(
         turnError: "",
         interruptRequestId: 0,
         reasoningBlocks: [],
+        agentMessagePhasesByItemId: {},
         pendingEdit: null,
       },
     };
@@ -1600,25 +1613,60 @@ function applyParsedProtocolMessage(
     ? applyReasoningEvent(nextProtocol, reasoningEvent)
     : nextProtocol;
 
+  const phaseEvent = codexAgentMessagePhaseFromMessage(message);
+  const withAgentPhase = phaseEvent
+    ? rememberAgentMessagePhase(withReasoning, phaseEvent.itemId, phaseEvent.phase)
+    : withReasoning;
+
   const agentDelta = codexAgentTextDeltaFromMessage(message);
   if (agentDelta) {
-    return appendAssistantText(withReasoning, agentDelta.itemId, agentDelta.text, "streaming");
+    const phase = resolvedAgentMessagePhase(withAgentPhase, agentDelta.itemId, agentDelta.phase);
+    return phase === "commentary"
+      ? applyCommentaryText(
+        withAgentPhase,
+        agentDelta.itemId,
+        agentDelta.turnId,
+        agentDelta.text,
+        "append",
+      )
+      : appendAssistantText(
+        withAgentPhase,
+        agentDelta.itemId,
+        agentDelta.text,
+        "streaming",
+        agentDelta.turnId,
+      );
   }
 
   const agentFinalText = codexAgentFinalTextFromMessage(message);
   if (agentFinalText) {
+    const phase = resolvedAgentMessagePhase(
+      withAgentPhase,
+      agentFinalText.itemId,
+      agentFinalText.phase,
+    );
+    if (phase === "commentary") {
+      return applyCommentaryText(
+        removeAssistantMessageForItem(withAgentPhase, agentFinalText.itemId),
+        agentFinalText.itemId,
+        agentFinalText.turnId,
+        agentFinalText.text,
+        "replace",
+      );
+    }
     return replaceAssistantText(
-      withReasoning,
+      withAgentPhase,
       agentFinalText.itemId,
       agentFinalText.text,
       "complete",
+      agentFinalText.turnId,
     );
   }
 
   if (isCodexTurnFailedMessage(message)) {
     return appendAgentTurnError({
       ...completeStreamingAssistantMessages(
-        finalizeReasoningBlocks(withReasoning, "failed", codexTurnErrorFromMessage(message)),
+        finalizeReasoningBlocks(withAgentPhase, "failed", codexTurnErrorFromMessage(message)),
         "failed",
       ),
       status: "failed",
@@ -1639,7 +1687,7 @@ function applyParsedProtocolMessage(
     const interrupted = isCodexTurnInterruptedMessage(message);
     return {
       ...completeStreamingAssistantMessages(
-        finalizeReasoningBlocks(withReasoning, interrupted ? "stopped" : "complete"),
+        finalizeReasoningBlocks(withAgentPhase, interrupted ? "stopped" : "complete"),
         "complete",
       ),
       status: "threadReady",
@@ -1658,8 +1706,8 @@ function applyParsedProtocolMessage(
   }
 
   const threadId = codexThreadIdFromMessage(message);
-    if (threadId && isThreadEditResponse(withReasoning, message)) {
-    return readyAgentPendingEdit(withReasoning, threadId);
+  if (threadId && isThreadEditResponse(withAgentPhase, message)) {
+    return readyAgentPendingEdit(withAgentPhase, threadId);
   }
 
   if (threadId && isThreadReadyMessage(nextProtocol, message)) {
@@ -1668,7 +1716,7 @@ function applyParsedProtocolMessage(
     const resumedPending = readyPendingResumeTurn(nextProtocol, message, threadId);
 
     return {
-      ...withReasoning,
+      ...withAgentPhase,
       status: "threadReady",
       message: "Codex thread ready",
       threadId,
@@ -1682,12 +1730,12 @@ function applyParsedProtocolMessage(
 
   const threadActivity = codexThreadActivityFromMessage(message);
   if (threadActivity) {
-    return applyThreadActivity(withReasoning, threadActivity);
+    return applyThreadActivity(withAgentPhase, threadActivity);
   }
 
   const turnId = codexTurnIdFromMessage(message);
   if (turnId && nextProtocol.activeTurnRequestId > 0) {
-    const turnTagged = attachActiveTurnId(withReasoning, turnId);
+    const turnTagged = attachActiveTurnId(withAgentPhase, turnId);
     return {
       ...turnTagged,
       status: nextProtocol.status === "turnStopping" ? "turnStopping" : "turnRunning",
@@ -1858,9 +1906,10 @@ function applyReasoningEvent(
 ): AgentProtocolState {
   const itemId = event.itemId || "reasoning-current";
   const turnId = event.turnId || protocol.activeTurnId;
-  const existing = protocol.reasoningBlocks.find((block) => block.itemId === itemId)
-    ?? protocol.reasoningBlocks.find((block) => block.turnId === turnId);
+  const existing = protocol.reasoningBlocks.find((block) => block.turnId === turnId)
+    ?? protocol.reasoningBlocks.find((block) => block.itemId === itemId);
   if (!existing) {
+    const parts = event.text ? [{ itemId, text: event.text }] : [];
     return {
       ...protocol,
       reasoningBlocks: [
@@ -1869,6 +1918,7 @@ function applyReasoningEvent(
           itemId,
           turnId,
           text: event.text,
+          parts,
           status: event.status,
           startedAt: protocol.turnStartedAt ?? Date.now(),
           endedAt: null,
@@ -1877,6 +1927,8 @@ function applyReasoningEvent(
     };
   }
 
+  const parts = updateReasoningParts(existing, itemId, event.text, event.mode);
+
   return {
     ...protocol,
     reasoningBlocks: protocol.reasoningBlocks.map((block) => (
@@ -1884,16 +1936,108 @@ function applyReasoningEvent(
         ? block
         : {
           ...block,
-          itemId,
+          itemId: block.itemId.startsWith("reasoning:") ? itemId : block.itemId,
           turnId: turnId || block.turnId,
-          text: event.mode === "append"
-            ? `${block.text}${event.text}`
-            : event.text || block.text,
+          text: reasoningTextFromParts(parts),
+          parts,
           status: event.status,
           startedAt: block.startedAt ?? protocol.turnStartedAt ?? Date.now(),
           endedAt: block.endedAt ?? null,
         }
     )),
+  };
+}
+
+function applyCommentaryText(
+  protocol: AgentProtocolState,
+  itemId: string,
+  turnId: string,
+  text: string,
+  mode: "append" | "replace",
+): AgentProtocolState {
+  return applyReasoningEvent(protocol, {
+    itemId: itemId || "commentary-current",
+    turnId: turnId || protocol.activeTurnId,
+    text,
+    status: "running",
+    mode,
+  });
+}
+
+function updateReasoningParts(
+  block: AgentReasoningBlock,
+  itemId: string,
+  text: string,
+  mode: "start" | "append" | "replace",
+): AgentReasoningPart[] {
+  const parts = block.parts
+    ? [...block.parts]
+    : block.text && !block.itemId.startsWith("reasoning:")
+      ? [{ itemId: block.itemId, text: block.text }]
+      : [];
+  const index = parts.findIndex((part) => part.itemId === itemId);
+  if (index < 0) {
+    if (text) {
+      parts.push({ itemId, text });
+    }
+    return parts;
+  }
+
+  const previous = parts[index];
+  parts[index] = {
+    ...previous,
+    text: mode === "append" ? `${previous.text}${text}` : text || previous.text,
+  };
+  return parts;
+}
+
+function reasoningTextFromParts(parts: AgentReasoningPart[]): string {
+  return parts.map((part) => part.text.trim()).filter(Boolean).join("\n\n");
+}
+
+function rememberAgentMessagePhase(
+  protocol: AgentProtocolState,
+  itemId: string,
+  phase: CodexAgentMessagePhase,
+): AgentProtocolState {
+  if (!itemId || phase === "unknown" || protocol.agentMessagePhasesByItemId[itemId] === phase) {
+    return protocol;
+  }
+
+  return {
+    ...protocol,
+    agentMessagePhasesByItemId: {
+      ...protocol.agentMessagePhasesByItemId,
+      [itemId]: phase,
+    },
+  };
+}
+
+function resolvedAgentMessagePhase(
+  protocol: AgentProtocolState,
+  itemId: string,
+  phase: CodexAgentMessagePhase,
+): CodexAgentMessagePhase {
+  return phase === "unknown"
+    ? protocol.agentMessagePhasesByItemId[itemId] ?? "unknown"
+    : phase;
+}
+
+function removeAssistantMessageForItem(
+  protocol: AgentProtocolState,
+  itemId: string,
+): AgentProtocolState {
+  const messageId = itemId ? protocol.assistantMessagesByItemId[itemId] : "";
+  if (!messageId) {
+    return protocol;
+  }
+
+  const assistantMessagesByItemId = { ...protocol.assistantMessagesByItemId };
+  delete assistantMessagesByItemId[itemId];
+  return {
+    ...protocol,
+    chatMessages: protocol.chatMessages.filter((message) => message.messageId !== messageId),
+    assistantMessagesByItemId,
   };
 }
 
@@ -1944,6 +2088,9 @@ function promoteHistoryThreadToLiveProtocol(
   const historyMessages = selected.threadId === threadId
     ? historyChatMessagesFromRemoteMessages(selected.messages)
     : [];
+  const historyReasoningBlocks = selected.threadId === threadId
+    ? historyReasoningBlocksFromRemoteMessages(selected.messages)
+    : [];
   const userMessage: AgentChatMessage = {
     messageId: `chat-${protocol.nextChatMessageSerial}`,
     role: "user",
@@ -1959,6 +2106,7 @@ function promoteHistoryThreadToLiveProtocol(
     tokenUsage: null,
     nextChatMessageSerial: protocol.nextChatMessageSerial + 1,
     chatMessages: trimChatMessages([...historyMessages, userMessage]),
+    reasoningBlocks: historyReasoningBlocks,
     assistantMessagesByItemId: {},
     remoteHistory: {
       ...protocol.remoteHistory,
@@ -1999,6 +2147,7 @@ function readyAgentPendingEdit(
     interruptRequestId: 0,
     threadResumeRequestId: 0,
     reasoningBlocks: [],
+    agentMessagePhasesByItemId: {},
     nextChatMessageSerial: protocol.nextChatMessageSerial + 1,
     chatMessages: trimChatMessages([...prefix, userMessage]),
     assistantMessagesByItemId: {},
@@ -2044,13 +2193,17 @@ function prepareProtocolForEdit(
   }
 
   const chatMessages = historyChatMessagesFromRemoteMessages(selected.messages);
+  const promotedTargetMessageId = `history:${historyIndex + 1}:${selected.messages[historyIndex].messageId}`;
   return {
     protocol: {
       ...protocol,
       chatMessages,
+      reasoningBlocks: historyReasoningBlocksFromRemoteMessages(selected.messages),
       assistantMessagesByItemId: {},
+      agentMessagePhasesByItemId: {},
     },
-    targetMessageId: chatMessages[historyIndex]?.messageId ?? targetMessageId,
+    targetMessageId: chatMessages.find((message) => message.messageId === promotedTargetMessageId)
+      ?.messageId ?? targetMessageId,
   };
 }
 
@@ -2095,7 +2248,7 @@ function attachActiveTurnId(
 function historyChatMessagesFromRemoteMessages(
   messages: CodexThreadHistoryMessage[],
 ): AgentChatMessage[] {
-  return messages.map((message, index) => ({
+  return messages.flatMap((message, index) => message.phase === "commentary" ? [] : [{
     messageId: `history:${index + 1}:${message.messageId}`,
     role: message.role,
     text: message.text,
@@ -2113,7 +2266,35 @@ function historyChatMessagesFromRemoteMessages(
         changes: message.tool.changes,
       }
       : undefined,
-  }));
+  }]);
+}
+
+function historyReasoningBlocksFromRemoteMessages(
+  messages: CodexThreadHistoryMessage[],
+): AgentReasoningBlock[] {
+  const blocksByTurnId = new Map<string, AgentReasoningBlock>();
+  for (const message of messages) {
+    if (message.phase !== "commentary" || !message.turnId) {
+      continue;
+    }
+
+    const existing = blocksByTurnId.get(message.turnId);
+    const parts = [
+      ...(existing?.parts ?? []),
+      { itemId: message.itemId || message.messageId, text: message.text },
+    ];
+    blocksByTurnId.set(message.turnId, {
+      itemId: existing?.itemId ?? `history-reasoning:${message.turnId}`,
+      turnId: message.turnId,
+      text: reasoningTextFromParts(parts),
+      parts,
+      status: "complete",
+      startedAt: null,
+      endedAt: null,
+    });
+  }
+
+  return [...blocksByTurnId.values()];
 }
 
 function appendAssistantText(
@@ -2121,6 +2302,7 @@ function appendAssistantText(
   itemId: string,
   text: string,
   status: AgentChatMessageStatus,
+  turnId = "",
 ): AgentProtocolState {
   const messageId = itemId ? protocol.assistantMessagesByItemId[itemId] : "";
   if (!messageId) {
@@ -2129,7 +2311,7 @@ function appendAssistantText(
       "assistant",
       text,
       status,
-      protocol.activeTurnId,
+      turnId || protocol.activeTurnId,
     );
     const createdMessage = nextProtocol.chatMessages[nextProtocol.chatMessages.length - 1];
     return itemId && createdMessage
@@ -2155,10 +2337,11 @@ function replaceAssistantText(
   itemId: string,
   text: string,
   status: AgentChatMessageStatus,
+  turnId = "",
 ): AgentProtocolState {
   const messageId = itemId ? protocol.assistantMessagesByItemId[itemId] : "";
   if (!messageId) {
-    return appendAssistantText(protocol, itemId, text, status);
+    return appendAssistantText(protocol, itemId, text, status, turnId);
   }
 
   return updateChatMessage(protocol, messageId, (message) => ({

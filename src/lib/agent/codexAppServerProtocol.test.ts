@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   codexAgentFinalTextFromMessage,
+  codexAgentMessagePhaseFromMessage,
   codexAgentTextDeltaFromMessage,
   codexReasoningEventFromMessage,
   codexApprovalRequestFromMessage,
@@ -350,17 +351,62 @@ describe("codexAppServerProtocol", () => {
     expect(codexTurnIdFromMessage(messages[1])).toBe("turn-1");
     expect(codexAgentTextDeltaFromMessage(messages[2])).toEqual({
       itemId: "item-1",
+      turnId: "",
+      phase: "unknown",
       text: "hel",
     });
     expect(codexAgentTextDeltaFromMessage(messages[3])).toEqual({
       itemId: "item-1",
+      turnId: "",
+      phase: "unknown",
       text: "lo",
     });
     expect(codexAgentFinalTextFromMessage(messages[4])).toEqual({
       itemId: "item-1",
+      turnId: "",
+      phase: "unknown",
       text: "hello",
     });
     expect(isCodexTurnCompletedMessage(messages[5])).toBe(true);
+  });
+
+  it("extracts assistant commentary and final-answer phases from thread items", () => {
+    const messages = parseCodexRpcStream(
+      "",
+      [
+        JSON.stringify({
+          method: "item/started",
+          params: {
+            turnId: "turn-1",
+            item: { id: "comment-1", type: "agentMessage", text: "", phase: "commentary" },
+          },
+        }),
+        JSON.stringify({
+          method: "item/completed",
+          params: {
+            turnId: "turn-1",
+            item: {
+              id: "answer-1",
+              type: "agentMessage",
+              text: "done",
+              phase: "final_answer",
+            },
+          },
+        }),
+      ].join("\n") + "\n",
+    ).messages;
+
+    expect(codexAgentMessagePhaseFromMessage(messages[0])).toEqual({
+      itemId: "comment-1",
+      turnId: "turn-1",
+      phase: "commentary",
+    });
+    expect(codexAgentFinalTextFromMessage(messages[1])).toEqual({
+      itemId: "answer-1",
+      turnId: "turn-1",
+      phase: "final_answer",
+      text: "done",
+    });
   });
 
   it("extracts reasoning deltas and completed reasoning items", () => {
@@ -983,9 +1029,16 @@ describe("codexAppServerProtocol", () => {
                     content: [{ type: "text", text: "hi" }],
                   },
                   {
+                    id: "item-commentary",
+                    type: "agentMessage",
+                    text: "checking",
+                    phase: "commentary",
+                  },
+                  {
                     id: "item-agent",
                     type: "agentMessage",
                     text: "hello",
+                    phase: "final_answer",
                   },
                   {
                     id: "item-command",
@@ -1022,11 +1075,20 @@ describe("codexAppServerProtocol", () => {
           itemId: "item-user",
         },
         {
+          messageId: "turn-1:item-commentary:assistant",
+          role: "assistant",
+          text: "checking",
+          turnId: "turn-1",
+          itemId: "item-commentary",
+          phase: "commentary",
+        },
+        {
           messageId: "turn-1:item-agent:assistant",
           role: "assistant",
           text: "hello",
           turnId: "turn-1",
           itemId: "item-agent",
+          phase: "final_answer",
         },
       ],
     });

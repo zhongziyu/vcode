@@ -162,6 +162,7 @@ export type CodexThreadHistoryMessage = {
   text: string;
   turnId: string;
   itemId: string;
+  phase?: CodexAgentMessagePhase;
   tool?: CodexToolEvent;
 };
 
@@ -849,7 +850,15 @@ export function isCodexTurnInterruptedMessage(message: CodexRpcParsedMessage): b
   return ["interrupted", "cancelled", "canceled", "aborted", "stopped"].includes(status);
 }
 
-export type CodexAgentTextDelta = {
+export type CodexAgentMessagePhase = "commentary" | "final_answer" | "unknown";
+
+export type CodexAgentMessagePhaseEvent = {
+  itemId: string;
+  turnId: string;
+  phase: CodexAgentMessagePhase;
+};
+
+export type CodexAgentTextDelta = CodexAgentMessagePhaseEvent & {
   itemId: string;
   text: string;
 };
@@ -926,12 +935,37 @@ export function codexAgentTextDeltaFromMessage(
 
   return {
     itemId: agentItemIdFromContainer(params),
+    turnId: stringField(params, "turnId"),
+    phase: agentMessagePhaseFromContainer(params),
     text,
   };
 }
 
-export type CodexAgentFinalText = {
-  itemId: string;
+export function codexAgentMessagePhaseFromMessage(
+  message: CodexRpcParsedMessage,
+): CodexAgentMessagePhaseEvent | null {
+  if (
+    message.kind !== "notification"
+    || (message.method !== "item/started" && message.method !== "item/completed")
+  ) {
+    return null;
+  }
+
+  const params = messageParams(message);
+  const item = isRecord(params.item) ? params.item : null;
+  const type = item ? stringField(item, "type") : "";
+  if (type !== "agentMessage" && type !== "assistantMessage") {
+    return null;
+  }
+
+  return {
+    itemId: agentItemIdFromContainer(params),
+    turnId: stringField(params, "turnId") || (item ? stringField(item, "turnId") : ""),
+    phase: agentMessagePhaseFromContainer(params),
+  };
+}
+
+export type CodexAgentFinalText = CodexAgentMessagePhaseEvent & {
   text: string;
 };
 
@@ -984,6 +1018,8 @@ export function codexAgentFinalTextFromMessage(
 
   return {
     itemId: agentItemIdFromContainer(params),
+    turnId: stringField(params, "turnId") || stringField(item, "turnId"),
+    phase: agentMessagePhaseFromContainer(params),
     text,
   };
 }
@@ -1523,6 +1559,27 @@ function historyMessagesFromItem(
   }
 
   const type = typeof value.type === "string" ? value.type : "";
+  if (type === "reasoning") {
+    const text = textFromReasoningItem(value);
+    if (!text) {
+      return [];
+    }
+
+    const itemId = typeof value.id === "string" ? value.id : "";
+    return [{
+      messageId: [
+        turnId || `turn-${turnIndex + 1}`,
+        itemId || `item-${itemIndex + 1}`,
+        "reasoning",
+      ].join(":"),
+      role: "assistant",
+      text,
+      turnId,
+      itemId,
+      phase: "commentary",
+    }];
+  }
+
   const role = historyRoleFromItem(value, type);
   if (!role) {
     return [];
@@ -1534,6 +1591,7 @@ function historyMessagesFromItem(
   }
 
   const itemId = typeof value.id === "string" ? value.id : "";
+  const phase = role === "assistant" ? agentMessagePhaseFromContainer(value) : "unknown";
   return [{
     messageId: [
       turnId || `turn-${turnIndex + 1}`,
@@ -1544,7 +1602,25 @@ function historyMessagesFromItem(
     text,
     turnId,
     itemId,
+    ...(phase !== "unknown" ? { phase } : {}),
   }];
+}
+
+function agentMessagePhaseFromContainer(
+  value: Record<string, unknown>,
+): CodexAgentMessagePhase {
+  const item = isRecord(value.item) ? value.item : null;
+  const phase = firstStringField(item ?? value, ["phase", "messagePhase"])
+    || firstStringField(value, ["phase", "messagePhase"]);
+  switch (phase) {
+    case "commentary":
+      return "commentary";
+    case "final_answer":
+    case "finalAnswer":
+      return "final_answer";
+    default:
+      return "unknown";
+  }
 }
 
 function historyRoleFromItem(

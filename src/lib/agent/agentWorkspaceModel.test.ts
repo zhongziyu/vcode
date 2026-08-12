@@ -393,6 +393,160 @@ describe("agentWorkspaceModel", () => {
     expect(state.sessionsById["agent-1"].protocol.reasoningBlocks[0].endedAt).toEqual(expect.any(Number));
   });
 
+  it("folds phased commentary into the turn reasoning and keeps only the final answer visible", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n",
+    });
+    state = beginAgentTurn(state, "agent-1", "inspect", 3);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: [
+        JSON.stringify({ id: 3, result: { turn: { id: "turn-1" } } }),
+        JSON.stringify({
+          method: "item/started",
+          params: {
+            turnId: "turn-1",
+            item: { id: "comment-1", type: "agentMessage", text: "", phase: "commentary" },
+          },
+        }),
+        JSON.stringify({
+          method: "item/agentMessage/delta",
+          params: { itemId: "comment-1", turnId: "turn-1", delta: "Checking " },
+        }),
+      ].join("\n") + "\n",
+    });
+
+    expect(state.sessionsById["agent-1"].protocol.chatMessages).toHaveLength(1);
+    expect(state.sessionsById["agent-1"].protocol.reasoningBlocks[0]).toMatchObject({
+      turnId: "turn-1",
+      text: "Checking",
+      status: "running",
+    });
+
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 3,
+      stream: "stdout",
+      data: [
+        JSON.stringify({
+          method: "item/completed",
+          params: {
+            turnId: "turn-1",
+            item: {
+              id: "comment-1",
+              type: "agentMessage",
+              text: "Checking files",
+              phase: "commentary",
+            },
+          },
+        }),
+        JSON.stringify({
+          method: "item/started",
+          params: {
+            turnId: "turn-1",
+            item: { id: "answer-1", type: "agentMessage", text: "", phase: "final_answer" },
+          },
+        }),
+        JSON.stringify({
+          method: "item/agentMessage/delta",
+          params: { itemId: "answer-1", turnId: "turn-1", delta: "Done" },
+        }),
+        JSON.stringify({
+          method: "item/completed",
+          params: {
+            turnId: "turn-1",
+            item: {
+              id: "answer-1",
+              type: "agentMessage",
+              text: "Done",
+              phase: "final_answer",
+            },
+          },
+        }),
+        JSON.stringify({ method: "turn/completed", params: { turn: { id: "turn-1" } } }),
+      ].join("\n") + "\n",
+    });
+
+    const protocol = state.sessionsById["agent-1"].protocol;
+    expect(protocol.chatMessages).toMatchObject([
+      { role: "user", text: "inspect", turnId: "turn-1" },
+      { role: "assistant", text: "Done", turnId: "turn-1" },
+    ]);
+    expect(protocol.chatMessages).toHaveLength(2);
+    expect(protocol.reasoningBlocks).toHaveLength(1);
+    expect(protocol.reasoningBlocks[0]).toMatchObject({
+      turnId: "turn-1",
+      text: "Checking files",
+      status: "complete",
+    });
+  });
+
+  it("moves a legacy streamed assistant card into reasoning when completion identifies commentary", () => {
+    let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
+    state = resolveAgentSessionStarted(state, "agent-1", {
+      agentId: "backend-1",
+      connectionId: "conn-1",
+      hostAlias: "dev",
+      cwd: "/work",
+      phase: "running",
+      message: "Codex app-server running",
+    });
+    state = markAgentProtocolThreadStarting(state, "agent-1", 2);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 1,
+      stream: "stdout",
+      data: "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n",
+    });
+    state = beginAgentTurn(state, "agent-1", "inspect", 3);
+    state = appendAgentSessionOutput(state, {
+      agentId: "backend-1",
+      serial: 2,
+      stream: "stdout",
+      data: [
+        JSON.stringify({ id: 3, result: { turn: { id: "turn-1" } } }),
+        JSON.stringify({
+          method: "item/agentMessage/delta",
+          params: { itemId: "comment-1", turnId: "turn-1", delta: "Checking" },
+        }),
+        JSON.stringify({
+          method: "item/completed",
+          params: {
+            turnId: "turn-1",
+            item: {
+              id: "comment-1",
+              type: "agentMessage",
+              text: "Checking files",
+              phase: "commentary",
+            },
+          },
+        }),
+      ].join("\n") + "\n",
+    });
+
+    const protocol = state.sessionsById["agent-1"].protocol;
+    expect(protocol.chatMessages).toHaveLength(1);
+    expect(protocol.reasoningBlocks[0]).toMatchObject({
+      turnId: "turn-1",
+      text: "Checking files",
+    });
+  });
+
   it("keeps the turn stopping until the server confirms completion", () => {
     let state = createAgentWorkspaceSession(createAgentWorkspaceState(), connection, "/work").state;
     state = resolveAgentSessionStarted(state, "agent-1", {
@@ -1163,7 +1317,18 @@ describe("agentWorkspaceModel", () => {
             {
               id: "turn-new",
               items: [
-                { id: "item-agent", type: "agentMessage", text: "hello" },
+                {
+                  id: "item-commentary",
+                  type: "agentMessage",
+                  text: "checking history",
+                  phase: "commentary",
+                },
+                {
+                  id: "item-agent",
+                  type: "agentMessage",
+                  text: "hello",
+                  phase: "final_answer",
+                },
               ],
             },
             {
@@ -1214,6 +1379,13 @@ describe("agentWorkspaceModel", () => {
           {
             role: "user",
             text: "continue",
+            status: "complete",
+          },
+        ],
+        reasoningBlocks: [
+          {
+            turnId: "turn-new",
+            text: "checking history",
             status: "complete",
           },
         ],
@@ -1268,6 +1440,13 @@ describe("agentWorkspaceModel", () => {
     });
     expect(state.sessionsById["agent-1"].protocol.chatMessages.map((message) => message.text))
       .toEqual(["hi", "hello", "continue"]);
+    expect(state.sessionsById["agent-1"].protocol.reasoningBlocks).toMatchObject([
+      {
+        turnId: "turn-new",
+        text: "checking history",
+        status: "complete",
+      },
+    ]);
   });
 
   it("continues selected history directly when it is already the active thread", () => {

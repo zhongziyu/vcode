@@ -1369,10 +1369,17 @@ textarea {
   overflow: auto;
   padding: 5px 30px 11px;
   color: #969696;
-  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   font-size: 11px;
   line-height: 1.5;
-  white-space: pre-wrap;
+}
+
+.agent-reasoning-body .agent-message-content {
+  color: #b8b8b8;
+  font-size: 11px;
+}
+
+.agent-reasoning-body .agent-message-paragraph {
+  color: #b8b8b8;
 }
 
 .agent-reasoning-error-label {

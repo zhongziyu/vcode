@@ -5,7 +5,11 @@
   import AgentMessageContent from "./AgentMessageContent.svelte";
   import AgentReasoningBlock from "./AgentReasoningBlock.svelte";
   import AgentToolMessage from "./AgentToolMessage.svelte";
-  import type { AgentChatMessageStatus, AgentWorkspaceSession } from "./agentWorkspaceModel";
+  import type {
+    AgentChatMessageStatus,
+    AgentReasoningBlock as ReasoningBlock,
+    AgentWorkspaceSession,
+  } from "./agentWorkspaceModel";
   import { buildAgentTranscriptBlocks } from "./agentTranscriptBlocks";
 
   export let session: AgentWorkspaceSession | null = null;
@@ -40,6 +44,7 @@
   let conversationItems: ConversationListItem[] = [];
   let visibleConversationItems: ConversationListItem[] = [];
   let selectedHistoryBlocks = buildAgentTranscriptBlocks<HistoryMessage>([]);
+  let selectedHistoryReasoningByUserMessageId: Record<string, ReasoningBlock[]> = {};
   let liveChatBlocks = buildAgentTranscriptBlocks<LiveMessage>([]);
   let historyDropdownOpen = false;
   let detailView = false;
@@ -60,11 +65,15 @@
   $: conversationItems = buildConversationItems(session, historyThreads);
   $: visibleConversationItems = conversationItems.slice(0, HISTORY_PREVIEW_LIMIT);
   $: selectedHistoryBlocks = buildAgentTranscriptBlocks(
-    session?.protocol.remoteHistory.selected.messages ?? [],
+    (session?.protocol.remoteHistory.selected.messages ?? [])
+      .filter((message) => message.phase !== "commentary"),
     {
       getToolStatus: historyToolStatus,
       getTurnId: (message) => message.turnId,
     },
+  );
+  $: selectedHistoryReasoningByUserMessageId = buildHistoryReasoningByUserMessageId(
+    session?.protocol.remoteHistory.selected.messages ?? [],
   );
   $: lastHistoryUserMessageId = findLastHistoryUserMessageId(
     session?.protocol.remoteHistory.selected.messages ?? [],
@@ -415,6 +424,40 @@
       ? session.protocol.reasoningBlocks.filter((block) => block.turnId === turnId)
       : [];
   }
+
+  function buildHistoryReasoningByUserMessageId(messages: HistoryMessage[]) {
+    const result: Record<string, ReasoningBlock[]> = {};
+    const commentaryByTurn = new Map<string, HistoryMessage[]>();
+    for (const message of messages) {
+      if (message.phase !== "commentary" || !message.turnId) {
+        continue;
+      }
+      const items = commentaryByTurn.get(message.turnId) ?? [];
+      items.push(message);
+      commentaryByTurn.set(message.turnId, items);
+    }
+
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index];
+      if (message.role !== "user" || !message.turnId) {
+        continue;
+      }
+      const commentary = commentaryByTurn.get(message.turnId) ?? [];
+      if (commentary.length === 0) {
+        continue;
+      }
+      result[message.messageId] = [{
+        itemId: `history-reasoning:${message.turnId}`,
+        turnId: message.turnId,
+        text: commentary.map((item) => item.text).filter(Boolean).join("\n\n"),
+        status: "complete",
+        startedAt: null,
+        endedAt: null,
+      }];
+    }
+
+    return result;
+  }
 </script>
 
 <svelte:window onclick={handleWindowClick} />
@@ -510,13 +553,14 @@
                   {/if}
                 </article>
                 {#if block.message.role === "user"}
-                  {#each reasoningAfterMessage(block.message.messageId, block.message.turnId) as reasoning (reasoning.itemId)}
+                  {#each (selectedHistoryReasoningByUserMessageId[block.message.messageId] ?? []) as reasoning (reasoning.itemId)}
                     <AgentReasoningBlock
                       block={reasoning}
                       turnStartedAt={reasoning.startedAt ?? null}
                       turnEndedAt={reasoning.endedAt ?? null}
                       turnError={reasoning.error ?? ""}
                       turnRunning={session.protocol.activeTurnRequestId > 0 && reasoning.turnId === session.protocol.activeTurnId}
+                      onOpenFileLink={onOpenFileLink}
                     />
                   {/each}
                 {/if}
@@ -624,6 +668,7 @@
                       turnEndedAt={reasoning.endedAt ?? null}
                       turnError={reasoning.error ?? ""}
                       turnRunning={session.protocol.activeTurnRequestId > 0 && reasoning.turnId === session.protocol.activeTurnId}
+                      onOpenFileLink={onOpenFileLink}
                     />
                   {/each}
                 {/if}

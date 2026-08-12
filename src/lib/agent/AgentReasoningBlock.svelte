@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { ChevronDown, ChevronRight, LoaderCircle } from "lucide-svelte";
+  import AgentMessageContent from "./AgentMessageContent.svelte";
   import type { AgentReasoningBlock as ReasoningBlock } from "./agentWorkspaceModel";
 
   export let block: ReasoningBlock;
@@ -8,6 +9,7 @@
   export let turnEndedAt: number | null = block.endedAt ?? null;
   export let turnError = block.error ?? "";
   export let turnRunning = block.status === "running";
+  export let onOpenFileLink: (path: string) => void | Promise<void> = () => {};
 
   let expanded = false;
   let now = Date.now();
@@ -75,7 +77,7 @@
         <div class="agent-reasoning-error">{turnError || block.error}</div>
       {/if}
       {#if block.text}
-        <div>{block.text}</div>
+        <AgentMessageContent text={block.text} onOpenFileLink={onOpenFileLink} />
       {/if}
     </div>
   {/if}
