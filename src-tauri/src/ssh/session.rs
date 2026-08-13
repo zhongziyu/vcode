@@ -57,7 +57,13 @@ pub async fn connect_sftp(host_alias: &str) -> Result<SftpSession, CommandError>
         port: options.port,
         known_hosts: options.known_hosts,
     };
-    let config = Arc::new(client::Config::default());
+    let mut client_config = client::Config::default();
+    // Keep long-lived SFTP connections detectable and reduce latency for the
+    // small metadata requests that drive the file tree and saves.
+    client_config.keepalive_interval = Some(std::time::Duration::from_secs(30));
+    client_config.keepalive_max = 3;
+    client_config.nodelay = true;
+    let config = Arc::new(client_config);
     let mut session = client::connect(config, (options.hostname.as_str(), options.port), handler)
         .await
         .map_err(|error| CommandError::Ssh(error.to_string()))?;

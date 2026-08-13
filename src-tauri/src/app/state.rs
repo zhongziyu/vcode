@@ -91,7 +91,7 @@ impl AppState {
         self.connections.cancel_connect(id).await
     }
 
-    pub async fn sftp_guard(&self, id: &str) -> Option<OpenConnectionGuard<'_, SftpSession>> {
+    pub async fn sftp_guard(&self, id: &str) -> Option<OpenConnectionGuard<SftpSession>> {
         self.connections.open_guard(id).await
     }
 
@@ -246,7 +246,7 @@ impl AppState {
         &self,
         snapshot: DeleteTaskSnapshot,
         cancel_token: DeleteTaskCancelToken,
-    ) -> Option<OpenConnectionGuard<'_, SftpSession>> {
+    ) -> Option<OpenConnectionGuard<SftpSession>> {
         let connection = self.connections.open_guard(&snapshot.connection_id).await?;
         self.insert_delete_task(snapshot, cancel_token).await;
         Some(connection)
@@ -374,7 +374,7 @@ impl AppState {
         &self,
         snapshot: DownloadTaskSnapshot,
         cancel_token: DownloadTaskCancelToken,
-    ) -> Option<(OpenConnectionGuard<'_, SftpSession>, String)> {
+    ) -> Option<(OpenConnectionGuard<SftpSession>, String)> {
         let connection = self.connections.open_guard(&snapshot.connection_id).await?;
         let host_alias = connection.host_alias().to_string();
         self.insert_download_task(snapshot, cancel_token).await;

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 
-use tokio::sync::{RwLock, RwLockReadGuard};
+use tokio::sync::RwLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionPhase {
@@ -18,9 +18,9 @@ pub struct ConnectionSnapshot {
     pub phase: ConnectionPhase,
 }
 
-pub struct OpenConnectionGuard<'a, T> {
-    connections: RwLockReadGuard<'a, HashMap<String, ConnectionState<T>>>,
-    id: String,
+pub struct OpenConnectionGuard<T> {
+    host_alias: String,
+    resource: Arc<T>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,15 +117,23 @@ impl<T> ConnectionManager<T> {
         should_remove && connections.remove(id).is_some()
     }
 
-    pub async fn open_guard(&self, id: &str) -> Option<OpenConnectionGuard<'_, T>> {
+    pub async fn open_guard(&self, id: &str) -> Option<OpenConnectionGuard<T>> {
         let connections = self.connections.read().await;
-        if connections.get(id)?.phase != ConnectionPhase::Open {
+        let connection = connections.get(id)?;
+        if connection.phase != ConnectionPhase::Open {
             return None;
         }
 
+        let resource = Arc::clone(
+            connection
+                .resource
+                .as_ref()
+                .expect("open connection must own its resource"),
+        );
+
         Some(OpenConnectionGuard {
-            connections,
-            id: id.to_string(),
+            host_alias: connection.host_alias.clone(),
+            resource,
         })
     }
 
@@ -168,24 +176,13 @@ impl<T> ConnectionState<T> {
     }
 }
 
-impl<T> OpenConnectionGuard<'_, T> {
+impl<T> OpenConnectionGuard<T> {
     pub fn host_alias(&self) -> &str {
-        &self.connection().host_alias
+        &self.host_alias
     }
 
     pub fn resource(&self) -> Arc<T> {
-        Arc::clone(
-            self.connection()
-                .resource
-                .as_ref()
-                .expect("open connection guard must own its resource"),
-        )
-    }
-
-    fn connection(&self) -> &ConnectionState<T> {
-        self.connections
-            .get(&self.id)
-            .expect("open connection guard must retain its connection")
+        Arc::clone(&self.resource)
     }
 }
 
@@ -274,7 +271,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keeps_open_registration_guards_valid_until_released() {
+    async fn closes_without_waiting_for_an_in_flight_resource_lease() {
         let manager = Arc::new(ConnectionManager::default());
         manager
             .begin_connect("conn-1".to_string(), "dev".to_string())
@@ -289,13 +286,12 @@ mod tests {
 
         assert_eq!(guard.host_alias(), "dev");
         assert_eq!(*guard.resource(), "sftp");
-        assert!(!close.is_finished());
-
-        drop(guard);
         assert_eq!(
             close.await.unwrap().unwrap().phase,
             ConnectionPhase::Closing
         );
         assert!(manager.open_guard("conn-1").await.is_none());
+
+        drop(guard);
     }
 }
