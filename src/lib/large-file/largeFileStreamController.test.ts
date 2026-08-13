@@ -126,13 +126,15 @@ describe("largeFileStreamController", () => {
 
   it("reads exact stream ranges through injected I/O", async () => {
     let request: FileWindowRequest | null = null;
+    let priority = "";
     const result = await readLargeFileStreamRangeForConnection({
       connectionId: "conn-1",
       path: "/var/log/app.log",
       startOffset: 8,
       endOffset: 24,
-      readFileWindow: async (_connectionId, nextRequest) => {
+      readFileWindow: async (_connectionId, nextRequest, nextPriority) => {
         request = nextRequest;
+        priority = nextPriority ?? "";
         return windowResult({ startOffset: 8, endOffset: 24 });
       },
     });
@@ -144,6 +146,7 @@ describe("largeFileStreamController", () => {
       offset: 8,
       maxBytes: 16,
     });
+    expect(priority).toBe("background");
   });
 
   it("rejects empty stream reads and changed remote ranges", async () => {

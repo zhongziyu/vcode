@@ -15,6 +15,7 @@ use crate::agent::types::{AgentOutput, AgentOutputDrain, AgentOutputStream, Agen
 use crate::app::connection_manager::{
     ActiveConnectionError, ConnectionManager, OpenConnectionGuard,
 };
+use crate::app::remote_io::RemoteIoBudget;
 use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, DeleteTaskSnapshot};
 use crate::remote_fs::download_task::{DownloadTaskCancelToken, DownloadTaskSnapshot};
 use crate::remote_fs::torch_ops::TorchPreviewSnapshot;
@@ -36,6 +37,7 @@ struct CachedTorchPreview {
 #[derive(Default)]
 pub struct AppState {
     connections: ConnectionManager<SftpSession>,
+    remote_io: RemoteIoBudget,
     pub connect_attempts: RwLock<HashMap<String, ConnectAttemptState>>,
     pub delete_tasks: RwLock<HashMap<String, DeleteTaskState>>,
     pub download_tasks: RwLock<HashMap<String, DownloadTaskState>>,
@@ -93,6 +95,14 @@ impl AppState {
 
     pub async fn sftp_guard(&self, id: &str) -> Option<OpenConnectionGuard<SftpSession>> {
         self.connections.open_guard(id).await
+    }
+
+    pub async fn acquire_bulk_io(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.remote_io.acquire_bulk().await
+    }
+
+    pub fn remote_io_budget(&self) -> RemoteIoBudget {
+        self.remote_io.clone()
     }
 
     pub async fn connection_host_alias(&self, id: &str) -> Option<String> {

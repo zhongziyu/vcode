@@ -1,6 +1,7 @@
 import type {
   FileWindowRequest,
   FileWindowResult,
+  RemoteIoPriority,
 } from "../api/api";
 import {
   beginLargeFileCacheOperation,
@@ -42,6 +43,7 @@ export type LargeFilePageWindowLoadResult =
 export type ReadFileWindowFn = (
   connectionId: string,
   request: FileWindowRequest,
+  priority?: RemoteIoPriority,
 ) => Promise<FileWindowResult>;
 
 export type LargeFileRangeReader = (
@@ -157,6 +159,7 @@ export async function readLargeFileRangeForConnection({
   readFileWindow,
   getCachedWindow,
   cacheWindow,
+  priority = "interactive",
 }: {
   connectionId: string;
   path: string;
@@ -169,6 +172,7 @@ export async function readLargeFileRangeForConnection({
     endOffset: number,
   ) => FileWindowResult | null;
   cacheWindow?: (result: FileWindowResult) => void;
+  priority?: RemoteIoPriority;
 }) {
   const maxBytes = Math.max(0, endOffset - startOffset);
   if (!connectionId || maxBytes <= 0) {
@@ -185,7 +189,7 @@ export async function readLargeFileRangeForConnection({
     anchor: "offset",
     offset: startOffset,
     maxBytes,
-  });
+  }, priority);
 
   const expectedEndOffset = Math.min(endOffset, result.metadata.size);
   if (result.startOffset !== startOffset || result.endOffset !== expectedEndOffset) {

@@ -4,6 +4,7 @@ import {
   type FileWindowRequest,
   type FileWindowResult,
   type RemoteMetadata,
+  type RemoteIoPriority,
 } from "../api/api";
 import {
   createLargeFileStreamReadPlan,
@@ -36,6 +37,7 @@ export type LargeFileStreamPollPlan =
 export type ReadFileWindowFn = (
   connectionId: string,
   request: FileWindowRequest,
+  priority?: RemoteIoPriority,
 ) => Promise<FileWindowResult>;
 
 export function isLargeFileStreamCurrent(
@@ -96,12 +98,14 @@ export async function readLargeFileStreamRangeForConnection({
   startOffset,
   endOffset,
   readFileWindow,
+  priority = "background",
 }: {
   connectionId: string;
   path: string;
   startOffset: number;
   endOffset: number;
   readFileWindow: ReadFileWindowFn;
+  priority?: RemoteIoPriority;
 }) {
   const maxBytes = Math.max(0, endOffset - startOffset);
   if (!connectionId || maxBytes <= 0) {
@@ -113,7 +117,7 @@ export async function readLargeFileStreamRangeForConnection({
     anchor: "offset",
     offset: startOffset,
     maxBytes,
-  });
+  }, priority);
 
   if (result.startOffset !== startOffset || result.endOffset !== endOffset) {
     throw new Error("Remote file changed while reading stream output");

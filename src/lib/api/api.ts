@@ -243,6 +243,8 @@ export type OpenFileResult = {
 
 export type FileWindowAnchor = "head" | "tail" | "offset";
 
+export type RemoteIoPriority = "interactive" | "background";
+
 export type FileWindowEncoding = "utf8" | "utf8Lossy";
 
 export type FileWindowRequest = {
@@ -570,8 +572,9 @@ export async function openFile(connectionId: string, path: string): Promise<Open
 export async function readFileWindow(
   connectionId: string,
   request: FileWindowRequest,
+  priority: RemoteIoPriority = "interactive",
 ): Promise<FileWindowResult> {
-  return invoke<FileWindowResult>("read_file_window", { connectionId, request });
+  return invoke<FileWindowResult>("read_file_window", { connectionId, request, priority });
 }
 
 export async function readRemoteSnapshot(

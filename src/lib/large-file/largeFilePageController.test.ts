@@ -337,6 +337,7 @@ describe("largeFilePageController", () => {
 
   it("validates and caches remote range reads", async () => {
     let request: FileWindowRequest | null = null;
+    let priority = "";
     let cached: FileWindowResult | null = null;
     const remote = windowResult({ startOffset: 16, endOffset: 48 });
 
@@ -345,8 +346,9 @@ describe("largeFilePageController", () => {
       path: "/var/log/app.log",
       startOffset: 16,
       endOffset: 48,
-      readFileWindow: async (_connectionId, nextRequest) => {
+      readFileWindow: async (_connectionId, nextRequest, nextPriority) => {
         request = nextRequest;
+        priority = nextPriority ?? "";
         return remote;
       },
       cacheWindow: (nextResult) => {
@@ -361,7 +363,26 @@ describe("largeFilePageController", () => {
       offset: 16,
       maxBytes: 32,
     });
+    expect(priority).toBe("interactive");
     expect(cached).toBe(remote);
+  });
+
+  it("passes background priority to remote range reads", async () => {
+    let priority = "";
+
+    await readLargeFileRangeForConnection({
+      connectionId: "conn-1",
+      path: "/var/log/app.log",
+      startOffset: 0,
+      endOffset: 32,
+      priority: "background",
+      readFileWindow: async (_connectionId, _request, nextPriority) => {
+        priority = nextPriority ?? "";
+        return windowResult({ startOffset: 0, endOffset: 32 });
+      },
+    });
+
+    expect(priority).toBe("background");
   });
 
   it("rejects empty reads and changed remote ranges", async () => {

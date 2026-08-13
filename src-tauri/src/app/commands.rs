@@ -14,7 +14,7 @@ use crate::remote_fs::delete_task::{DeleteTaskCancelToken, DeleteTaskPhase, Dele
 use crate::remote_fs::download_task::{DownloadTaskCancelToken, DownloadTaskSnapshot};
 use crate::remote_fs::types::{
     DownloadEntryResult, FileWindowRequest, FileWindowResult, OpenFileResult,
-    RemoteByteRangeRequest, RemoteEntry, RemoteMetadata, RemoteNpyPreviewRequest,
+    RemoteByteRangeRequest, RemoteEntry, RemoteIoPriority, RemoteMetadata, RemoteNpyPreviewRequest,
     RemoteNpyPreviewResult, RemoteSnapshotRequest, RemoteTorchPreviewRequest,
     RemoteTorchPreviewResult, RemoteTorchTensorPreviewRequest, RemoteTorchTensorPreviewResult,
     RemoteWorkbookPreviewRequest, RemoteWorkbookPreviewResult, SaveRequest, SaveResult,
@@ -487,7 +487,9 @@ pub async fn start_download_entry(
     let task_id_for_run = task_id.clone();
     let connection_id_for_run = connection_id.clone();
     let path_for_run = path.clone();
+    let remote_io = state.remote_io_budget();
     let handle = tauri::async_runtime::spawn(async move {
+        let _bulk_permit = remote_io.acquire_bulk().await;
         crate::remote_fs::russh_backend::run_download_task(
             &task_sftp,
             task_id_for_run,
@@ -569,7 +571,9 @@ pub async fn start_delete_entry(
     let task_id_for_run = task_id.clone();
     let connection_id_for_run = connection_id.clone();
     let path_for_run = path.clone();
+    let remote_io = state.remote_io_budget();
     let handle = tauri::async_runtime::spawn(async move {
+        let _bulk_permit = remote_io.acquire_bulk().await;
         crate::remote_fs::russh_backend::run_delete_task_scan(
             &task_sftp,
             task_id_for_run,
@@ -626,7 +630,9 @@ pub async fn confirm_delete_task(
 
     let snapshot_tx = spawn_delete_task_snapshot_updater(app);
     let task_id_for_handle = task_id.clone();
+    let remote_io = state.remote_io_budget();
     let handle = tauri::async_runtime::spawn(async move {
+        let _bulk_permit = remote_io.acquire_bulk().await;
         crate::remote_fs::russh_backend::run_delete_task_execution(
             &sftp,
             snapshot,
@@ -709,8 +715,14 @@ pub async fn open_file(
 pub async fn read_file_window(
     connection_id: String,
     request: FileWindowRequest,
+    priority: Option<RemoteIoPriority>,
     state: State<'_, AppState>,
 ) -> Result<FileWindowResult, CommandError> {
+    let _bulk_permit = if priority == Some(RemoteIoPriority::Background) {
+        Some(state.acquire_bulk_io().await)
+    } else {
+        None
+    };
     let connection = state
         .sftp_guard(&connection_id)
         .await
@@ -729,6 +741,7 @@ pub async fn read_remote_snapshot(
     request: RemoteSnapshotRequest,
     state: State<'_, AppState>,
 ) -> Result<Response, CommandError> {
+    let _bulk_permit = state.acquire_bulk_io().await;
     let connection = state
         .sftp_guard(&connection_id)
         .await
@@ -749,6 +762,7 @@ pub async fn read_remote_byte_range(
     request: RemoteByteRangeRequest,
     state: State<'_, AppState>,
 ) -> Result<Response, CommandError> {
+    let _bulk_permit = state.acquire_bulk_io().await;
     let connection = state
         .sftp_guard(&connection_id)
         .await
@@ -788,6 +802,7 @@ pub async fn read_workbook_preview(
         expected_mtime_ms: request.expected_mtime_ms,
         max_bytes: request.max_bytes,
     };
+    let _bulk_permit = state.acquire_bulk_io().await;
     let connection = state
         .sftp_guard(&connection_id)
         .await
@@ -797,6 +812,7 @@ pub async fn read_workbook_preview(
         crate::remote_fs::russh_backend::read_remote_snapshot(&sftp, snapshot_request).await?;
     drop(sftp);
     drop(connection);
+    drop(_bulk_permit);
 
     tauri::async_runtime::spawn_blocking(move || {
         crate::remote_fs::workbook_ops::parse_workbook_preview(bytes, request, &extension)
@@ -819,6 +835,7 @@ pub async fn read_npy_preview(
         });
     }
 
+    let _bulk_permit = state.acquire_bulk_io().await;
     let connection = state
         .sftp_guard(&connection_id)
         .await
@@ -836,6 +853,7 @@ pub async fn read_torch_preview(
     request: RemoteTorchPreviewRequest,
     state: State<'_, AppState>,
 ) -> Result<RemoteTorchPreviewResult, CommandError> {
+    let _bulk_permit = state.acquire_bulk_io().await;
     let connection = state
         .sftp_guard(&connection_id)
         .await
@@ -864,6 +882,7 @@ pub async fn read_torch_tensor_preview(
     request: RemoteTorchTensorPreviewRequest,
     state: State<'_, AppState>,
 ) -> Result<RemoteTorchTensorPreviewResult, CommandError> {
+    let _bulk_permit = state.acquire_bulk_io().await;
     let connection = state
         .sftp_guard(&connection_id)
         .await

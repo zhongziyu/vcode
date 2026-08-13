@@ -101,6 +101,7 @@ export type LargeFileWorkspaceControllerOptions = {
   readFileWindow: (
     connectionId: string,
     request: FileWindowRequest,
+    priority?: "interactive" | "background",
   ) => Promise<FileWindowResult>;
   onWindowResult: (result: FileWindowResult) => void;
   updateActiveMetadata: (metadata: RemoteMetadata) => void;
@@ -309,7 +310,7 @@ export function createLargeFileWorkspaceController(
     path: string,
     startOffset: number,
     endOffset: number,
-    readOptions: { cache?: boolean } = {},
+    readOptions: { cache?: boolean; priority?: "interactive" | "background" } = {},
   ) {
     return readLargeFileRangeForConnection({
       connectionId,
@@ -319,6 +320,7 @@ export function createLargeFileWorkspaceController(
       readFileWindow: options.readFileWindow,
       getCachedWindow: cachedWindow,
       cacheWindow: readOptions.cache === false ? undefined : cacheWindow,
+      priority: readOptions.priority,
     });
   }
 
@@ -482,12 +484,14 @@ export function createLargeFileWorkspaceController(
             current.path,
             current.startOffset - bytesToRead,
             current.startOffset,
+            { priority: "background" },
           )
           : await readRangeForConnection(
             context.connectionId,
             current.path,
             current.endOffset,
             current.endOffset + bytesToRead,
+            { priority: "background" },
           );
 
         const latest = getWorkspace().window;
@@ -600,7 +604,7 @@ export function createLargeFileWorkspaceController(
         anchor: "offset",
         offset: startOffset,
         maxBytes: endOffset - startOffset,
-      });
+      }, "background");
       const context = options.getContext();
       const workspace = getWorkspace();
       if (
